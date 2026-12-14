@@ -1,0 +1,28 @@
+[Unit]
+Description=NEXUS Personal Command Center Core Engine
+After=network.target postgresql.service redis.service
+Wants=postgresql.service redis.service
+
+[Service]
+Type=simple
+User=nexus
+Group=nexus
+WorkingDirectory=/opt/nexus
+ExecStart=/usr/bin/node /opt/nexus/apps/core-api/src/index.js
+Restart=always
+RestartSec=5
+Environment=NODE_ENV=production
+Environment=PORT=3000
+Environment=KIOSK_PIN=1337
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=nexus-core
+
+# Security Hardening
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

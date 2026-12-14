@@ -1,0 +1,509 @@
+// NEXUS — Prisma Schema
+// Supported Providers: sqlite (local dev/test) | postgresql (production)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// -------------------------------------------------------------
+// 1. IAM & Security
+// -------------------------------------------------------------
+
+model User {
+  id           String      @id @default(uuid())
+  username     String      @unique
+  email        String?     @unique
+  passwordHash String
+  role         String      @default("VIEWER") // ADMIN, OPERATOR, VIEWER, KIOSK
+  isActive     Boolean     @default(true)
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+  sessions     Session[]
+  auditLogs    AuditLog[]
+}
+
+model Session {
+  id           String    @id @default(uuid())
+  userId       String
+  tokenHash    String    @unique
+  deviceInfo   String?
+  ipAddress    String?
+  expiresAt    DateTime
+  createdAt    DateTime  @default(now())
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Device {
+  id           String    @id @default(uuid())
+  name         String
+  fingerprint  String    @unique
+  deviceType   String    // IPAD, DESKTOP_WIN, DESKTOP_MAC, SERVER_LINUX
+  ipAddress    String?
+  macAddress   String?
+  isPaired     Boolean   @default(false)
+  publicKey    String?
+  lastSeenAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  agents       Agent[]
+}
+
+model Agent {
+  id           String    @id @default(uuid())
+  deviceId     String
+  agentType    String    // DESKTOP_WIN, DESKTOP_MAC, DESKTOP_LINUX, PROXMOX_COLLECTOR
+  version      String
+  status       String    @default("OFFLINE") // ONLINE, OFFLINE, DEGRADED
+  capabilities String?   // JSON array of capabilities
+  lastPingAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  device       Device    @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+}
+
+// -------------------------------------------------------------
+// 2. Infrastructure & Digital Twin
+// -------------------------------------------------------------
+
+model Host {
+  id              String           @id @default(uuid())
+  name            String           @unique
+  hostname        String
+  ipAddress       String
+  macAddress      String?
+  role            String           // HYPERVISOR, WORKSTATION, SERVER
+  os              String?
+  kernel          String?
+  cpuModel        String?
+  coresTotal      Int?
+  ramTotalMb      Int?
+  status          String           @default("UNKNOWN") // ONLINE, OFFLINE, DEGRADED, MAINTENANCE
+  lastMetricsAt   DateTime?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  virtualMachines VirtualMachine[]
+  containers      Container[]
+  metrics         MetricSeries[]
+}
+
+model VirtualMachine {
+  id           String    @id @default(uuid())
+  hostId       String
+  vmid         Int
+  name         String
+  type         String    @default("qemu") // qemu, kvm
+  ipAddress    String?
+  cores        Int       @default(2)
+  memoryMb     Int       @default(2048)
+  diskGb       Float?
+  os           String?
+  status       String    @default("stopped") // running, stopped, paused
+  lastSeenAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  host         Host      @relation(fields: [hostId], references: [id], onDelete: Cascade)
+}
+
+model Container {
+  id           String    @id @default(uuid())
+  hostId       String
+  containerId  String
+  name         String
+  image        String?
+  runtime      String    @default("docker") // docker, podman, lxc
+  status       String    @default("exited")  // running, exited, restarting
+  cpuUsagePct  Float?
+  memoryUsageMb Float?
+  lastSeenAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  host         Host      @relation(fields: [hostId], references: [id], onDelete: Cascade)
+}
+
+model NetworkDevice {
+  id           String             @id @default(uuid())
+  name         String
+  model        String             // USG-3P, US-16-150W, U7-LR
+  ipAddress    String
+  macAddress   String?
+  role         String             // GATEWAY, SWITCH, ACCESS_POINT
+  status       String             @default("UNKNOWN")
+  firmware     String?
+  uptimeSeconds BigInt?
+  portsTotal   Int?
+  poeWatts     Float?
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+  interfaces   NetworkInterface[]
+}
+
+model NetworkSegment {
+  id             String    @id @default(uuid())
+  name           String    // V_LAB, V_CFTV, V_WIFI, V_STUDIO
+  vlanId         Int?
+  subnet         String    // 10.0.12.0/24
+  gateway        String?
+  dhcpPool       String?
+  isolationPolicy String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+}
+
+model NetworkInterface {
+  id              String        @id @default(uuid())
+  networkDeviceId String
+  portNumber      Int
+  name            String
+  speedMbps       Int?
+  isUp            Boolean       @default(true)
+  poeEnabled      Boolean       @default(false)
+  poePowerWatts   Float?
+  connectedMac    String?
+  device          NetworkDevice @relation(fields: [networkDeviceId], references: [id], onDelete: Cascade)
+}
+
+// -------------------------------------------------------------
+// 3. Application Supervision & DevOps
+// -------------------------------------------------------------
+
+model Application {
+  id              String       @id @default(uuid())
+  name            String       @unique
+  category        String       // COMMERCIAL, PRIVATE, INTERNAL
+  environment     String       @default("production")
+  url             String?
+  repository      String?
+  healthStatus    String       @default("HEALTHY") // HEALTHY, DEGRADED, DOWN, UNKNOWN
+  httpStatus      Int?
+  latencyMs       Int?
+  uptimePct       Float        @default(100.0)
+  lastCheckedAt   DateTime?
+  tlsExpiresAt    DateTime?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  services        Service[]
+  incidents       Incident[]
+}
+
+model Service {
+  id             String       @id @default(uuid())
+  applicationId  String
+  name           String
+  serviceType    String       // HTTP_API, DATABASE, REDIS, WORKER
+  port           Int?
+  status         String       @default("HEALTHY")
+  application    Application  @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+}
+
+// -------------------------------------------------------------
+// 4. Integrations & Credentials
+// -------------------------------------------------------------
+
+model Integration {
+  id           String                 @id @default(uuid())
+  name         String                 @unique // PROXMOX, UNIFI, CLOUDFLARE, GITHUB, SPOTIFY, OBS
+  category     String                 // INFRA, NETWORK, DEVOPS, MEDIA, AI
+  isEnabled    Boolean                @default(false)
+  isConfigured Boolean                @default(false)
+  status       String                 @default("DISCONNECTED") // CONNECTED, DISCONNECTED, ERROR
+  lastSyncAt   DateTime?
+  configJson   String?                // Non-sensitive configuration JSON
+  createdAt    DateTime               @default(now())
+  updatedAt    DateTime               @updatedAt
+  credentials  IntegrationCredential?
+}
+
+model IntegrationCredential {
+  id             String      @id @default(uuid())
+  integrationId  String      @unique
+  encryptedData  String      // AES-256-GCM encrypted credentials payload
+  iv             String      // Initialization vector
+  authTag        String      // Authentication tag
+  keyVersion     Int         @default(1)
+  updatedAt      DateTime    @updatedAt
+  integration    Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+}
+
+// -------------------------------------------------------------
+// 5. Metrics, Events & Observability
+// -------------------------------------------------------------
+
+model MetricSeries {
+  id         String   @id @default(uuid())
+  hostId     String?
+  entityType String   // HOST, VM, CONTAINER, NETWORK, GAMING
+  entityId   String
+  metricName String   // cpu_usage_pct, ram_used_mb, fps, frametime_ms, temp_c
+  value      Float
+  timestamp  DateTime @default(now())
+  host       Host?    @relation(fields: [hostId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId, metricName, timestamp])
+}
+
+model Event {
+  id          String   @id @default(uuid())
+  source      String   // PROXMOX, UNIFI, GITHUB, AGENT, AUTOMATION
+  eventType   String   // host.offline, build.failed, agent.started
+  severity    String   @default("INFO") // INFO, WARNING, ERROR, CRITICAL
+  message     String
+  payloadJson String?
+  timestamp   DateTime @default(now())
+
+  @@index([source, eventType, timestamp])
+}
+
+// -------------------------------------------------------------
+// 6. Incidents & Alert Management
+// -------------------------------------------------------------
+
+model Incident {
+  id             String             @id @default(uuid())
+  applicationId  String?
+  title          String
+  description    String?
+  severity       String             @default("P3_MEDIUM") // P1_CRITICAL, P2_HIGH, P3_MEDIUM, P4_LOW
+  status         String             @default("OPEN")      // OPEN, INVESTIGATING, MITIGATED, RESOLVED
+  source         String?
+  acknowledgedBy String?
+  resolvedAt     DateTime?
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  application    Application?       @relation(fields: [applicationId], references: [id], onDelete: SetNull)
+  timeline       IncidentTimeline[]
+}
+
+model IncidentTimeline {
+  id         String   @id @default(uuid())
+  incidentId String
+  action     String   // CREATED, ACKNOWLEDGED, STATUS_CHANGE, COMMENT, RESOLVED
+  actor      String
+  notes      String?
+  timestamp  DateTime @default(now())
+  incident   Incident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+}
+
+// -------------------------------------------------------------
+// 7. Actions & Automation Engine
+// -------------------------------------------------------------
+
+model Action {
+  id              String            @id @default(uuid())
+  actionKey       String            @unique // action.media.volume, action.app.launch
+  name            String
+  description     String?
+  category        String            // MEDIA, WORKSTATION, DOCKER, DEVOPS, STREAM
+  targetAgentType String            // DESKTOP_WIN, DESKTOP_MAC, LINUX, CORE
+  isAllowlisted   Boolean           @default(true)
+  requiresConfirm Boolean           @default(false)
+  cooldownMs      Int               @default(1000)
+  paramsSchema    String?           // JSON Schema for parameter validation
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  executions      ActionExecution[]
+}
+
+model ActionExecution {
+  id            String    @id @default(uuid())
+  actionId      String
+  actor         String    // USER, KIOSK, AUTOMATION
+  status        String    @default("PENDING") // PENDING, EXECUTED, FAILED, REJECTED
+  paramsJson    String?
+  executionMs   Int?
+  errorMessage  String?
+  correlationId String
+  timestamp     DateTime  @default(now())
+  action        Action    @relation(fields: [actionId], references: [id], onDelete: Cascade)
+}
+
+model Automation {
+  id          String          @id @default(uuid())
+  name        String
+  description String?
+  isEnabled   Boolean         @default(true)
+  triggerType String          // METRIC_THRESHOLD, EVENT, CRON, WEBHOOK
+  triggerJson String          // Trigger configuration
+  conditionJson String?       // Conditions to evaluate
+  actionKey   String          // Action key to fire
+  actionParamsJson String?
+  cooldownSeconds Int         @default(60)
+  lastFiredAt DateTime?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+  runs        AutomationRun[]
+}
+
+model AutomationRun {
+  id           String     @id @default(uuid())
+  automationId String
+  status       String     // SUCCESS, SKIPPED, FAILED
+  reason       String?
+  durationMs   Int?
+  timestamp    DateTime   @default(now())
+  automation   Automation @relation(fields: [automationId], references: [id], onDelete: Cascade)
+}
+
+// -------------------------------------------------------------
+// 8. Dashboards & Widgets (Dashboard Studio)
+// -------------------------------------------------------------
+
+model Dashboard {
+  id          String          @id @default(uuid())
+  slug        String          @unique // executive, gaming, noc, soc, devops, stream, personal
+  name        String
+  description String?
+  icon        String?
+  isDefault   Boolean         @default(false)
+  isKiosk     Boolean         @default(false)
+  orderIndex  Int             @default(0)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+  pages       DashboardPage[]
+}
+
+model DashboardPage {
+  id          String    @id @default(uuid())
+  dashboardId String
+  name        String
+  orderIndex  Int       @default(0)
+  layoutJson  String    // Grid layout definition (columns, rows, responsive breakpoints)
+  dashboard   Dashboard @relation(fields: [dashboardId], references: [id], onDelete: Cascade)
+  widgets     Widget[]
+}
+
+model Widget {
+  id             String        @id @default(uuid())
+  pageId         String
+  widgetType     String        // clock, metric_gauge, network_topology, gaming_hud, stream_deck_button
+  title          String?
+  colSpan        Int           @default(3)
+  rowSpan        Int           @default(2)
+  posX           Int           @default(0)
+  posY           Int           @default(0)
+  configJson     String?       // Specific widget options
+  page           DashboardPage @relation(fields: [pageId], references: [id], onDelete: Cascade)
+}
+
+// -------------------------------------------------------------
+// 9. Gaming Center
+// -------------------------------------------------------------
+
+model GameSession {
+  id            String      @id @default(uuid())
+  gameName      String
+  executable    String?
+  launcher      String      @default("Steam") // Steam, Epic, GOG, Xbox, Direct
+  startedAt     DateTime    @default(now())
+  endedAt       DateTime?
+  durationMin   Int?
+  fpsAvg        Float?
+  fpsMin        Float?
+  fps1PctLow    Float?
+  fps01PctLow   Float?
+  gpuTempMaxC   Float?
+  cpuTempMaxC   Float?
+  benchmarks    Benchmark[]
+}
+
+model Benchmark {
+  id            String      @id @default(uuid())
+  gameSessionId String
+  resolution    String      // 2560x1440, 3840x2160
+  graphicsPreset String?    // Ultra, High, Medium
+  fpsAverage    Float
+  fps1PctLow    Float
+  frametimeMs   Float
+  stutterCount  Int         @default(0)
+  timestamp     DateTime    @default(now())
+  gameSession   GameSession @relation(fields: [gameSessionId], references: [id], onDelete: Cascade)
+}
+
+// -------------------------------------------------------------
+// 10. AI Supervision Center
+// -------------------------------------------------------------
+
+model AIAgent {
+  id          String    @id @default(uuid())
+  name        String    @unique // CEO, Backend, Frontend, Security, Creative QA
+  role        String
+  provider    String    // Antigravity, Claude Code, Codex, Ollama
+  status      String    @default("IDLE") // ACTIVE, IDLE, WAITING_APPROVAL, ERROR
+  modelName   String?
+  tokensUsed  BigInt    @default(0)
+  tasksCount  Int       @default(0)
+  lastSeenAt  DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  tasks       AITask[]
+}
+
+model AITask {
+  id          String    @id @default(uuid())
+  agentId     String
+  title       String
+  status      String    @default("PENDING") // PENDING, IN_PROGRESS, COMPLETED, FAILED
+  startedAt   DateTime  @default(now())
+  completedAt DateTime?
+  durationMs  Int?
+  tokensCost  Float?
+  agent       AIAgent   @relation(fields: [agentId], references: [id], onDelete: Cascade)
+}
+
+// -------------------------------------------------------------
+// 11. Business Intelligence & Personal
+// -------------------------------------------------------------
+
+model BusinessIndicator {
+  id          String   @id @default(uuid())
+  domain      String   // ROBOLED, AUTODETAIL, GROWTHOS, PERSONAL_FINANCE
+  metricKey   String   // revenue_daily, active_contracts, os_count, cash_flow
+  value       Float
+  currency    String   @default("BRL")
+  periodDate  DateTime
+  isConfidential Boolean @default(true) // Masked on iPad kiosk by default
+  updatedAt   DateTime @updatedAt
+}
+
+// -------------------------------------------------------------
+// 12. Audit Logs & Backups
+// -------------------------------------------------------------
+
+model AuditLog {
+  id            String   @id @default(uuid())
+  userId        String?
+  actorName     String
+  deviceIp      String?
+  action        String
+  resource      String
+  result        String   @default("SUCCESS") // SUCCESS, FAILURE, DENIED
+  detailsJson   String?
+  correlationId String
+  timestamp     DateTime @default(now())
+  user          User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([timestamp, action, actorName])
+}
+
+model BackupRecord {
+  id          String   @id @default(uuid())
+  target      String   // PROXMOX_V1_VM101, PROXMOX_01_VM101, POSTGRES_DB
+  backupType  String   // VZDUMP, SNAPSHOT, DUMP_SQL
+  sizeBytes   BigInt
+  durationSec Int
+  status      String   @default("SUCCESS") // SUCCESS, FAILED
+  checksum    String?
+  storagePool String?  // local, zfs-pool, pbs
+  createdAt   DateTime @default(now())
+}
+
+model SystemSetting {
+  key       String   @id
+  value     String
+  category  String   @default("GENERAL")
+  updatedAt DateTime @updatedAt
+}

@@ -1,0 +1,32 @@
+{
+  "name": "nexus-monorepo",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "description": "NEXUS — Personal Command Center (NOC, SOC, APM, Gaming Telemetry, Stream Deck, Multi-Agent Supervision & iPad Kiosk)",
+  "author": "Luan Chaves Bispo <luan@nexus.internal>",
+  "license": "MIT",
+  "workspaces": [
+    "apps/*",
+    "packages/*",
+    "integrations/*",
+    "agents/*"
+  ],
+  "scripts": {
+    "build": "pnpm --filter \"./packages/*\" build && pnpm --filter \"./integrations/*\" build && pnpm --filter \"./apps/*\" build",
+    "test": "node scripts/run-all-tests.js",
+    "test:unit": "node --test tests/unit/*.test.js",
+    "test:integration": "node --test tests/integration/*.test.js",
+    "test:resilience": "node --test tests/integration/resilience.test.js",
+    "test:all": "node scripts/run-all-tests.js",
+    "dev": "node apps/core-api/src/index.js",
+    "start": "node apps/core-api/src/index.js",
+    "demo": "node scripts/start-demo.js",
+    "seed": "node scripts/seed-database.js",
+    "import:infra": "node scripts/import-infra-reborn.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2"
+  }
+}

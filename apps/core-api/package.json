@@ -1,0 +1,28 @@
+{
+  "name": "@nexus/core-api",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "main": "src/index.js",
+  "dependencies": {
+    "@nexus/contracts": "workspace:*",
+    "@nexus/security": "workspace:*",
+    "@nexus/monitoring-engine": "workspace:*",
+    "@nexus/gaming-engine": "workspace:*",
+    "@nexus/automation-engine": "workspace:*",
+    "@nexus/ai-supervision": "workspace:*",
+    "@nexus/incident-engine": "workspace:*",
+    "@nexus/widget-engine": "workspace:*",
+    "@nexus/integration-infra-reborn": "workspace:*",
+    "@nexus/integration-proxmox": "workspace:*",
+    "@nexus/integration-unifi": "workspace:*",
+    "@nexus/integration-github": "workspace:*",
+    "@nexus/integration-business-systems": "workspace:*",
+    "@nexus/integration-phonebox": "workspace:*",
+    "@nexus/agent-windows": "workspace:*"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/*.test.js"
+  }
+}

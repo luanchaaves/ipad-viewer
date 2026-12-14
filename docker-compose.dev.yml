@@ -1,0 +1,32 @@
+services:
+  core-api:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.api
+    container_name: nexus-core-api-dev
+    environment:
+      - NODE_ENV=development
+      - PORT=3000
+      - KIOSK_PIN=1337
+    volumes:
+      - ./packages:/app/packages
+      - ./integrations:/app/integrations
+      - ./agents:/app/agents
+      - ./apps/core-api:/app/apps/core-api
+      - ./apps/web-pwa:/app/apps/web-pwa
+    ports:
+      - "3000:3000"
+    command: ["node", "apps/core-api/src/index.js"]
+
+  web-pwa:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.pwa
+    container_name: nexus-web-pwa-dev
+    volumes:
+      - ./apps/web-pwa/public:/usr/share/nginx/html
+      - ./apps/web-pwa/src/css:/usr/share/nginx/html/css
+      - ./apps/web-pwa/src/js:/usr/share/nginx/html/js
+      - ./apps/web-pwa/src/index.html:/usr/share/nginx/html/index.html
+    ports:
+      - "8080:80"

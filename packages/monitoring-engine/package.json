@@ -1,0 +1,10 @@
+{
+  "name": "@nexus/monitoring-engine",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "main": "src/index.js",
+  "dependencies": {
+    "@nexus/contracts": "workspace:*"
+  }
+}

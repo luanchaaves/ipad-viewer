@@ -1,0 +1,11 @@
+{
+  "name": "@nexus/web-pwa",
+  "version": "1.0.0",
+  "description": "NEXUS 24/7 iPad Kiosk Command Center PWA",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "node ../../scripts/start-demo.js",
+    "test": "node --test tests/**/*.test.js"
+  }
+}

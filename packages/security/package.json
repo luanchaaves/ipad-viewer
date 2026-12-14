@@ -1,0 +1,14 @@
+{
+  "name": "@nexus/security",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "main": "src/index.js",
+  "dependencies": {
+    "@nexus/contracts": "workspace:*"
+  },
+  "scripts": {
+    "build": "node -e \"console.log('@nexus/security ready')\"",
+    "test": "node --test test/*.test.js"
+  }
+}

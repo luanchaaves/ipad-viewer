@@ -1,0 +1,117 @@
+{
+  "schema_version": "2.1.0",
+  "project": "PROJECT INFRA REBORN (SANITIZED SAMPLE)",
+  "system_target": "NEXUS Monitoring & Control System",
+  "generated_at": "2026-12-14T12:00:00Z",
+  "architecture": {
+    "topology": "Dual-Hypervisor Disjoint Resilient Topology",
+    "clustering": "STANDALONE_INTENTIONAL",
+    "dns_routing": "Cloudflare Zero Trust Tunnel Architecture",
+    "network_core": "UniFi Software-Defined Networking (USG-3P + US-16-150W + AP)"
+  },
+  "nodes": [
+    {
+      "id": "node-pve-v1",
+      "name": "pve-v1",
+      "ip": "10.0.12.10",
+      "mac": "00:11:22:33:44:55",
+      "role": "Commercial Hypervisor",
+      "pve_version": "8.4.0",
+      "kernel": "6.8.12-9-pve",
+      "hardware": {
+        "manufacturer": "Sample Manufacturer",
+        "model": "Sample SFF Host",
+        "cpu": "Intel Core i5 (6C/12T)",
+        "ram_installed_mb": 16384
+      },
+      "workloads": [
+        {
+          "vmid": 101,
+          "name": "commercial-core",
+          "type": "qemu",
+          "ip": "10.0.12.7",
+          "cores": 4,
+          "allocated_ram_mb": 16384,
+          "status": "running",
+          "os": "Ubuntu 22.04 LTS"
+        },
+        {
+          "vmid": 103,
+          "name": "unifi-controller",
+          "type": "lxc",
+          "ip": "10.0.12.49",
+          "cores": 2,
+          "allocated_ram_mb": 2048,
+          "status": "running",
+          "os": "Ubuntu 24.04 LTS"
+        }
+      ]
+    },
+    {
+      "id": "node-pve-01",
+      "name": "pve-01",
+      "ip": "10.0.12.18",
+      "mac": "00:11:22:33:44:66",
+      "role": "Homelab / ERP Hypervisor",
+      "pve_version": "8.4.1",
+      "kernel": "6.8.12-9-pve",
+      "hardware": {
+        "cpu": "Intel Core i5 (6C/12T)",
+        "ram_installed_mb": 16384
+      },
+      "workloads": [
+        {
+          "vmid": 101,
+          "name": "erp-production",
+          "type": "qemu",
+          "ip": "10.0.12.52",
+          "cores": 4,
+          "allocated_ram_mb": 8192,
+          "status": "running",
+          "os": "Ubuntu 26.04 LTS"
+        },
+        {
+          "vmid": 100,
+          "name": "lab-environment",
+          "type": "qemu",
+          "ip": "10.0.12.51",
+          "cores": 4,
+          "allocated_ram_mb": 8192,
+          "status": "running",
+          "os": "Ubuntu 26.04 LTS"
+        }
+      ]
+    }
+  ],
+  "production_endpoints": [
+    {
+      "name": "Commercial App 1",
+      "url": "https://sample-app1.internal.local",
+      "health_check": "HTTP 200",
+      "provider": "Cloudflare Tunnel"
+    },
+    {
+      "name": "Commercial App 2",
+      "url": "https://sample-app2.internal.local",
+      "health_check": "HTTP 200",
+      "provider": "Cloudflare Tunnel"
+    }
+  ],
+  "network_matrix": {
+    "v_lab": {
+      "subnet": "10.0.12.0/24",
+      "vlan": 4,
+      "gateway": "10.0.12.1"
+    },
+    "v_cftv": {
+      "subnet": "10.0.10.0/24",
+      "vlan": 3,
+      "gateway": "10.0.10.1"
+    },
+    "v_wifi": {
+      "subnet": "10.0.13.0/24",
+      "vlan": 2,
+      "gateway": "10.0.13.1"
+    }
+  }
+}

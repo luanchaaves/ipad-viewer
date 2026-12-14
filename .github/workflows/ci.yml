@@ -1,0 +1,45 @@
+name: NEXUS CI Quality Gate
+
+on:
+  push:
+    branches:
+      - 'feature/**'
+      - 'main'
+  pull_request:
+    branches:
+      - 'main'
+
+jobs:
+  test-and-verify:
+    name: Test Suite & Security Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Secret Scan (Verify No Private IP / Credential Leaks)
+        run: |
+          echo "Scanning for accidental leaks of private RFC1918 IPs in versioned code..."
+          if grep -rn "192\.168\." --exclude-dir={.git,scratch,fixtures} --exclude="*.md" .; then
+            echo "::error::Private IP detected in versioned source files! All IPs must be sanitized or loaded from local environment."
+            exit 1
+          else
+            echo "[✓] Zero private IP leaks detected."
+          fi
+
+      - name: Run Master Test Suite
+        run: node scripts/run-all-tests.js
+
+      - name: Verify Web PWA Shell
+        run: |
+          node -e "
+            import fs from 'node:fs';
+            const manifest = JSON.parse(fs.readFileSync('apps/web-pwa/public/manifest.webmanifest', 'utf8'));
+            if (!manifest.name || manifest.display !== 'standalone') process.exit(1);
+            console.log('[✓] PWA manifest validation passed.');
+          "

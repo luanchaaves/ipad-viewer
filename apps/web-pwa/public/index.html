@@ -1,0 +1,142 @@
+<!-- Re-export of src/index.html for static public root -->
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>NEXUS — Personal Command Center</title>
+
+  <!-- PWA & Apple WebKit Kiosk Meta -->
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <meta name="theme-color" content="#0a0d14">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="NEXUS">
+  <link rel="apple-touch-icon" href="/icon.svg">
+
+  <!-- Core Styles -->
+  <link rel="stylesheet" href="/css/variables.css">
+  <link rel="stylesheet" href="/css/layout.css">
+  <link rel="stylesheet" href="/css/components.css">
+</head>
+<body>
+  <div id="nexus-app">
+    <!-- Topbar Navigation & Status -->
+    <header class="nexus-topbar">
+      <div class="topbar-left">
+        <div class="brand-badge">
+          <img src="/icon.svg" alt="NEXUS" class="brand-logo-icon">
+          <span>NEXUS</span>
+        </div>
+        <div class="module-title-crumb" id="current-view-title">Executive Overview</div>
+      </div>
+
+      <div class="topbar-center">
+        <div class="system-clock" id="system-clock">00:00:00</div>
+        <div style="display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; color: var(--text-dim);">
+          <span class="live-pulse" id="live-stream-pulse"></span>
+          <span id="live-stream-text">CONNECTING</span>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <button class="btn btn-icon" id="btn-toggle-mask" title="Privacy Masking">
+          <span id="mask-icon-state">👁️</span>
+        </button>
+        <button class="btn btn-icon" id="btn-night-mode" title="Night Dimmer Protocol">
+          <span>🌙</span>
+        </button>
+        <button class="btn btn-icon" id="btn-fullscreen" title="Fullscreen">
+          <span>⛶</span>
+        </button>
+        <button class="btn btn-danger btn-icon" id="btn-lock-kiosk" title="Lock Kiosk">
+          <span>🔒</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Workspace Body -->
+    <div class="nexus-workspace">
+      <!-- Nav Rail (Thumb reach for iPad) -->
+      <nav class="nav-rail">
+        <div class="nav-rail-group">
+          <button class="nav-tab-btn active" data-view="executive" title="Executive Overview">
+            <span>⚡</span>
+            <span class="nav-tab-label">EXEC</span>
+          </button>
+          <button class="nav-tab-btn" data-view="infrastructure" title="Infrastructure Center">
+            <span>🖥️</span>
+            <span class="nav-tab-label">INFRA</span>
+          </button>
+          <button class="nav-tab-btn" data-view="noc" title="NOC & Digital Twin">
+            <span>🌐</span>
+            <span class="nav-tab-label">NOC</span>
+          </button>
+          <button class="nav-tab-btn" data-view="devops" title="DevOps Center">
+            <span>🚀</span>
+            <span class="nav-tab-label">DEVOPS</span>
+          </button>
+          <button class="nav-tab-btn" data-view="ai" title="AI Command Center">
+            <span>🧠</span>
+            <span class="nav-tab-label">AI</span>
+          </button>
+          <button class="nav-tab-btn" data-view="applications" title="Application Supervision">
+            <span>📦</span>
+            <span class="nav-tab-label">APPS</span>
+          </button>
+          <button class="nav-tab-btn" data-view="bi" title="Business Intelligence">
+            <span>📊</span>
+            <span class="nav-tab-label">BI</span>
+          </button>
+          <button class="nav-tab-btn" data-view="soc" title="Security Operations">
+            <span>🛡️</span>
+            <span class="nav-tab-label">SOC</span>
+          </button>
+          <button class="nav-tab-btn" data-view="gaming" title="Gaming Center">
+            <span>🎮</span>
+            <span class="nav-tab-label">GAME</span>
+          </button>
+          <button class="nav-tab-btn" data-view="workstation" title="Workstation Center">
+            <span>💻</span>
+            <span class="nav-tab-label">STATION</span>
+          </button>
+          <button class="nav-tab-btn" data-view="streaming" title="Streaming Center">
+            <span>📡</span>
+            <span class="nav-tab-label">STREAM</span>
+          </button>
+          <button class="nav-tab-btn" data-view="deck" title="Stream Deck">
+            <span>🎛️</span>
+            <span class="nav-tab-label">DECK</span>
+          </button>
+          <button class="nav-tab-btn" data-view="automation" title="Automation Center">
+            <span>⚙️</span>
+            <span class="nav-tab-label">AUTO</span>
+          </button>
+          <button class="nav-tab-btn" data-view="incidents" title="Incident Center">
+            <span>🚨</span>
+            <span class="nav-tab-label">ALERTS</span>
+            <span class="badge-counter">1</span>
+          </button>
+          <button class="nav-tab-btn" data-view="personal" title="Personal Center">
+            <span>☕</span>
+            <span class="nav-tab-label">ME</span>
+          </button>
+          <button class="nav-tab-btn" data-view="studio" title="Dashboard Studio">
+            <span>🎨</span>
+            <span class="nav-tab-label">STUDIO</span>
+          </button>
+        </div>
+      </nav>
+
+      <!-- Main Dynamic Stage -->
+      <main class="nexus-stage" id="nexus-stage">
+        <!-- Rendered view goes here -->
+      </main>
+    </div>
+  </div>
+
+  <!-- Entry Script -->
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>
