@@ -15,7 +15,9 @@
   "scripts": {
     "build": "pnpm --filter \"./packages/*\" build && pnpm --filter \"./integrations/*\" build && pnpm --filter \"./apps/*\" build",
     "test": "node scripts/run-all-tests.js",
+    "test:security": "node scripts/security-scan.js",
     "test:unit": "node --test tests/unit/*.test.js",
+    "test:soak": "node --test tests/soak/*.test.js",
     "test:integration": "node --test tests/integration/*.test.js",
     "test:resilience": "node --test tests/integration/resilience.test.js",
     "test:all": "node scripts/run-all-tests.js",

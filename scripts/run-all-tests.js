@@ -12,8 +12,12 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 
 const testSuites = [
   { name: 'Security & Cryptography Unit Tests', file: 'tests/unit/security.test.js' },
+  { name: 'Negative Auth & Brute Force Rate Limiting Tests', file: 'tests/unit/auth-negative.test.js' },
+  { name: 'Persistence & Repository Unit Tests', file: 'tests/unit/persistence.test.js' },
+  { name: 'Desktop Telemetry Agents Unit Tests', file: 'tests/unit/agents.test.js' },
   { name: 'Core Engines & Math Unit Tests', file: 'tests/unit/engines.test.js' },
   { name: 'INFRA REBORN Integration Unit Tests', file: 'tests/unit/infra_reborn.test.js' },
+  { name: 'iPadOS 16 WebKit Memory Soak Tests', file: 'tests/soak/memory-soak.test.js' },
   { name: 'Core API & 16-Module Integration Tests', file: 'tests/integration/api.test.js' }
 ];
 

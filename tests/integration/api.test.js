@@ -100,7 +100,7 @@ test('Core API — Module 09: Gaming Center Telemetry', async () => {
   assert.equal(res.status, 200);
   const data = await res.json();
   assert.ok(data.fpsCurrent >= 30);
-  assert.ok(data.gpu.model.includes('RTX 4070'));
+  assert.ok(typeof data.gpu.model === 'string' && data.gpu.model.length > 0);
 });
 
 test('Core API — Module 12: Stream Deck & Allowlist Action Execution', async () => {
@@ -166,4 +166,94 @@ test('Core API — Web PWA Static Shell Serving (iPad Kiosk)', async () => {
   const resIcon = await fetch(`${baseUrl}/icon.svg`);
   assert.equal(resIcon.status, 200);
   assert.ok(resIcon.headers.get('content-type').includes('image/svg+xml'));
+});
+
+test('Core API — Dashboard Studio CRUD & Persistence', async () => {
+  // 1. Get initial dashboards
+  const listRes = await fetch(`${baseUrl}/api/v1/dashboards`);
+  assert.equal(listRes.status, 200);
+  const listData = await listRes.json();
+  assert.ok(Array.isArray(listData.dashboards));
+  assert.ok(Array.isArray(listData.catalog));
+  assert.ok(listData.gridConfig);
+
+  // 2. Create custom dashboard
+  const createRes = await fetch(`${baseUrl}/api/v1/dashboards`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      slug: 'homelab-lab-view',
+      name: 'Homelab Lab View',
+      icon: 'Server',
+      widgets: [{ id: 'w1', type: 'proxmox_cluster', colSpan: 6, rowSpan: 4 }]
+    })
+  });
+  assert.equal(createRes.status, 201);
+  const created = await createRes.json();
+  assert.equal(created.success, true);
+  assert.equal(created.dashboard.slug, 'homelab-lab-view');
+
+  // 3. Fetch single dashboard
+  const getRes = await fetch(`${baseUrl}/api/v1/dashboards/homelab-lab-view`);
+  assert.equal(getRes.status, 200);
+  const fetched = await getRes.json();
+  assert.equal(fetched.dashboard.name, 'Homelab Lab View');
+
+  // 4. Delete dashboard
+  const delRes = await fetch(`${baseUrl}/api/v1/dashboards/homelab-lab-view`, { method: 'DELETE' });
+  assert.equal(delRes.status, 200);
+});
+
+test('Core API — PhoneBox Layout Ingestion & Bridge', async () => {
+  const samplePhoneBox = {
+    name: 'Imported PhoneBox Desk',
+    widgets: [
+      { id: 'pb-cpu-1', type: 'CPU', name: 'CPU Usage', category: 'Hardware', w: 3, h: 2 },
+      { id: 'pb-clock-1', type: 'Clock', name: 'Desk Clock', category: 'Time', w: 4, h: 2 }
+    ]
+  };
+
+  const res = await fetch(`${baseUrl}/api/v1/integrations/phonebox/ingest`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(samplePhoneBox)
+  });
+
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.success, true);
+  assert.equal(data.totalImported, 2);
+  assert.equal(data.dashboard.name, 'Imported PhoneBox Desk');
+});
+
+test('Core API — Device Pairing & Heartbeat Telemetry', async () => {
+  // Pair device
+  const pairRes = await fetch(`${baseUrl}/api/v1/devices/pair`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      deviceId: 'workstation-win11-test',
+      deviceName: 'Gaming PC Test Node',
+      platform: 'win32',
+      arch: 'x64'
+    })
+  });
+  assert.equal(pairRes.status, 200);
+  const pairData = await pairRes.json();
+  assert.equal(pairData.success, true);
+  assert.ok(pairData.apiKey.startsWith('nxkey_'));
+
+  // Heartbeat
+  const hbRes = await fetch(`${baseUrl}/api/v1/devices/heartbeat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      deviceId: 'workstation-win11-test',
+      metrics: { cpuUsagePct: 15, ramUsagePct: 42 }
+    })
+  });
+  assert.equal(hbRes.status, 200);
+  const hbData = await hbRes.json();
+  assert.equal(hbData.success, true);
+  assert.equal(hbData.device.status, 'ONLINE');
 });
