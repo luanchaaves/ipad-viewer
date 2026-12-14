@@ -70,3 +70,49 @@ export function formatSensor(val, unit = '', decimals = 0) {
   if (val === null || val === undefined) return 'N/A';
   return `${Number(val).toFixed(decimals)}${unit}`;
 }
+
+/**
+ * Ingest and Parse raw PresentMon CSV stream
+ * Expected header includes: Application, ProcessID, msBetweenPresents (frametime in ms)
+ */
+export function parsePresentMonCsv(csvText) {
+  if (!csvText || typeof csvText !== 'string') {
+    return { application: null, frametimesMs: [], stats: analyzeFrametimes([]) };
+  }
+
+  const lines = csvText.trim().split(/\r?\n/);
+  if (lines.length < 2) {
+    return { application: null, frametimesMs: [], stats: analyzeFrametimes([]) };
+  }
+
+  const headers = lines[0].split(',').map(h => h.trim().toLowerCase());
+  const appIdx = headers.findIndex(h => h.includes('application') || h.includes('process'));
+  const ftIdx = headers.findIndex(h => h.includes('msbetweenpresents') || h.includes('msbetweendisplaychange') || h.includes('frametime') || h.includes('dt'));
+
+  let application = null;
+  const frametimesMs = [];
+
+  for (let i = 1; i < lines.length; i++) {
+    const cols = lines[i].split(',').map(c => c.trim());
+    if (cols.length <= Math.max(appIdx, ftIdx)) continue;
+
+    if (appIdx !== -1 && cols[appIdx]) {
+      application = cols[appIdx].replace(/\.exe$/i, '');
+    }
+
+    if (ftIdx !== -1) {
+      const ft = parseFloat(cols[ftIdx]);
+      if (!isNaN(ft) && ft > 0 && ft < 1000) {
+        frametimesMs.push(ft);
+      }
+    }
+  }
+
+  return {
+    application,
+    sampleCount: frametimesMs.length,
+    frametimesMs,
+    stats: analyzeFrametimes(frametimesMs)
+  };
+}
+
