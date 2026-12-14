@@ -16,7 +16,7 @@ export function loadBaseline(customPath) {
   let targetPath = customPath;
 
   if (!targetPath) {
-    if (fs.existsSync(REAL_LOCAL_PATH)) {
+    if (process.env.NODE_ENV !== 'test' && fs.existsSync(REAL_LOCAL_PATH)) {
       targetPath = REAL_LOCAL_PATH;
     } else {
       targetPath = FALLBACK_SAMPLE_PATH;
@@ -48,7 +48,7 @@ export function sanitizeBaseline(data) {
   if (!data) return null;
   // Deep clone and replace all occurrences of private IP ranges and MAC addresses
   let jsonStr = JSON.stringify(data);
-  jsonStr = jsonStr.replace(/192\.168\./g, '10.0.');
+  jsonStr = jsonStr.replace(/\b(?:192\.168|10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b/g, 'xxx.xxx.xxx.xxx');
   jsonStr = jsonStr.replace(/[a-f0-9]{2}:[a-f0-9]{2}:[a-f0-9]{2}:[a-f0-9]{2}:[a-f0-9]{2}:[a-f0-9]{2}/gi, 'xx:xx:xx:xx:xx:xx');
   
   return JSON.parse(jsonStr);

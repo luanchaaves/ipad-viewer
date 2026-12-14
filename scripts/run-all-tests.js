@@ -30,6 +30,7 @@ async function runSuite(suite) {
     const startTime = Date.now();
     const proc = spawn(process.execPath, ['--test', path.join(ROOT_DIR, suite.file)], {
       cwd: ROOT_DIR,
+      env: { ...process.env, NODE_ENV: 'test' },
       stdio: ['ignore', 'pipe', 'pipe']
     });
 
