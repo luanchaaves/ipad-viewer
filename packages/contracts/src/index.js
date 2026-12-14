@@ -2,6 +2,38 @@
  * NEXUS — Core Type Contracts & Domain Models
  */
 
+// Execution Modes
+export const NEXUS_MODES = {
+  DEMO: 'DEMO',
+  DEVELOPMENT: 'DEVELOPMENT',
+  TEST: 'TEST',
+  PRODUCTION: 'PRODUCTION'
+};
+
+export function getNexusMode() {
+  const envMode = (process.env.NEXUS_MODE || '').toUpperCase();
+  if (Object.values(NEXUS_MODES).includes(envMode)) {
+    return envMode;
+  }
+  if (process.env.NODE_ENV === 'test') {
+    return NEXUS_MODES.TEST;
+  }
+  if (process.env.NODE_ENV === 'production') {
+    return NEXUS_MODES.PRODUCTION;
+  }
+  return NEXUS_MODES.DEMO;
+}
+
+// Integration Connection States
+export const INTEGRATION_STATUS = {
+  CONNECTED: 'CONNECTED',
+  DISCONNECTED: 'DISCONNECTED',
+  UNCONFIGURED: 'UNCONFIGURED',
+  ERROR: 'ERROR',
+  DEGRADED: 'DEGRADED',
+  MOCK: 'MOCK'
+};
+
 // User Roles & Access Control
 export const ROLES = {
   ADMIN: 'ADMIN',

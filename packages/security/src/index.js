@@ -55,7 +55,10 @@ export function verifyPassword(password, stored) {
   if (!stored || !stored.includes(':')) return false;
   const [salt, hash] = stored.split(':');
   const verifyHash = crypto.pbkdf2Sync(password, salt, 100000, 64, 'sha512').toString('hex');
-  return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(verifyHash, 'hex'));
+  const bufA = Buffer.from(hash, 'hex');
+  const bufB = Buffer.from(verifyHash, 'hex');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 /**
@@ -136,3 +139,67 @@ export function createAuditEntry({ actor, action, resource, result = 'SUCCESS', 
     details
   };
 }
+
+/**
+ * Sliding Window In-Memory Rate Limiter
+ */
+export class RateLimiter {
+  constructor({ windowMs = 60000, maxRequests = 100 } = {}) {
+    this.windowMs = windowMs;
+    this.maxRequests = maxRequests;
+    this.hits = new Map();
+  }
+
+  isAllowed(key) {
+    const now = Date.now();
+    const timestamps = this.hits.get(key) || [];
+    const validTimestamps = timestamps.filter(t => now - t < this.windowMs);
+
+    if (validTimestamps.length >= this.maxRequests) {
+      this.hits.set(key, validTimestamps);
+      return false;
+    }
+
+    validTimestamps.push(now);
+    this.hits.set(key, validTimestamps);
+    return true;
+  }
+
+  reset(key) {
+    this.hits.delete(key);
+  }
+}
+
+/**
+ * Log Sanitization Helper
+ * Redacts passwords, tokens, API keys, and sensitive authorization headers
+ */
+export function sanitizeLog(data) {
+  if (typeof data !== 'string') {
+    try {
+      data = JSON.stringify(data);
+    } catch {
+      return String(data);
+    }
+  }
+
+  return data
+    .replace(/Bearer\s+[a-zA-Z0-9.\-_]+/gi, 'Bearer [REDACTED]')
+    .replace(/PVEAPIToken=[^;\s&"']+/gi, 'PVEAPIToken=[REDACTED]')
+    .replace(/(password|passwd|kioskPin|secret|token|apiKey)["']?\s*[:=]\s*["']?([^"'\s,}]+)/gi, '$1: "[REDACTED]"')
+    .replace(/authorization["']?\s*[:=]\s*["']?[^"'\n,}]+/gi, 'authorization: "[REDACTED]"');
+}
+
+/**
+ * Standard HTTP Security Headers
+ */
+export const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'X-XSS-Protection': '1; mode=block',
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains; preload',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'geolocation=(), microphone=(), camera=()',
+  'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' *; frame-ancestors 'none'"
+};
+

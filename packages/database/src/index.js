@@ -1,0 +1,703 @@
+/**
+ * NEXUS — Enterprise Persistence & Repository Layer
+ * Supports atomic file-backed JSON store, SQLite/PostgreSQL schema compliance,
+ * audit logging, time-series retention, migrations, and automated backups.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+export class StorageEngine {
+  constructor({ storagePath = null } = {}) {
+    this.storagePath = storagePath || path.resolve(process.cwd(), 'data', 'nexus-store.json');
+    this.data = this._initSchema();
+    this.ensureDirectory();
+    this.load();
+  }
+
+  ensureDirectory() {
+    const dir = path.dirname(this.storagePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+  }
+
+  _initSchema() {
+    return {
+      _meta: {
+        version: '1.2.0',
+        migrations: [],
+        lastBackupAt: null,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      },
+      users: [],
+      sessions: [],
+      devices: [],
+      agents: [],
+      integrations: [],
+      dashboards: [],
+      incidents: [],
+      automations: [],
+      auditLogs: [],
+      timeSeries: [],
+      settings: {}
+    };
+  }
+
+  load() {
+    try {
+      if (fs.existsSync(this.storagePath)) {
+        const raw = fs.readFileSync(this.storagePath, 'utf8');
+        const parsed = JSON.parse(raw);
+        this.data = { ...this._initSchema(), ...parsed };
+      } else {
+        this.save();
+      }
+    } catch (err) {
+      console.warn(`[NexusDatabase] Warning reading storage file (${err.message}), reinitializing safely.`);
+      this.data = this._initSchema();
+      this.save();
+    }
+  }
+
+  save() {
+    this.ensureDirectory();
+    this.data._meta.updatedAt = new Date().toISOString();
+    const tempPath = `${this.storagePath}.tmp.${Date.now()}`;
+    const payload = JSON.stringify(this.data, null, 2);
+    fs.writeFileSync(tempPath, payload, 'utf8');
+    fs.renameSync(tempPath, this.storagePath);
+  }
+
+  backup(destinationPath) {
+    this.ensureDirectory();
+    const destDir = path.dirname(destinationPath);
+    if (!fs.existsSync(destDir)) {
+      fs.mkdirSync(destDir, { recursive: true });
+    }
+    fs.copyFileSync(this.storagePath, destinationPath);
+    this.data._meta.lastBackupAt = new Date().toISOString();
+    this.save();
+    return { success: true, backupPath: destinationPath, timestamp: this.data._meta.lastBackupAt };
+  }
+
+  restore(sourcePath) {
+    if (!fs.existsSync(sourcePath)) {
+      throw new Error(`Backup source path does not exist: ${sourcePath}`);
+    }
+    const raw = fs.readFileSync(sourcePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    this.data = { ...this._initSchema(), ...parsed };
+    this.save();
+    return { success: true, restoredAt: new Date().toISOString() };
+  }
+
+  runMigrations() {
+    const applied = this.data._meta.migrations || [];
+    const migrations = [
+      {
+        id: '001_init_nexus_schema',
+        execute: (data) => {
+          data.users = data.users || [];
+          data.sessions = data.sessions || [];
+          data.devices = data.devices || [];
+          data.incidents = data.incidents || [];
+        }
+      },
+      {
+        id: '002_add_agents_and_audit',
+        execute: (data) => {
+          data.agents = data.agents || [];
+          data.auditLogs = data.auditLogs || [];
+          data.dashboards = data.dashboards || [];
+        }
+      },
+      {
+        id: '003_timeseries_and_automations',
+        execute: (data) => {
+          data.timeSeries = data.timeSeries || [];
+          data.automations = data.automations || [];
+          data.settings = data.settings || {};
+        }
+      }
+    ];
+
+    let count = 0;
+    for (const m of migrations) {
+      if (!applied.includes(m.id)) {
+        m.execute(this.data);
+        applied.push(m.id);
+        count++;
+      }
+    }
+    this.data._meta.migrations = applied;
+    if (count > 0) this.save();
+    return { count, applied };
+  }
+}
+
+// -------------------------------------------------------------
+// Repositories
+// -------------------------------------------------------------
+
+export class UserRepository {
+  constructor(storage) { this.storage = storage; }
+
+  list() {
+    return this.storage.data.users.map(({ passwordHash, ...u }) => u);
+  }
+
+  findById(id) {
+    return this.storage.data.users.find(u => u.id === id) || null;
+  }
+
+  findByUsername(username) {
+    return this.storage.data.users.find(u => u.username.toLowerCase() === username.toLowerCase()) || null;
+  }
+
+  create(user) {
+    const record = {
+      id: user.id || `usr-${crypto.randomUUID().substring(0, 8)}`,
+      username: user.username,
+      email: user.email || null,
+      passwordHash: user.passwordHash,
+      role: user.role || 'VIEWER',
+      isActive: user.isActive !== undefined ? user.isActive : true,
+      kioskPin: user.kioskPin || null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+    this.storage.data.users.push(record);
+    this.storage.save();
+    const { passwordHash, ...safe } = record;
+    return safe;
+  }
+
+  update(id, updates) {
+    const idx = this.storage.data.users.findIndex(u => u.id === id);
+    if (idx === -1) return null;
+    this.storage.data.users[idx] = {
+      ...this.storage.data.users[idx],
+      ...updates,
+      updatedAt: new Date().toISOString()
+    };
+    this.storage.save();
+    const { passwordHash, ...safe } = this.storage.data.users[idx];
+    return safe;
+  }
+
+  delete(id) {
+    const idx = this.storage.data.users.findIndex(u => u.id === id);
+    if (idx === -1) return false;
+    this.storage.data.users.splice(idx, 1);
+    this.storage.save();
+    return true;
+  }
+}
+
+export class SessionRepository {
+  constructor(storage) { this.storage = storage; }
+
+  create({ userId, tokenHash, deviceInfo, ipAddress, ttlHours = 24 }) {
+    const expiresAt = new Date(Date.now() + ttlHours * 3600 * 1000).toISOString();
+    const session = {
+      id: `ses-${crypto.randomUUID().substring(0, 8)}`,
+      userId,
+      tokenHash,
+      deviceInfo: deviceInfo || 'unknown',
+      ipAddress: ipAddress || '127.0.0.1',
+      expiresAt,
+      createdAt: new Date().toISOString()
+    };
+    this.storage.data.sessions.push(session);
+    this.storage.save();
+    return session;
+  }
+
+  findByTokenHash(tokenHash) {
+    const session = this.storage.data.sessions.find(s => s.tokenHash === tokenHash);
+    if (!session) return null;
+    if (new Date(session.expiresAt).getTime() < Date.now()) {
+      this.revoke(tokenHash);
+      return null;
+    }
+    return session;
+  }
+
+  revoke(tokenHash) {
+    const idx = this.storage.data.sessions.findIndex(s => s.tokenHash === tokenHash);
+    if (idx !== -1) {
+      this.storage.data.sessions.splice(idx, 1);
+      this.storage.save();
+      return true;
+    }
+    return false;
+  }
+
+  revokeAllForUser(userId) {
+    this.storage.data.sessions = this.storage.data.sessions.filter(s => s.userId !== userId);
+    this.storage.save();
+  }
+
+  purgeExpired() {
+    const now = Date.now();
+    this.storage.data.sessions = this.storage.data.sessions.filter(s => new Date(s.expiresAt).getTime() >= now);
+    this.storage.save();
+  }
+}
+
+export class DeviceRepository {
+  constructor(storage) { this.storage = storage; }
+
+  list() { return this.storage.data.devices; }
+
+  findByFingerprint(fingerprint) {
+    return this.storage.data.devices.find(d => d.fingerprint === fingerprint) || null;
+  }
+
+  register({ name, fingerprint, deviceType, ipAddress, macAddress }) {
+    let device = this.findByFingerprint(fingerprint);
+    if (device) {
+      device.name = name || device.name;
+      device.ipAddress = ipAddress || device.ipAddress;
+      device.lastSeenAt = new Date().toISOString();
+      device.updatedAt = new Date().toISOString();
+    } else {
+      device = {
+        id: `dev-${crypto.randomUUID().substring(0, 8)}`,
+        name,
+        fingerprint,
+        deviceType, // IPAD, DESKTOP_WIN, DESKTOP_MAC, SERVER_LINUX
+        ipAddress: ipAddress || null,
+        macAddress: macAddress || null,
+        isPaired: false,
+        pairingCode: crypto.randomInt(100000, 999999).toString(),
+        lastSeenAt: new Date().toISOString(),
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      };
+      this.storage.data.devices.push(device);
+    }
+    this.storage.save();
+    return device;
+  }
+
+  pair(fingerprint, pairingCode) {
+    const device = this.findByFingerprint(fingerprint);
+    if (!device) return { success: false, error: 'Device not found' };
+    if (device.pairingCode !== pairingCode) {
+      return { success: false, error: 'Invalid pairing code' };
+    }
+    device.isPaired = true;
+    device.pairingCode = null;
+    device.pairedAt = new Date().toISOString();
+    device.updatedAt = new Date().toISOString();
+    this.storage.save();
+    return { success: true, device };
+  }
+
+  updateHeartbeat(fingerprint) {
+    const device = this.findByFingerprint(fingerprint);
+    if (device) {
+      device.lastSeenAt = new Date().toISOString();
+      this.storage.save();
+    }
+  }
+
+  heartbeat(idOrFingerprint, metrics = null) {
+    let device = this.storage.data.devices.find(d => d.id === idOrFingerprint || d.fingerprint === idOrFingerprint);
+    if (!device) {
+      device = this.register({ name: idOrFingerprint, fingerprint: idOrFingerprint, deviceType: 'DESKTOP' });
+    }
+    device.status = 'ONLINE';
+    device.lastSeenAt = new Date().toISOString();
+    if (metrics) device.lastMetrics = metrics;
+    this.storage.save();
+    return device;
+  }
+
+  revoke(id) {
+    const idx = this.storage.data.devices.findIndex(d => d.id === id);
+    if (idx !== -1) {
+      this.storage.data.devices.splice(idx, 1);
+      this.storage.save();
+      return true;
+    }
+    return false;
+  }
+}
+
+export class AgentRepository {
+  constructor(storage) { this.storage = storage; }
+
+  list() { return this.storage.data.agents; }
+
+  findById(id) {
+    return this.storage.data.agents.find(a => a.id === id) || null;
+  }
+
+  register({ id, name, platform, version, capabilities, deviceId }) {
+    let agent = this.findById(id);
+    if (agent) {
+      agent.name = name || agent.name;
+      agent.version = version || agent.version;
+      agent.capabilities = capabilities || agent.capabilities;
+      agent.status = 'ONLINE';
+      agent.lastPingAt = new Date().toISOString();
+      agent.updatedAt = new Date().toISOString();
+    } else {
+      agent = {
+        id: id || `agent-${crypto.randomUUID().substring(0, 8)}`,
+        name,
+        platform, // win32, linux, darwin
+        version: version || '1.0.0',
+        status: 'ONLINE',
+        capabilities: capabilities || [],
+        deviceId: deviceId || null,
+        apiKey: crypto.randomBytes(24).toString('hex'),
+        lastPingAt: new Date().toISOString(),
+        lastTelemetry: null,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      };
+      this.storage.data.agents.push(agent);
+    }
+    this.storage.save();
+    return agent;
+  }
+
+  recordHeartbeat(agentId, telemetry = null) {
+    const agent = this.findById(agentId);
+    if (!agent) return false;
+    agent.status = 'ONLINE';
+    agent.lastPingAt = new Date().toISOString();
+    if (telemetry) {
+      agent.lastTelemetry = telemetry;
+    }
+    this.storage.save();
+    return true;
+  }
+
+  revoke(id) {
+    const idx = this.storage.data.agents.findIndex(a => a.id === id);
+    if (idx !== -1) {
+      this.storage.data.agents.splice(idx, 1);
+      this.storage.save();
+      return true;
+    }
+    return false;
+  }
+}
+
+export class IncidentRepository {
+  constructor(storage) { this.storage = storage; }
+
+  list() { return this.storage.data.incidents; }
+
+  findActive() {
+    return this.storage.data.incidents.filter(i => i.status !== 'RESOLVED');
+  }
+
+  create({ id, title, description, severity, source }) {
+    const inc = {
+      id: id || `inc-${Date.now()}`,
+      title,
+      description,
+      severity: severity || 'P3_MEDIUM',
+      source: source || 'system',
+      status: 'OPEN',
+      acknowledgedBy: null,
+      acknowledgedAt: null,
+      resolvedBy: null,
+      resolvedAt: null,
+      resolutionNotes: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+    this.storage.data.incidents.unshift(inc);
+    this.storage.save();
+    return inc;
+  }
+
+  acknowledge(id, actor) {
+    const inc = this.storage.data.incidents.find(i => i.id === id);
+    if (!inc) return null;
+    inc.status = 'ACKNOWLEDGED';
+    inc.acknowledgedBy = actor;
+    inc.acknowledgedAt = new Date().toISOString();
+    inc.updatedAt = new Date().toISOString();
+    this.storage.save();
+    return inc;
+  }
+
+  resolve(id, actor, notes = null) {
+    const inc = this.storage.data.incidents.find(i => i.id === id);
+    if (!inc) return null;
+    inc.status = 'RESOLVED';
+    inc.resolvedBy = actor;
+    inc.resolvedAt = new Date().toISOString();
+    inc.resolutionNotes = notes;
+    inc.updatedAt = new Date().toISOString();
+    this.storage.save();
+    return inc;
+  }
+}
+
+export class AutomationRepository {
+  constructor(storage) { this.storage = storage; }
+
+  getRules() { return this.storage.data.automations; }
+
+  createRule(rule) {
+    const record = {
+      id: rule.id || `rule-${crypto.randomUUID().substring(0, 8)}`,
+      name: rule.name,
+      isEnabled: rule.isEnabled !== undefined ? rule.isEnabled : true,
+      trigger: rule.trigger,
+      condition: rule.condition || null,
+      actionKey: rule.actionKey,
+      actionParams: rule.actionParams || {},
+      executionCount: 0,
+      lastExecutedAt: null,
+      createdAt: new Date().toISOString()
+    };
+    this.storage.data.automations.push(record);
+    this.storage.save();
+    return record;
+  }
+
+  toggleRule(id, isEnabled) {
+    const rule = this.storage.data.automations.find(r => r.id === id);
+    if (!rule) return null;
+    rule.isEnabled = isEnabled;
+    this.storage.save();
+    return rule;
+  }
+
+  recordExecution(id, success = true) {
+    const rule = this.storage.data.automations.find(r => r.id === id);
+    if (rule) {
+      rule.executionCount = (rule.executionCount || 0) + 1;
+      rule.lastExecutedAt = new Date().toISOString();
+      rule.lastExecutionSuccess = success;
+      this.storage.save();
+    }
+  }
+}
+
+export class DashboardRepository {
+  constructor(storage) { this.storage = storage; }
+
+  getDashboards() { return this.storage.data.dashboards; }
+
+  findBySlug(slug) {
+    return this.storage.data.dashboards.find(d => d.slug === slug) || null;
+  }
+
+  getDashboard(slug) {
+    return this.findBySlug(slug);
+  }
+
+  saveDashboard(slug, data) {
+    const idx = this.storage.data.dashboards.findIndex(d => d.slug === slug);
+    if (idx !== -1) {
+      this.storage.data.dashboards[idx] = {
+        ...this.storage.data.dashboards[idx],
+        ...data,
+        slug,
+        updatedAt: new Date().toISOString()
+      };
+    } else {
+      this.storage.data.dashboards.push({
+        id: `dash-${crypto.randomUUID().substring(0, 8)}`,
+        slug,
+        name: data.name || slug,
+        icon: data.icon || 'LayoutDashboard',
+        widgets: data.widgets || [],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      });
+    }
+    this.storage.save();
+    return this.findBySlug(slug);
+  }
+
+  deleteDashboard(slug) {
+    const idx = this.storage.data.dashboards.findIndex(d => d.slug === slug);
+    if (idx !== -1) {
+      this.storage.data.dashboards.splice(idx, 1);
+      this.storage.save();
+      return true;
+    }
+    return false;
+  }
+}
+
+export class AuditLogRepository {
+  constructor(storage) { this.storage = storage; }
+
+  create(entry) {
+    return this.append(entry);
+  }
+
+  append(entry) {
+    const record = {
+      id: `aud-${crypto.randomUUID()}`,
+      timestamp: new Date().toISOString(),
+      actor: entry.actor || 'system',
+      action: entry.action,
+      resource: entry.resource,
+      result: entry.result || 'SUCCESS',
+      correlationId: entry.correlationId || crypto.randomUUID(),
+      details: entry.details || null
+    };
+    this.storage.data.auditLogs.unshift(record);
+    if (this.storage.data.auditLogs.length > 2000) {
+      this.storage.data.auditLogs.length = 2000;
+    }
+    this.storage.save();
+    return record;
+  }
+
+  query({ actor, action, resource, limit = 50 } = {}) {
+    let list = this.storage.data.auditLogs;
+    if (actor) list = list.filter(l => l.actor === actor);
+    if (action) list = list.filter(l => l.action === action);
+    if (resource) list = list.filter(l => l.resource === resource);
+    return list.slice(0, limit);
+  }
+}
+
+export class TimeSeriesRepository {
+  constructor(storage) { this.storage = storage; }
+
+  record(metricNameOrObj, value = 0, tags = {}) {
+    let record;
+    if (typeof metricNameOrObj === 'object' && metricNameOrObj !== null) {
+      record = {
+        timestamp: Date.now(),
+        metric: metricNameOrObj.metric || 'system_metric',
+        value: Number(metricNameOrObj.value || 0),
+        tags: metricNameOrObj.tags || metricNameOrObj
+      };
+    } else {
+      record = {
+        timestamp: Date.now(),
+        metric: metricNameOrObj,
+        value: Number(value),
+        tags
+      };
+    }
+    this.storage.data.timeSeries.push(record);
+    if (this.storage.data.timeSeries.length > 10000) {
+      this.storage.data.timeSeries.splice(0, 1000);
+    }
+    this.storage.save();
+    return record;
+  }
+
+  query(metricName, { sinceMs = 3600000 } = {}) {
+    const cutoff = Date.now() - sinceMs;
+    return this.storage.data.timeSeries.filter(t => t.metric === metricName && t.timestamp >= cutoff);
+  }
+
+  purgeOlderThan(days = 30) {
+    const cutoff = Date.now() - days * 24 * 3600 * 1000;
+    const initial = this.storage.data.timeSeries.length;
+    this.storage.data.timeSeries = this.storage.data.timeSeries.filter(t => t.timestamp >= cutoff);
+    const removed = initial - this.storage.data.timeSeries.length;
+    if (removed > 0) this.storage.save();
+    return removed;
+  }
+}
+
+export class SettingsRepository {
+  constructor(storage) { this.storage = storage; }
+
+  get(key, defaultValue = null) {
+    return this.storage.data.settings[key] !== undefined ? this.storage.data.settings[key] : defaultValue;
+  }
+
+  set(key, value) {
+    this.storage.data.settings[key] = value;
+    this.storage.save();
+    return value;
+  }
+
+  all() { return { ...this.storage.data.settings }; }
+}
+
+// -------------------------------------------------------------
+// NexusDatabase Master Orchestrator
+// -------------------------------------------------------------
+
+export class NexusDatabase {
+  constructor({ storagePath = null } = {}) {
+    this.storage = new StorageEngine({ storagePath });
+    this.storage.runMigrations();
+
+    this.users = new UserRepository(this.storage);
+    this.sessions = new SessionRepository(this.storage);
+    this.devices = new DeviceRepository(this.storage);
+    this.agents = new AgentRepository(this.storage);
+    this.incidents = new IncidentRepository(this.storage);
+    this.automations = new AutomationRepository(this.storage);
+    this.dashboards = new DashboardRepository(this.storage);
+    this.auditLogs = new AuditLogRepository(this.storage);
+    this.timeSeries = new TimeSeriesRepository(this.storage);
+    this.settings = new SettingsRepository(this.storage);
+
+    this._seedDefaults();
+  }
+
+  _seedDefaults() {
+    // Seed default admin if no users exist
+    if (this.users.list().length === 0) {
+      // In production, users will be created via CLI or initial setup
+      this.users.create({
+        id: 'usr-admin-01',
+        username: 'admin',
+        email: 'admin@nexus.internal',
+        // Default seed password hash (can be overridden)
+        passwordHash: 'c4e40243be12111fe1e363ae1ec05c485202685fb9b23db170068832a76f2d59',
+        role: 'ADMIN'
+      });
+      this.users.create({
+        id: 'usr-kiosk-01',
+        username: 'kiosk',
+        email: 'kiosk@nexus.internal',
+        passwordHash: '8b48f98a2872bc97d95394ef3f94080eb2c30be6f19ec802f0fc9e6c4e0ce84b',
+        role: 'KIOSK',
+        kioskPin: '1234'
+      });
+    }
+
+    // Seed default dashboards if empty
+    if (this.dashboards.getDashboards().length === 0) {
+      const defaultDashboards = [
+        { slug: 'executive', name: 'Executive Overview', icon: 'LayoutDashboard' },
+        { slug: 'infrastructure', name: 'Infrastructure Center', icon: 'Server' },
+        { slug: 'network', name: 'Network NOC & Twin', icon: 'Network' },
+        { slug: 'devops', name: 'DevOps Supervision', icon: 'GitBranch' },
+        { slug: 'ai', name: 'AI Command Center', icon: 'Bot' },
+        { slug: 'gaming', name: 'Gaming Cockpit', icon: 'Gamepad2' },
+        { slug: 'streamdeck', name: 'Stream Deck', icon: 'Grid' },
+        { slug: 'incidents', name: 'Incident Center', icon: 'AlertTriangle' },
+        { slug: 'personal', name: 'Personal Productivity', icon: 'User' },
+        { slug: 'studio', name: 'Dashboard Studio', icon: 'Palette' }
+      ];
+      for (const d of defaultDashboards) {
+        this.dashboards.saveDashboard(d.slug, d);
+      }
+    }
+  }
+
+  backup(destinationPath) {
+    return this.storage.backup(destinationPath);
+  }
+
+  restore(sourcePath) {
+    return this.storage.restore(sourcePath);
+  }
+}

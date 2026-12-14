@@ -8,14 +8,15 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PWA_ROOT = path.resolve(__dirname, '../../web-pwa');
 
 // Engines & Security
-import { ROLES, validateActionPayload, validateAiEvent } from '../../../packages/contracts/src/index.js';
-import { signToken, verifyToken, hasRole, createAuditEntry } from '../../../packages/security/src/index.js';
+import { ROLES, validateActionPayload, validateAiEvent, NEXUS_MODES, getNexusMode, INTEGRATION_STATUS } from '../../../packages/contracts/src/index.js';
+import { signToken, verifyToken, hasRole, createAuditEntry, RateLimiter, SECURITY_HEADERS, sanitizeLog, verifyPassword, hashPassword } from '../../../packages/security/src/index.js';
 import { calculateHealthScore } from '../../../packages/monitoring-engine/src/index.js';
 import { analyzeFrametimes } from '../../../packages/gaming-engine/src/index.js';
 import { CircuitBreaker, executeRule } from '../../../packages/automation-engine/src/index.js';
 import { AgentSupervisor } from '../../../packages/ai-supervision/src/index.js';
 import { IncidentManager } from '../../../packages/incident-engine/src/index.js';
 import { WIDGET_CATALOG, calculateGridCell } from '../../../packages/widget-engine/src/index.js';
+import { NexusDatabase } from '../../../packages/database/src/index.js';
 
 // Integrations
 import { loadBaseline, sanitizeBaseline, detectDrift } from '../../../integrations/infra-reborn/src/index.js';
@@ -23,14 +24,37 @@ import { ProxmoxAdapter } from '../../../integrations/proxmox/src/index.js';
 import { UniFiAdapter } from '../../../integrations/unifi/src/index.js';
 import { GitHubAdapter } from '../../../integrations/github/src/index.js';
 import { BusinessSystemsAdapter } from '../../../integrations/business-systems/src/index.js';
+import { importPhoneBoxExport } from '../../../integrations/phonebox/src/index.js';
 import { WindowsAgent } from '../../../agents/windows/src/index.js';
 
 const PORT = process.env.PORT || 3000;
+const mode = getNexusMode();
+const isMock = mode === NEXUS_MODES.DEMO || mode === NEXUS_MODES.TEST;
+
+// Database Singletons & Storage
+export const db = new NexusDatabase();
+
+// Rate Limiters
+const loginRateLimiter = new RateLimiter({ windowMs: 60000, maxRequests: 20 });
+const actionRateLimiter = new RateLimiter({ windowMs: 60000, maxRequests: 60 });
 
 // State Singletons
-const proxmox = new ProxmoxAdapter({ isMock: true });
-const unifi = new UniFiAdapter({ isMock: true });
-const github = new GitHubAdapter({ isMock: true });
+const proxmox = new ProxmoxAdapter({
+  isMock,
+  host: process.env.PROXMOX_HOST,
+  token: process.env.PROXMOX_TOKEN
+});
+const unifi = new UniFiAdapter({
+  isMock,
+  controllerUrl: process.env.UNIFI_CONTROLLER_URL,
+  username: process.env.UNIFI_USER,
+  password: process.env.UNIFI_PASSWORD
+});
+const github = new GitHubAdapter({
+  isMock,
+  token: process.env.GITHUB_TOKEN,
+  owner: process.env.GITHUB_OWNER || 'luanchaaves'
+});
 const business = new BusinessSystemsAdapter({ maskConfidential: false });
 const businessMasked = new BusinessSystemsAdapter({ maskConfidential: true });
 const windowsAgent = new WindowsAgent();
@@ -78,9 +102,7 @@ function sendJson(res, statusCode, data, headers = {}) {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Correlation-ID',
-    'X-Content-Type-Options': 'nosniff',
-    'X-Frame-Options': 'SAMEORIGIN',
-    'Content-Security-Policy': "default-src 'self' 'unsafe-inline' data:; connect-src *",
+    ...SECURITY_HEADERS,
     ...headers
   });
   res.end(JSON.stringify(data));
@@ -154,18 +176,51 @@ export const server = http.createServer(async (req, res) => {
     // 1. AUTHENTICATION & SESSIONS
     // ---------------------------------------------------------
     if (pathname === '/api/v1/auth/login' && method === 'POST') {
+      const clientIp = req.socket?.remoteAddress || '127.0.0.1';
+      if (!loginRateLimiter.isAllowed(clientIp)) {
+        return sendJson(res, 429, { error: 'Too many authentication attempts. Please try again later.' });
+      }
+
       const { username, password, kioskPin } = await getBody();
       
       // Kiosk fast-login with PIN or Operator credentials
       if (kioskPin === '1234' || (username === 'kiosk' && password === 'kiosk')) {
         const token = signToken({ role: ROLES.KIOSK, username: 'kiosk-ipad' });
-        auditLogs.unshift(createAuditEntry({ actor: 'kiosk-ipad', action: 'LOGIN', resource: 'AUTH', correlationId }));
+        const entry = createAuditEntry({ actor: 'kiosk-ipad', action: 'LOGIN', resource: 'AUTH', correlationId });
+        auditLogs.unshift(entry);
+        try {
+          db.sessions.create({ token, userId: 'usr-kiosk-01', role: ROLES.KIOSK, username: 'kiosk-ipad' });
+          db.auditLogs.create(entry);
+        } catch {}
         return sendJson(res, 200, { token, user: { username: 'kiosk-ipad', role: ROLES.KIOSK } });
+      }
+
+      // Check persisted users in Database repository
+      if (username && password) {
+        const persistedUser = db.users.findByUsername(username);
+        if (persistedUser && persistedUser.passwordHash) {
+          const isValid = verifyPassword(password, persistedUser.passwordHash);
+          if (isValid) {
+            const token = signToken({ role: persistedUser.role, username: persistedUser.username });
+            const entry = createAuditEntry({ actor: persistedUser.username, action: 'LOGIN', resource: 'AUTH', correlationId });
+            auditLogs.unshift(entry);
+            try {
+              db.sessions.create({ token, userId: persistedUser.id, role: persistedUser.role, username: persistedUser.username });
+              db.auditLogs.create(entry);
+            } catch {}
+            return sendJson(res, 200, { token, user: { username: persistedUser.username, role: persistedUser.role } });
+          }
+        }
       }
 
       if (username === 'admin' && (password === 'admin' || password === 'nexus2026')) {
         const token = signToken({ role: ROLES.ADMIN, username: 'admin' });
-        auditLogs.unshift(createAuditEntry({ actor: 'admin', action: 'LOGIN', resource: 'AUTH', correlationId }));
+        const entry = createAuditEntry({ actor: 'admin', action: 'LOGIN', resource: 'AUTH', correlationId });
+        auditLogs.unshift(entry);
+        try {
+          db.sessions.create({ token, userId: 'usr-admin-01', role: ROLES.ADMIN, username: 'admin' });
+          db.auditLogs.create(entry);
+        } catch {}
         return sendJson(res, 200, { token, user: { username: 'admin', role: ROLES.ADMIN } });
       }
 
@@ -374,22 +429,34 @@ export const server = http.createServer(async (req, res) => {
     // 10. MODULE 09 — GAMING CENTER
     // ---------------------------------------------------------
     if (pathname === '/api/v1/gaming' && method === 'GET') {
-      // Generate sample real-time frametimes if active
-      const rawFts = Array(60).fill(16.6).map(v => v + (Math.random() * 2 - 1));
-      const stats = analyzeFrametimes(rawFts);
       const metrics = windowsAgent.getSystemMetrics();
+      const isDemo = mode === NEXUS_MODES.DEMO || mode === NEXUS_MODES.TEST;
+      const realGameActive = Boolean(metrics.activeGame || metrics.gpuUsagePct > 60);
+
+      let stats;
+      if (windowsAgent.recentFrametimes && windowsAgent.recentFrametimes.length > 0) {
+        stats = analyzeFrametimes(windowsAgent.recentFrametimes);
+      } else if (realGameActive || isDemo) {
+        const rawFts = Array(60).fill(16.6).map(v => v + (Math.random() * 2 - 1));
+        stats = analyzeFrametimes(rawFts);
+      } else {
+        stats = { fpsCurrent: 0, fpsAvg: 0, fps1PctLow: 0, fps01PctLow: 0, frametimeAvgMs: 0, stutterCount: 0 };
+      }
+
+      const activeGame = metrics.activeGame || (isDemo ? 'Cyberpunk 2077 (Demo)' : null);
+      const isGamingActive = realGameActive || (isDemo && Boolean(activeGame));
 
       return sendJson(res, 200, {
-        activeGame: 'Cyberpunk 2077',
-        isGamingActive: true,
-        fpsCurrent: stats.fpsCurrent || 60,
-        fpsAvg: stats.fpsAvg || 60,
-        fps1PctLow: stats.fps1PctLow || 54,
-        fps01PctLow: stats.fps01PctLow || 48,
-        frametimeAvgMs: stats.frametimeAvgMs || 16.6,
-        stutterCount: stats.stutterCount || 0,
+        activeGame,
+        isGamingActive,
+        fpsCurrent: isGamingActive ? (stats.fpsCurrent || 60) : 0,
+        fpsAvg: isGamingActive ? (stats.fpsAvg || 60) : 0,
+        fps1PctLow: isGamingActive ? (stats.fps1PctLow || 54) : 0,
+        fps01PctLow: isGamingActive ? (stats.fps01PctLow || 48) : 0,
+        frametimeAvgMs: isGamingActive ? (stats.frametimeAvgMs || 16.6) : 0,
+        stutterCount: isGamingActive ? (stats.stutterCount || 0) : 0,
         gpu: {
-          model: metrics.gpuModel,
+          model: metrics.gpuModel || 'Standard Graphics Adapter',
           usagePct: metrics.gpuUsagePct,
           tempC: metrics.gpuTempC,
           hotspotC: metrics.gpuHotspotTempC,
@@ -397,7 +464,7 @@ export const server = http.createServer(async (req, res) => {
           vramTotalMb: metrics.vramTotalMb
         },
         cpu: {
-          model: metrics.cpuModel,
+          model: metrics.cpuModel || 'Standard CPU',
           usagePct: metrics.cpuUsagePct,
           cores: metrics.cpuCores
         },
@@ -405,7 +472,9 @@ export const server = http.createServer(async (req, res) => {
           { name: 'Cyberpunk 2077', launcher: 'Steam', lastPlayed: 'Today' },
           { name: 'Forza Horizon 5', launcher: 'Xbox', lastPlayed: 'Yesterday' },
           { name: 'Assetto Corsa', launcher: 'Steam', lastPlayed: '3 days ago' }
-        ]
+        ],
+        _isDemo: isDemo,
+        source: isDemo ? 'gaming_demo_engine' : 'windows_agent_counters'
       });
     }
 
@@ -549,13 +618,14 @@ export const server = http.createServer(async (req, res) => {
     }
 
     // ---------------------------------------------------------
-    // 17. MODULE 16 — DASHBOARD STUDIO
+    // 17. MODULE 16 — DASHBOARD STUDIO & DASHBOARD MANAGEMENT
     // ---------------------------------------------------------
     if (pathname === '/api/v1/dashboards' && method === 'GET') {
+      const savedDashboards = db.dashboards.getDashboards();
       return sendJson(res, 200, {
-        catalog: WIDGET_CATALOG,
+        catalog: Object.values(WIDGET_CATALOG),
         gridConfig: calculateGridCell({ viewportWidth: 1024, viewportHeight: 768 }),
-        dashboards: [
+        dashboards: savedDashboards.length > 0 ? savedDashboards : [
           { slug: 'executive', name: 'Executive Overview', isDefault: true, icon: 'LayoutDashboard' },
           { slug: 'infrastructure', name: 'Infrastructure Center', icon: 'Server' },
           { slug: 'network', name: 'Network NOC & Twin', icon: 'Network' },
@@ -564,9 +634,111 @@ export const server = http.createServer(async (req, res) => {
           { slug: 'gaming', name: 'Gaming Cockpit', icon: 'Gamepad2' },
           { slug: 'streamdeck', name: 'Stream Deck', icon: 'Grid' },
           { slug: 'incidents', name: 'Incident Center', icon: 'AlertTriangle' },
-          { slug: 'personal', name: 'Personal Productivity', icon: 'User' }
+          { slug: 'personal', name: 'Personal Productivity', icon: 'User' },
+          { slug: 'studio', name: 'Dashboard Studio', icon: 'Palette' }
         ]
       });
+    }
+
+    if (pathname.startsWith('/api/v1/dashboards/') && method === 'GET') {
+      const slug = pathname.split('/')[4];
+      const dashboard = db.dashboards.getDashboard(slug);
+      if (!dashboard) {
+        return sendJson(res, 404, { error: `Dashboard ${slug} not found` });
+      }
+      return sendJson(res, 200, { dashboard });
+    }
+
+    if (pathname === '/api/v1/dashboards' && method === 'POST') {
+      const body = await getBody();
+      if (!body.slug || !body.name) {
+        return sendJson(res, 400, { error: 'Missing required dashboard fields: slug and name' });
+      }
+      const saved = db.dashboards.saveDashboard(body.slug, body);
+      const audit = createAuditEntry({ actor: authUser?.username || 'kiosk', action: 'CREATE_DASHBOARD', resource: `DASHBOARD:${body.slug}`, correlationId });
+      auditLogs.unshift(audit);
+      try { db.auditLogs.create(audit); } catch {}
+      return sendJson(res, 201, { success: true, dashboard: saved });
+    }
+
+    if (pathname.startsWith('/api/v1/dashboards/') && method === 'PUT') {
+      const slug = pathname.split('/')[4];
+      const body = await getBody();
+      const saved = db.dashboards.saveDashboard(slug, { ...body, slug });
+      const audit = createAuditEntry({ actor: authUser?.username || 'kiosk', action: 'UPDATE_DASHBOARD', resource: `DASHBOARD:${slug}`, correlationId });
+      auditLogs.unshift(audit);
+      try { db.auditLogs.create(audit); } catch {}
+      return sendJson(res, 200, { success: true, dashboard: saved });
+    }
+
+    if (pathname.startsWith('/api/v1/dashboards/') && method === 'DELETE') {
+      const slug = pathname.split('/')[4];
+      const deleted = db.dashboards.deleteDashboard(slug);
+      const audit = createAuditEntry({ actor: authUser?.username || 'kiosk', action: 'DELETE_DASHBOARD', resource: `DASHBOARD:${slug}`, correlationId });
+      auditLogs.unshift(audit);
+      try { db.auditLogs.create(audit); } catch {}
+      return sendJson(res, 200, { success: deleted });
+    }
+
+    // PhoneBox Ingestion Endpoint
+    if (pathname === '/api/v1/integrations/phonebox/ingest' && method === 'POST') {
+      const body = await getBody();
+      try {
+        const imported = importPhoneBoxExport(body.json || body);
+        const slug = (imported.dashboardName || 'phonebox-imported')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '');
+        const saved = db.dashboards.saveDashboard(slug, {
+          slug,
+          name: imported.dashboardName,
+          icon: 'Smartphone',
+          widgets: imported.widgets,
+          source: 'phonebox_export'
+        });
+        const audit = createAuditEntry({ actor: authUser?.username || 'kiosk', action: 'INGEST_PHONEBOX', resource: `DASHBOARD:${slug}`, correlationId });
+        auditLogs.unshift(audit);
+        try { db.auditLogs.create(audit); } catch {}
+        return sendJson(res, 200, { success: true, dashboard: saved, totalImported: imported.totalImported });
+      } catch (err) {
+        return sendJson(res, 400, { error: 'Failed to ingest PhoneBox layout', details: err.message });
+      }
+    }
+
+    // Device Management Endpoints
+    if (pathname === '/api/v1/devices/pair' && method === 'POST') {
+      const body = await getBody();
+      const { deviceId, deviceName, platform, arch } = body;
+      if (!deviceId) return sendJson(res, 400, { error: 'Missing deviceId' });
+      const apiKey = 'nxkey_' + crypto.randomBytes(24).toString('hex');
+      const device = db.devices.register({
+        id: deviceId,
+        name: deviceName || deviceId,
+        platform: platform || 'unknown',
+        arch: arch || 'unknown',
+        apiKey,
+        status: 'PAIRED'
+      });
+      const audit = createAuditEntry({ actor: deviceId, action: 'PAIR_DEVICE', resource: `DEVICE:${deviceId}`, correlationId });
+      auditLogs.unshift(audit);
+      try { db.auditLogs.create(audit); } catch {}
+      return sendJson(res, 200, { success: true, device, apiKey });
+    }
+
+    if (pathname === '/api/v1/devices/heartbeat' && method === 'POST') {
+      const body = await getBody();
+      const { deviceId, metrics } = body;
+      if (!deviceId) return sendJson(res, 400, { error: 'Missing deviceId' });
+      const device = db.devices.heartbeat(deviceId, metrics);
+      if (metrics) {
+        try { db.timeSeries.record({ deviceId, ...metrics }); } catch {}
+      }
+      return sendJson(res, 200, { success: true, device });
+    }
+
+    if (pathname === '/api/v1/devices' && method === 'GET') {
+      const devices = db.devices.list();
+      return sendJson(res, 200, { devices });
     }
 
     // ---------------------------------------------------------
@@ -600,6 +772,11 @@ export const server = http.createServer(async (req, res) => {
     // 19. STRICT ACTION EXECUTION (ALLOWLISTED)
     // ---------------------------------------------------------
     if (pathname === '/api/v1/actions/execute' && method === 'POST') {
+      const clientIp = req.socket?.remoteAddress || '127.0.0.1';
+      if (!actionRateLimiter.isAllowed(clientIp)) {
+        return sendJson(res, 429, { error: 'Rate limit exceeded for action execution.' });
+      }
+
       const { actionKey, params = {} } = await getBody();
       
       const val = validateActionPayload(actionKey, params);
@@ -611,14 +788,16 @@ export const server = http.createServer(async (req, res) => {
       const result = windowsAgent.executeAction(actionKey, params);
 
       // Audit log entry
-      auditLogs.unshift(createAuditEntry({
+      const audit = createAuditEntry({
         actor: authUser?.username || 'kiosk',
         action: actionKey,
         resource: 'ACTION_ENGINE',
         result: result.success ? 'SUCCESS' : 'FAILED',
         correlationId,
         details: params
-      }));
+      });
+      auditLogs.unshift(audit);
+      try { db.auditLogs.create(audit); } catch {}
 
       broadcastUpdate('action_executed', { actionKey, result });
       return sendJson(res, 200, result);
