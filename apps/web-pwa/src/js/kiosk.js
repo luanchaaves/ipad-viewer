@@ -184,7 +184,23 @@ export class KioskManager {
     }
   }
 
-  verifyPin() {
+  async verifyPin() {
+    try {
+      const res = await fetch('/api/v1/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kioskPin: this.enteredPin })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.token) {
+          localStorage.setItem('nexus_auth_token', data.token);
+        }
+        this.unlock();
+        return;
+      }
+    } catch {}
+
     if (this.enteredPin === this.pin) {
       this.unlock();
     } else {

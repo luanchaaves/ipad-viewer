@@ -18,7 +18,8 @@ const testSuites = [
   { name: 'Core Engines & Math Unit Tests', file: 'tests/unit/engines.test.js' },
   { name: 'INFRA REBORN Integration Unit Tests', file: 'tests/unit/infra_reborn.test.js' },
   { name: 'iPadOS 16 WebKit Memory Soak Tests', file: 'tests/soak/memory-soak.test.js' },
-  { name: 'Core API & 16-Module Integration Tests', file: 'tests/integration/api.test.js' }
+  { name: 'Core API & 16-Module Integration Tests', file: 'tests/integration/api.test.js' },
+  { name: 'Production Mode & Targeted Regression Tests', file: 'tests/integration/production_regression.test.js' }
 ];
 
 console.log('===============================================================');

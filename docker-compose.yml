@@ -8,17 +8,18 @@ services:
     restart: unless-stopped
     environment:
       - NODE_ENV=production
+      - NEXUS_MODE=PRODUCTION
       - PORT=3000
-      - JWT_SECRET=${JWT_SECRET:-nexus_super_secret_jwt_hmac_key_2026_dev}
-      - DATABASE_URL=postgresql://${POSTGRES_USER:-nexus}:${POSTGRES_PASSWORD:-nexus_secure_pass_2026}@postgres:5432/${POSTGRES_DB:-nexus_db}
-      - REDIS_URL=redis://redis:6379
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET must be explicitly set in .env}
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-nexus}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be explicitly set in .env}@postgres:5432/${POSTGRES_DB:-nexus_db}
       - KIOSK_PIN=${KIOSK_PIN:-1337}
+      - NEXUS_ADMIN_PASSWORD=${NEXUS_ADMIN_PASSWORD:?NEXUS_ADMIN_PASSWORD must be set in .env}
     ports:
       - "3000:3000"
+    volumes:
+      - nexus-data:/app/data
     depends_on:
       postgres:
-        condition: service_healthy
-      redis:
         condition: service_healthy
     networks:
       - nexus-net
@@ -49,14 +50,14 @@ services:
       timeout: 5s
       retries: 3
 
-  # Persistent Relational Storage
+  # Persistent Relational Storage (PostgreSQL 16)
   postgres:
     image: postgres:16-alpine
     container_name: nexus-postgres
     restart: unless-stopped
     environment:
       - POSTGRES_USER=${POSTGRES_USER:-nexus}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-nexus_secure_pass_2026}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be explicitly set in .env}
       - POSTGRES_DB=${POSTGRES_DB:-nexus_db}
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -68,26 +69,10 @@ services:
       timeout: 5s
       retries: 5
 
-  # In-Memory Cache & Pub/Sub
-  redis:
-    image: redis:7-alpine
-    container_name: nexus-redis
-    restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
-    volumes:
-      - redisdata:/data
-    networks:
-      - nexus-net
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
 networks:
   nexus-net:
     driver: bridge
 
 volumes:
   pgdata:
-  redisdata:
+  nexus-data:

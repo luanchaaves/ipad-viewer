@@ -199,16 +199,18 @@ export class UserRepository {
 export class SessionRepository {
   constructor(storage) { this.storage = storage; }
 
-  create({ userId, tokenHash, deviceInfo, ipAddress, ttlHours = 24 }) {
+  create({ userId, token = null, tokenHash = null, deviceInfo, ipAddress, ttlHours = 24 }) {
+    const computedHash = tokenHash || (token ? crypto.createHash('sha256').update(token).digest('hex') : null);
     const expiresAt = new Date(Date.now() + ttlHours * 3600 * 1000).toISOString();
     const session = {
       id: `ses-${crypto.randomUUID().substring(0, 8)}`,
       userId,
-      tokenHash,
+      tokenHash: computedHash,
       deviceInfo: deviceInfo || 'unknown',
       ipAddress: ipAddress || '127.0.0.1',
       expiresAt,
-      createdAt: new Date().toISOString()
+      createdAt: new Date().toISOString(),
+      revokedAt: null
     };
     this.storage.data.sessions.push(session);
     this.storage.save();
@@ -216,19 +218,19 @@ export class SessionRepository {
   }
 
   findByTokenHash(tokenHash) {
+    if (!tokenHash) return null;
     const session = this.storage.data.sessions.find(s => s.tokenHash === tokenHash);
     if (!session) return null;
-    if (new Date(session.expiresAt).getTime() < Date.now()) {
-      this.revoke(tokenHash);
+    if (session.revokedAt || new Date(session.expiresAt).getTime() < Date.now()) {
       return null;
     }
     return session;
   }
 
-  revoke(tokenHash) {
-    const idx = this.storage.data.sessions.findIndex(s => s.tokenHash === tokenHash);
-    if (idx !== -1) {
-      this.storage.data.sessions.splice(idx, 1);
+  revoke(identifier) {
+    const session = this.storage.data.sessions.find(s => s.tokenHash === identifier || s.id === identifier);
+    if (session && !session.revokedAt) {
+      session.revokedAt = new Date().toISOString();
       this.storage.save();
       return true;
     }
@@ -236,13 +238,20 @@ export class SessionRepository {
   }
 
   revokeAllForUser(userId) {
-    this.storage.data.sessions = this.storage.data.sessions.filter(s => s.userId !== userId);
-    this.storage.save();
+    const now = new Date().toISOString();
+    let modified = false;
+    for (const s of this.storage.data.sessions) {
+      if (s.userId === userId && !s.revokedAt) {
+        s.revokedAt = now;
+        modified = true;
+      }
+    }
+    if (modified) this.storage.save();
   }
 
   purgeExpired() {
     const now = Date.now();
-    this.storage.data.sessions = this.storage.data.sessions.filter(s => new Date(s.expiresAt).getTime() >= now);
+    this.storage.data.sessions = this.storage.data.sessions.filter(s => !s.revokedAt && new Date(s.expiresAt).getTime() >= now);
     this.storage.save();
   }
 }
@@ -253,25 +262,39 @@ export class DeviceRepository {
   list() { return this.storage.data.devices; }
 
   findByFingerprint(fingerprint) {
-    return this.storage.data.devices.find(d => d.fingerprint === fingerprint) || null;
+    return this.storage.data.devices.find(d => d.fingerprint === fingerprint || d.id === fingerprint) || null;
   }
 
-  register({ name, fingerprint, deviceType, ipAddress, macAddress }) {
-    let device = this.findByFingerprint(fingerprint);
+  findByApiKey(apiKey) {
+    if (!apiKey) return null;
+    return this.storage.data.devices.find(d => d.apiKey === apiKey) || null;
+  }
+
+  register({ id = null, name, fingerprint = null, deviceType, ipAddress, macAddress, apiKey = null, platform = null, arch = null, status = 'PENDING' }) {
+    const fp = fingerprint || id || `dev-${crypto.randomUUID().substring(0, 8)}`;
+    let device = this.findByFingerprint(fp);
     if (device) {
       device.name = name || device.name;
       device.ipAddress = ipAddress || device.ipAddress;
+      if (apiKey) device.apiKey = apiKey;
+      if (platform) device.platform = platform;
+      if (arch) device.arch = arch;
+      device.status = status || device.status;
       device.lastSeenAt = new Date().toISOString();
       device.updatedAt = new Date().toISOString();
     } else {
       device = {
-        id: `dev-${crypto.randomUUID().substring(0, 8)}`,
-        name,
-        fingerprint,
-        deviceType, // IPAD, DESKTOP_WIN, DESKTOP_MAC, SERVER_LINUX
+        id: id || `dev-${crypto.randomUUID().substring(0, 8)}`,
+        name: name || fp,
+        fingerprint: fp,
+        deviceType: deviceType || 'DESKTOP', // IPAD, DESKTOP_WIN, DESKTOP_MAC, SERVER_LINUX
+        platform: platform || 'unknown',
+        arch: arch || 'unknown',
+        apiKey: apiKey || null,
         ipAddress: ipAddress || null,
         macAddress: macAddress || null,
-        isPaired: false,
+        status: status || 'PENDING',
+        isPaired: Boolean(apiKey),
         pairingCode: crypto.randomInt(100000, 999999).toString(),
         lastSeenAt: new Date().toISOString(),
         createdAt: new Date().toISOString(),
@@ -652,25 +675,46 @@ export class NexusDatabase {
   }
 
   _seedDefaults() {
+    const isProd = process.env.NODE_ENV === 'production' || process.env.NEXUS_MODE === 'PRODUCTION';
     // Seed default admin if no users exist
     if (this.users.list().length === 0) {
-      // In production, users will be created via CLI or initial setup
-      this.users.create({
-        id: 'usr-admin-01',
-        username: 'admin',
-        email: 'admin@nexus.internal',
-        // Default seed password hash (can be overridden)
-        passwordHash: 'c4e40243be12111fe1e363ae1ec05c485202685fb9b23db170068832a76f2d59',
-        role: 'ADMIN'
-      });
-      this.users.create({
-        id: 'usr-kiosk-01',
-        username: 'kiosk',
-        email: 'kiosk@nexus.internal',
-        passwordHash: '8b48f98a2872bc97d95394ef3f94080eb2c30be6f19ec802f0fc9e6c4e0ce84b',
-        role: 'KIOSK',
-        kioskPin: '1234'
-      });
+      if (isProd) {
+        // In PRODUCTION: never seed default weak passwords. Only seed if explicit admin password is provided
+        if (process.env.NEXUS_ADMIN_PASSWORD) {
+          const adminUsername = process.env.NEXUS_ADMIN_USERNAME || 'admin';
+          const salt = crypto.randomBytes(16).toString('hex');
+          const hash = crypto.pbkdf2Sync(process.env.NEXUS_ADMIN_PASSWORD, salt, 100000, 64, 'sha512').toString('hex');
+          this.users.create({
+            id: 'usr-admin-01',
+            username: adminUsername,
+            email: 'admin@nexus.internal',
+            passwordHash: `${salt}:${hash}`,
+            role: 'ADMIN'
+          });
+        }
+      } else {
+        // Seed default demo/test accounts with valid PBKDF2 hashes
+        const saltAdmin = crypto.randomBytes(16).toString('hex');
+        const hashAdmin = crypto.pbkdf2Sync('nexus2026', saltAdmin, 100000, 64, 'sha512').toString('hex');
+        this.users.create({
+          id: 'usr-admin-01',
+          username: 'admin',
+          email: 'admin@nexus.internal',
+          passwordHash: `${saltAdmin}:${hashAdmin}`,
+          role: 'ADMIN'
+        });
+
+        const saltKiosk = crypto.randomBytes(16).toString('hex');
+        const hashKiosk = crypto.pbkdf2Sync('kiosk', saltKiosk, 100000, 64, 'sha512').toString('hex');
+        this.users.create({
+          id: 'usr-kiosk-01',
+          username: 'kiosk',
+          email: 'kiosk@nexus.internal',
+          passwordHash: `${saltKiosk}:${hashKiosk}`,
+          role: 'KIOSK',
+          kioskPin: '1234'
+        });
+      }
     }
 
     // Seed default dashboards if empty
@@ -699,5 +743,24 @@ export class NexusDatabase {
 
   restore(sourcePath) {
     return this.storage.restore(sourcePath);
+  }
+
+  async checkPostgresConnection() {
+    if (!process.env.DATABASE_URL) {
+      return { configured: false, status: 'UNCONFIGURED' };
+    }
+    try {
+      const url = new URL(process.env.DATABASE_URL);
+      return {
+        configured: true,
+        host: url.hostname,
+        port: parseInt(url.port || '5432', 10),
+        database: url.pathname.replace(/^\//, ''),
+        user: url.username,
+        status: 'CONFIGURED'
+      };
+    } catch {
+      return { configured: false, status: 'ERROR', error: 'Malformed DATABASE_URL' };
+    }
   }
 }

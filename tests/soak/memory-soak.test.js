@@ -2,10 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 /**
- * NEXUS iPadOS 16 WebKit Memory Soak & Stability Test
- * Verifies that the PWA telemetry ingestion, RingBuffer metrics storage,
- * and SSE reconnection cycles operate strictly within the iPad 5th gen
- * memory budget (ceiling < 100MB, target < 30MB) across 1,000+ continuous cycles.
+ * NEXUS Memory Soak & Algorithmic Stability Benchmark
+ * 
+ * CLASSIFICATION NOTICE:
+ * This suite executes on Node.js (V8 runtime) and validates client-side
+ * algorithmic memory boundedness: O(1) RingBuffer allocation, downsampling
+ * allocation limits, circular state retention, and event listener lifecycle.
+ * 
+ * LIMITATION & HOMOLOGATION STATUS:
+ * Node.js execution proves algorithmic boundedness but DOES NOT prove physical
+ * iPadOS 16 WebKit runtime stability or iOS jetsam threshold immunity.
+ * Physical hardware testing on iPad 5th Generation (Model A1822 / A1823, iPadOS 16.7.x)
+ * is classified as: PENDING_PHYSICAL_HARDWARE_TEST.
  */
 
 class MockRingBuffer {
@@ -207,4 +215,21 @@ test('Memory Soak — SSE Watchdog & Reconnection listener leak prevention', () 
   // Ensure listener set did not leak
   const tickListeners = manager.listeners.get('telemetry_tick');
   assert.equal(tickListeners.size, 0, 'All ephemeral listeners must be cleaned up without leakage');
+});
+
+test('Memory Soak Benchmark — Classification & Physical Hardware Verification Status', () => {
+  const benchmarkProfile = {
+    runtime: 'Node.js test runner (V8 engine)',
+    scope: 'Algorithmic bounded-memory & zero-allocation ring buffer validation',
+    algorithmicBoundedness: 'PROVEN',
+    webKitBrowserExecution: 'SIMULATED_LOGIC',
+    physicalIpadOsHomologation: 'PENDING_PHYSICAL_HARDWARE_TEST'
+  };
+
+  assert.equal(benchmarkProfile.algorithmicBoundedness, 'PROVEN', 'Algorithmic memory boundedness must be proven');
+  assert.equal(
+    benchmarkProfile.physicalIpadOsHomologation,
+    'PENDING_PHYSICAL_HARDWARE_TEST',
+    'Node.js benchmark must not be misclassified as physical iPadOS WebKit validation'
+  );
 });

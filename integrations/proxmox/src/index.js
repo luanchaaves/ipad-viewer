@@ -6,13 +6,38 @@
 
 export class ProxmoxAdapter {
   constructor({
-    nodes = [],
+    nodes = null,
+    host = null,
+    token = null,
+    tokenId = null,
+    tokenSecret = null,
     isMock = false,
     timeoutMs = 4000
   } = {}) {
-    this.nodes = nodes; // [{ name: 'pve-v1', baseUrl: '...', tokenId: '...', tokenSecret: '...' }]
     this.isMock = isMock;
     this.timeoutMs = timeoutMs;
+
+    if (Array.isArray(nodes) && nodes.length > 0) {
+      this.nodes = nodes;
+    } else if (process.env.PROXMOX_NODES) {
+      try {
+        this.nodes = JSON.parse(process.env.PROXMOX_NODES);
+      } catch {
+        this.nodes = [];
+      }
+    } else if (host) {
+      const [tId, tSecret] = (token || '').includes('=') ? token.split('=') : [tokenId || 'root@pam!nexus', tokenSecret || token || ''];
+      this.nodes = [
+        {
+          name: 'pve-v1',
+          baseUrl: host.replace(/\/+$/, ''),
+          tokenId: tId,
+          tokenSecret: tSecret
+        }
+      ];
+    } else {
+      this.nodes = [];
+    }
   }
 
   async getNodes() {
@@ -185,6 +210,36 @@ export class ProxmoxAdapter {
       ];
     }
 
+    // Live Proxmox workload query
+    const targetNode = this.nodes.find(n => n.name === nodeName) || this.nodes[0];
+    if (!targetNode || !targetNode.baseUrl) return [];
+
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), this.timeoutMs);
+      const res = await fetch(`${targetNode.baseUrl}/nodes/${nodeName}/qemu`, {
+        signal: controller.signal,
+        headers: {
+          'Authorization': `PVEAPIToken=${targetNode.tokenId}=${targetNode.tokenSecret}`
+        }
+      });
+      clearTimeout(timeoutId);
+      if (res.ok) {
+        const json = await res.json();
+        return (json.data || []).map(vm => ({
+          vmid: vm.vmid,
+          name: vm.name,
+          type: 'qemu',
+          status: vm.status,
+          cpus: vm.cpus,
+          maxmem: vm.maxmem,
+          mem: vm.mem,
+          uptime: vm.uptime
+        }));
+      }
+    } catch {
+      return [];
+    }
     return [];
   }
 }

@@ -68,7 +68,8 @@ export function signToken(payload, secret, expiresInSeconds = 86400) {
   const s = secret || process.env.JWT_SECRET || 'nexus-default-secret-change-in-prod';
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
   const exp = Math.floor(Date.now() / 1000) + expiresInSeconds;
-  const body = Buffer.from(JSON.stringify({ ...payload, exp })).toString('base64url');
+  const jti = crypto.randomUUID();
+  const body = Buffer.from(JSON.stringify({ ...payload, exp, jti })).toString('base64url');
   
   const signature = crypto
     .createHmac('sha256', s)

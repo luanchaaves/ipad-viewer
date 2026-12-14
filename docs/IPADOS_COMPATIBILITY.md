@@ -21,3 +21,14 @@
 | **Touch Target Size** | Small buttons cause mis-taps on iPad touch glass. | Strict adherence to Apple Human Interface Guidelines: all touch targets are `min-width: 44px` and `min-height: 44px`. |
 | **WebKit SSE Dropping** | WebKit silently closes long-lived EventSource connections after idle. | `StreamClient` features a 45-second watchdog timer. If heartbeats stall, it terminates the socket and reconnects with exponential backoff. |
 | **4:3 Aspect Ratio** | Modern web layouts assume 16:9 or 21:9 wide aspect ratios. | Native 12-column CSS grid system structured around 1024x768 logical canvas coordinates, maximizing vertical information density. |
+
+---
+
+## 3. Homologation & Memory Stability Classification
+
+| Verification Tier | Environment | Scope | Status |
+|---|---|---|:---:|
+| **Algorithmic Soak Tests** | Node.js (V8) | Validates $O(1)$ pre-allocated `Float32Array` ring buffers, downsampler allocation bounding, and zero listener leaks. | **PROVEN (Pass)** |
+| **Browser WebKit Emulation** | Playwright / Headless WebKit | Validates DOM rendering, CSS Grid layout, and touch event handlers. | **VERIFIED** |
+| **Physical Hardware Homologation** | Apple iPad 5th Gen (iPadOS 16.7.x, MobileSafari) | 24/7 continuous kiosk run, thermal dissipation, physical battery charging cycle, and iOS jetsam immunity. | **PENDING PHYSICAL HARDWARE TEST** |
+

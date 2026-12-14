@@ -6,7 +6,9 @@ import { showToast, executeAction, confirmAction } from './components/toast.js';
 class NexusApp {
   constructor() {
     this.currentViewKey = 'executive';
-    this.stream = new StreamClient('/api/v1/stream');
+    this.token = localStorage.getItem('nexus_auth_token') || localStorage.getItem('nexus_token') || null;
+    const streamUrl = this.token ? `/api/v1/stream?token=${encodeURIComponent(this.token)}` : '/api/v1/stream';
+    this.stream = new StreamClient(streamUrl);
     this.kiosk = new KioskManager({
       pin: '1337',
       onLockChange: (locked) => this.handleLockState(locked),
@@ -15,14 +17,22 @@ class NexusApp {
 
     this.api = {
       get: async (endpoint) => {
-        const res = await fetch(`/api/v1${endpoint}`);
+        const headers = {};
+        if (this.token) {
+          headers['Authorization'] = `Bearer ${this.token}`;
+        }
+        const res = await fetch(`/api/v1${endpoint}`, { headers });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
       },
       executeAction: async (actionKey, params = {}) => {
+        const headers = { 'Content-Type': 'application/json' };
+        if (this.token) {
+          headers['Authorization'] = `Bearer ${this.token}`;
+        }
         const res = await fetch('/api/v1/actions/execute', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({ actionKey, params })
         });
         return res.json();
@@ -35,6 +45,27 @@ class NexusApp {
     this.setupNavigation();
     this.setupTopBarControls();
     this.setupServiceWorker();
+
+    // Auto-authenticate kiosk if no token stored yet
+    if (!this.token) {
+      try {
+        const authRes = await fetch('/api/v1/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kioskPin: '1337' })
+        });
+        if (authRes.ok) {
+          const authData = await authRes.json();
+          if (authData.token) {
+            this.token = authData.token;
+            localStorage.setItem('nexus_auth_token', this.token);
+            this.stream.endpoint = `/api/v1/stream?token=${encodeURIComponent(this.token)}`;
+          }
+        }
+      } catch (err) {
+        console.warn('[NexusApp] Auto-kiosk login deferred:', err.message);
+      }
+    }
     
     // Initialize Kiosk locks
     this.kiosk.init();

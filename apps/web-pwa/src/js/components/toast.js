@@ -93,7 +93,7 @@ export async function executeAction(actionKey, params = {}, btnElement = null) {
   }
 
   try {
-    const token = localStorage.getItem('nexus_token');
+    const token = localStorage.getItem('nexus_auth_token') || localStorage.getItem('nexus_token');
     const res = await fetch('/api/v1/actions/execute', {
       method: 'POST',
       headers: {

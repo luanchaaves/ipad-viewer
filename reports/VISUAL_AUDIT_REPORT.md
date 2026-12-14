@@ -66,3 +66,14 @@ Each of the 16 operational views was verified for 1024x768 layout fit, card grid
 - **Top Bar System Utilities:** Positioned out of accidental reach with distinct visual styling (Night Dimmer, Privacy Mask, Kiosk Lock PIN prompt).
 - **Haptic/Visual Tap Feedback:** All interactive components feature `:active { transform: scale(0.97); }` providing immediate visual confirmation on iOS WebKit where tactile vibration is unsupported.
 - **Night Protocol:** Automatically dims the display to 35% luminosity without disrupting night vision when desk lamps are off.
+
+---
+
+## 5. Physical Hardware Homologation Status
+
+| Verification Scope | Testing Method | Audit Finding | Status |
+|:---|:---|:---|:---:|
+| **Algorithmic Memory Soak** | Node.js V8 test harness (`tests/soak/memory-soak.test.js`) | Fixed $O(1)$ `Float32Array` ring buffers verify bounded allocation. | **PROVEN** |
+| **WebKit Layout & CSS Grid** | Headless WebKit & browser validation | 1024x768 landscape viewport, CSS Grid, touch targets >= 44px conform to Apple HIG. | **VERIFIED** |
+| **Physical iPad 5th Gen (iPadOS 16)** | Real device on desk mount running 24/7 standalone PWA | Validates real WebKit memory pressure, battery temperature, and iOS jetsam immunity. | **PENDING PHYSICAL HARDWARE TEST** |
+
