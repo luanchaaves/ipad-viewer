@@ -22,24 +22,38 @@ jobs:
         with:
           node-version: 22
 
-      - name: Secret Scan (Verify No Private IP / Credential Leaks)
+      - name: Syntax & Structure Validation
         run: |
-          echo "Scanning for accidental leaks of private RFC1918 IPs in versioned code..."
-          if grep -rn "192\.168\." --exclude-dir={.git,scratch,fixtures} --exclude="*.md" .; then
-            echo "::error::Private IP detected in versioned source files! All IPs must be sanitized or loaded from local environment."
-            exit 1
-          else
-            echo "[✓] Zero private IP leaks detected."
-          fi
+          echo "Validating JavaScript syntax across codebase..."
+          node --check apps/core-api/src/index.js
+          node --check apps/web-pwa/src/js/app.js
+          node --check apps/web-pwa/src/js/views/index.js
+          node --check apps/web-pwa/src/js/views/studio.js
+          node --check agents/windows/src/index.js
+          node --check agents/linux/src/index.js
+          node --check agents/macos/src/index.js
+          node --check scripts/run-all-tests.js
+          node --check scripts/security-scan.js
+          echo "[✓] Core JavaScript syntax valid."
+
+      - name: Secret Scan (Verify No Private IP / Credential Leaks)
+        run: node scripts/security-scan.js
 
       - name: Run Master Test Suite
         run: node scripts/run-all-tests.js
 
-      - name: Verify Web PWA Shell
+      - name: Verify Web PWA Shell & Service Worker
         run: |
           node -e "
             import fs from 'node:fs';
             const manifest = JSON.parse(fs.readFileSync('apps/web-pwa/public/manifest.webmanifest', 'utf8'));
-            if (!manifest.name || manifest.display !== 'standalone') process.exit(1);
-            console.log('[✓] PWA manifest validation passed.');
+            if (!manifest.name || manifest.display !== 'standalone') {
+              console.error('Invalid PWA manifest');
+              process.exit(1);
+            }
+            if (!fs.existsSync('apps/web-pwa/public/sw.js')) {
+              console.error('Missing Service Worker sw.js');
+              process.exit(1);
+            }
+            console.log('[✓] PWA manifest and Service Worker validation passed.');
           "
