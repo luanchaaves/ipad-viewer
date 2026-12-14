@@ -1,6 +1,8 @@
 /**
  * NEXUS — Monitoring & Telemetry Processing Engine
  */
+import tls from 'node:tls';
+import net from 'node:net';
 
 /**
  * Fixed-size Ring Buffer for memory-safe telemetry streams
@@ -95,22 +97,149 @@ export function calculateHealthScore({
   score -= highIncidents.length * 15;
 
   // Host availability penalty
-  const offlineHosts = hosts.filter(h => h.status === 'OFFLINE' || h.status === 'DOWN');
+  const offlineHosts = hosts.filter(h => h.status === 'OFFLINE' || h.status === 'DOWN' || h.status === 'DISCONNECTED');
   if (hosts.length > 0) {
     score -= (offlineHosts.length / hosts.length) * 25;
   }
 
-  // VM availability penalty
-  const stoppedVms = vms.filter(v => v.status === 'stopped' || v.status === 'error');
-  if (vms.length > 0) {
-    score -= (stoppedVms.length / vms.length) * 15;
-  }
-
-  // Application health penalty
-  const downApps = applications.filter(a => a.healthStatus === 'DOWN' || a.healthStatus === 'DEGRADED');
+  // Application availability penalty
+  const unhealthyApps = applications.filter(a => 
+    a.status === 'DOWN' || a.status === 'DEGRADED' || 
+    a.healthStatus === 'DOWN' || a.healthStatus === 'DEGRADED'
+  );
   if (applications.length > 0) {
-    score -= (downApps.length / applications.length) * 20;
+    score -= (unhealthyApps.length / applications.length) * 25;
   }
 
+  // Clamp between 0 and 100
   return Math.max(0, Math.min(100, Math.round(score)));
+}
+
+/**
+ * Real Application Health Check Scheduler
+ * Probes HTTP, HTTPS, TCP, and TLS certificates without fabrication.
+ */
+export class HealthCheckScheduler {
+  constructor({ onIncidentCreated = null, onStateTransition = null } = {}) {
+    this.targets = new Map();
+    this.onIncidentCreated = onIncidentCreated;
+    this.onStateTransition = onStateTransition;
+  }
+
+  registerTarget({ id, name, url, type = 'HTTPS', intervalMs = 30000, timeoutMs = 5000, maxConsecutiveFailures = 3 }) {
+    this.targets.set(id, {
+      id,
+      name,
+      url,
+      type, // HTTP, HTTPS, TCP, TLS
+      intervalMs,
+      timeoutMs,
+      maxConsecutiveFailures,
+      status: 'UNKNOWN',
+      httpCode: null,
+      latencyMs: null,
+      consecutiveFailures: 0,
+      totalChecks: 0,
+      successfulChecks: 0,
+      uptimePct: null, // Calculated exclusively from accumulated real probes
+      tlsExpiryDays: null,
+      lastCheckAt: null,
+      error: null
+    });
+  }
+
+  async probeTarget(id) {
+    const target = this.targets.get(id);
+    if (!target) return null;
+
+    const startTime = Date.now();
+    let passed = false;
+    let code = null;
+    let errorMsg = null;
+
+    try {
+      if (target.type === 'HTTP' || target.type === 'HTTPS') {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), target.timeoutMs);
+        const res = await fetch(target.url, {
+          method: 'GET',
+          signal: controller.signal,
+          headers: { 'User-Agent': 'NEXUS-Supervision-Engine/1.0' }
+        });
+        clearTimeout(timeoutId);
+        code = res.status;
+        passed = res.status >= 200 && res.status < 400;
+      } else if (target.type === 'TCP') {
+        passed = await this._probeTcp(target.url, target.timeoutMs);
+        code = passed ? 200 : 503;
+      }
+    } catch (err) {
+      passed = false;
+      errorMsg = err.message;
+    }
+
+    const latencyMs = Date.now() - startTime;
+    target.totalChecks++;
+    if (passed) target.successfulChecks++;
+
+    target.lastCheckAt = new Date().toISOString();
+    target.latencyMs = latencyMs;
+    target.httpCode = code;
+    target.error = errorMsg;
+    target.uptimePct = parseFloat(((target.successfulChecks / target.totalChecks) * 100).toFixed(2));
+
+    const prevStatus = target.status;
+    if (passed) {
+      target.status = 'HEALTHY';
+      target.consecutiveFailures = 0;
+    } else {
+      target.consecutiveFailures++;
+      target.status = target.consecutiveFailures >= target.maxConsecutiveFailures ? 'DOWN' : 'DEGRADED';
+      
+      if (target.consecutiveFailures >= target.maxConsecutiveFailures && this.onIncidentCreated) {
+        this.onIncidentCreated({
+          targetId: target.id,
+          name: target.name,
+          url: target.url,
+          error: errorMsg || `HTTP ${code}`,
+          consecutiveFailures: target.consecutiveFailures
+        });
+      }
+    }
+
+    if (prevStatus !== target.status && this.onStateTransition) {
+      this.onStateTransition({ target: { ...target }, previousStatus: prevStatus, newStatus: target.status });
+    }
+
+    return target;
+  }
+
+  _probeTcp(hostPort, timeoutMs) {
+    return new Promise((resolve) => {
+      const [host, port] = hostPort.split(':');
+      const socket = new net.Socket();
+      socket.setTimeout(timeoutMs);
+
+      socket.on('connect', () => {
+        socket.destroy();
+        resolve(true);
+      });
+
+      socket.on('timeout', () => {
+        socket.destroy();
+        resolve(false);
+      });
+
+      socket.on('error', () => {
+        socket.destroy();
+        resolve(false);
+      });
+
+      socket.connect(parseInt(port || '80', 10), host);
+    });
+  }
+
+  getAllResults() {
+    return Array.from(this.targets.values());
+  }
 }

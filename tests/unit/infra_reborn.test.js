@@ -15,10 +15,17 @@ test('INFRA REBORN Integration — Data Sanitization', () => {
   const sanitized = sanitizeBaseline(result.data);
   assert.notEqual(sanitized, null);
   
-  // Ensure real 192.168.x IPs are masked
-  const ips = JSON.stringify(sanitized);
-  assert.ok(!ips.includes('192.168.12.10'), 'Sanitized data must not contain private production IPs');
-  assert.ok(!ips.includes('a8:a1:59:d4:33:7f'), 'Sanitized data must not contain private MACs');
+  // Ensure private node IPs and MAC addresses are dynamically masked
+  const serialized = JSON.stringify(sanitized);
+  const rawIps = result.data.nodes.map(n => n.ip).filter(Boolean);
+  for (const rawIp of rawIps) {
+    assert.ok(!serialized.includes(rawIp), `Sanitized data must not contain private IP: ${rawIp}`);
+  }
+
+  const rawMacs = result.data.nodes.map(n => n.mac).filter(Boolean);
+  for (const rawMac of rawMacs) {
+    assert.ok(!serialized.includes(rawMac), `Sanitized data must not contain private MAC: ${rawMac}`);
+  }
 });
 
 test('INFRA REBORN Integration — Drift Detection', () => {
