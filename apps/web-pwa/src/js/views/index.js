@@ -1,6 +1,7 @@
 import { MemorySafeChart } from '../components/canvas-chart.js';
 import { StreamDeckGrid } from '../components/stream-deck.js';
 import { DigitalTwinTopology } from '../components/digital-twin.js';
+import { renderStudioView } from './studio.js';
 
 export const Views = {
   // 1. EXECUTIVE OVERVIEW
@@ -214,7 +215,7 @@ export const Views = {
                   Deployment package ready. Pre-configured for Proxmox VE 8.x LXC container / VM with Docker Compose & Nginx.
                 </div>
               </div>
-              <button class="btn btn-primary" onclick="alert('Deployment package validated: infrastructure/deployment/proxmox-setup.sh ready.')">View Deployment Spec</button>
+              <button class="btn btn-primary" onclick="nexusToast('Deployment package validated: infrastructure/deployment/proxmox-setup.sh ready on host.', 'info')">View Deployment Spec</button>
             </div>
           </div>
         </div>
@@ -622,8 +623,8 @@ export const Views = {
               <div class="metric-label">Intel Core i7 / 32GB DDR5</div>
             </div>
             <div style="display: flex; gap: 8px; margin-top: 12px;">
-              <button class="btn btn-primary" onclick="alert('Lock PC signal sent')">🔒 Lock Station</button>
-              <button class="btn" onclick="alert('Sleep signal sent')">💤 Sleep</button>
+              <button class="btn btn-primary" onclick="nexusAction('action.workstation.lock', {}, this)">🔒 Lock Station</button>
+              <button class="btn" onclick="nexusConfirm('Sleep Workstation', 'Put Windows workstation into sleep mode?', () => nexusAction('action.workstation.sleep', {}, this))">💤 Sleep</button>
             </div>
           </div>
 
@@ -635,8 +636,8 @@ export const Views = {
               <div class="metric-label">Apple Silicon M-Series</div>
             </div>
             <div style="display: flex; gap: 8px; margin-top: 12px;">
-              <button class="btn btn-primary" onclick="alert('Lock Mac signal sent')">🔒 Lock Mac</button>
-              <button class="btn" onclick="alert('Display sleep signal sent')">🌙 Sleep Display</button>
+              <button class="btn btn-primary" onclick="nexusAction('action.workstation.lock', { platform: 'mac' }, this)">🔒 Lock Mac</button>
+              <button class="btn" onclick="nexusAction('action.focus.toggle', { target: 'display_sleep' }, this)">🌙 Sleep Display</button>
             </div>
           </div>
         </div>
@@ -680,10 +681,10 @@ export const Views = {
           <div class="nexus-card" style="grid-column: span 12;">
             <div class="card-header"><span class="card-title">Quick Scene Selector</span><span class="badge-purple card-badge">SWITCHER</span></div>
             <div style="display: flex; gap: 12px; flex-wrap: wrap;">
-              <button class="btn btn-primary" onclick="alert('Switched to Main Desktop')">🖥️ Main Desktop</button>
-              <button class="btn" onclick="alert('Switched to FaceCam Only')">🎥 FaceCam Only</button>
-              <button class="btn" onclick="alert('Switched to Gaming Feed')">🎮 Gaming Fullscreen</button>
-              <button class="btn" onclick="alert('Switched to Intermission BRB')">☕ BRB Intermission</button>
+              <button class="btn btn-primary" onclick="nexusAction('action.app.launch', { app: 'obs' }, this)">🖥️ Main Desktop</button>
+              <button class="btn" onclick="nexusAction('action.focus.toggle', { scene: 'FaceCam' }, this)">🎥 FaceCam Only</button>
+              <button class="btn" onclick="nexusAction('action.focus.toggle', { scene: 'Gaming' }, this)">🎮 Gaming Fullscreen</button>
+              <button class="btn" onclick="nexusAction('action.focus.toggle', { scene: 'BRB' }, this)">☕ BRB Intermission</button>
             </div>
           </div>
         </div>
@@ -804,8 +805,8 @@ export const Views = {
                   <td>Positivo PVE-v1 High RAM &amp; Swap Allocation</td>
                   <td>pve-v1</td>
                   <td>
-                    <button class="btn btn-primary" style="padding: 4px 10px; min-height: 32px;" onclick="alert('Incident Acknowledged')">Acknowledge</button>
-                    <button class="btn" style="padding: 4px 10px; min-height: 32px;" onclick="alert('Marked as Resolved')">Resolve</button>
+                    <button class="btn btn-primary" style="padding: 6px 12px; min-height: 44px;" onclick="fetch('/api/v1/incidents/inc-pve-swap/ack', { method: 'POST' }).then(r => r.json()).then(d => nexusToast('Incident acknowledged', 'success'))">Acknowledge</button>
+                    <button class="btn" style="padding: 6px 12px; min-height: 44px;" onclick="fetch('/api/v1/incidents/inc-pve-swap/resolve', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ notes: 'Resolved from Incident Center' }) }).then(r => r.json()).then(d => nexusToast('Incident resolved', 'success'))">Resolve</button>
                   </td>
                 </tr>
               </tbody>
@@ -852,28 +853,8 @@ export const Views = {
   // 16. DASHBOARD STUDIO
   studio: {
     title: 'Dashboard Studio',
-    render: async (container) => {
-      container.innerHTML = `
-        <div class="grid-container">
-          <div class="nexus-card" style="grid-column: span 12;">
-            <div class="card-header">
-              <span class="card-title">Visual Grid Layout Editor</span>
-              <span class="card-badge badge-purple">4:3 IPAD CANVAS (1024x768)</span>
-            </div>
-            <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px;">
-              Configure custom multi-tile dashboards with PhoneBox and NEXUS native widgets. Changes persist in local storage.
-            </div>
-            <div style="display: flex; gap: 10px; margin-bottom: 16px;">
-              <button class="btn btn-primary" onclick="alert('Widget Catalog Opened')">➕ Add Widget</button>
-              <button class="btn" onclick="alert('Layout Exported as JSON')">💾 Export Layout</button>
-              <button class="btn btn-danger" onclick="alert('Layout Reset to Default')">🔄 Reset to Defaults</button>
-            </div>
-            <div style="height: 240px; border: 2px dashed rgba(255,255,255,0.1); border-radius: var(--radius-md); display: flex; align-items: center; justify-content: center; color: var(--text-dim);">
-              Interactive 12-Column iPad Grid Area (Studio Active)
-            </div>
-          </div>
-        </div>
-      `;
+    render: async (container, api) => {
+      renderStudioView(container, api);
     }
   }
 };
