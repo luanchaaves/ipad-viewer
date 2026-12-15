@@ -1,6 +1,7 @@
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
+import http from 'node:http';
 import { execSync } from 'node:child_process';
 import { analyzeFrametimes, parsePresentMonCsv } from '../../../packages/gaming-engine/src/index.js';
 
@@ -22,6 +23,8 @@ export class WindowsAgent {
     this.isPaired = Boolean(apiKey);
     this.connectionStatus = 'INITIALIZED';
     this.retryCount = 0;
+    this._server = null;
+    this._serverPort = null;
   }
 
   _getCpuTicks() {
@@ -362,5 +365,62 @@ export class WindowsAgent {
       default:
         return { success: false, error: `Action '${actionKey}' not recognized or forbidden` };
     }
+  }
+
+  /**
+   * Start local HTTP server to receive authenticated action dispatches from NEXUS Core API
+   */
+  startServer(port = 3001) {
+    if (this._server) return Promise.resolve(this._serverPort);
+    return new Promise((resolve, reject) => {
+      this._server = http.createServer((req, res) => {
+        const url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`);
+        if (req.method === 'POST' && url.pathname === '/api/v1/actions/execute') {
+          const providedKey = req.headers['x-device-key'] || req.headers.authorization?.replace(/^Bearer\s+/, '');
+          if (this.apiKey && providedKey !== this.apiKey) {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Invalid or missing device key' }));
+          }
+
+          let body = '';
+          req.on('data', chunk => { body += chunk; });
+          req.on('end', () => {
+            try {
+              const { actionKey, params = {} } = JSON.parse(body || '{}');
+              const result = this.executeAction(actionKey, params);
+              res.writeHead(result.success ? 200 : 400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify(result));
+            } catch (err) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ success: false, error: 'Invalid JSON payload: ' + err.message }));
+            }
+          });
+          return;
+        }
+
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Endpoint not found' }));
+      });
+
+      this._server.listen(port, '0.0.0.0', () => {
+        this._serverPort = this._server.address().port;
+        resolve(this._serverPort);
+      });
+      this._server.on('error', reject);
+    });
+  }
+
+  stopServer() {
+    return new Promise((resolve) => {
+      if (this._server) {
+        this._server.close(() => {
+          this._server = null;
+          this._serverPort = null;
+          resolve();
+        });
+      } else {
+        resolve();
+      }
+    });
   }
 }

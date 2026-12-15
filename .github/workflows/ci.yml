@@ -32,6 +32,7 @@ jobs:
           node --check agents/windows/src/index.js
           node --check agents/linux/src/index.js
           node --check agents/macos/src/index.js
+          node --check integrations/obs/src/index.js
           node --check scripts/run-all-tests.js
           node --check scripts/security-scan.js
           echo "[✓] Core JavaScript syntax valid."

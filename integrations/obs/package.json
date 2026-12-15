@@ -1,0 +1,7 @@
+{
+  "name": "@nexus/integration-obs",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "main": "src/index.js"
+}

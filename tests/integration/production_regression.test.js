@@ -4,6 +4,8 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
+import os from 'node:os';
+import net from 'node:net';
 
 // Force PRODUCTION mode for this test suite
 process.env.NEXUS_MODE = 'PRODUCTION';
@@ -13,9 +15,14 @@ process.env.NEXUS_ADMIN_USERNAME = 'nexus-admin';
 process.env.NEXUS_KIOSK_PIN = '8899';
 process.env.NEXUS_PAIRING_CODE = 'pair-audit-2026';
 
+// Storage isolation for this production test suite
+const isolatedDbPath = path.join(os.tmpdir(), `nexus-prod-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
+process.env.NEXUS_STORAGE_PATH = isolatedDbPath;
+
 const { server, db, healthScheduler } = await import('../../apps/core-api/src/index.js');
 const { ProxmoxAdapter } = await import('../../integrations/proxmox/src/index.js');
 const { IncidentManager } = await import('../../packages/incident-engine/src/index.js');
+const { WindowsAgent } = await import('../../agents/windows/src/index.js');
 
 let testPort;
 let baseUrl;
@@ -52,7 +59,11 @@ test.before(async () => {
 });
 
 test.after(async () => {
+  if (server.closeAllConnections) server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));
+  try {
+    if (fs.existsSync(isolatedDbPath)) fs.unlinkSync(isolatedDbPath);
+  } catch {}
 });
 
 test('Production Mode — Health endpoint operates publicly with postgres info', async () => {
@@ -65,6 +76,17 @@ test('Production Mode — Health endpoint operates publicly with postgres info',
 });
 
 test('Production Mode — Negative Auth: Default weak credentials rejected with 401', async () => {
+  // Deliberately seed weak demo credentials into db to verify production mode rejects them even if persisted
+  const saltDemo = crypto.randomBytes(16).toString('hex');
+  const hashDemo = crypto.pbkdf2Sync('nexus2026', saltDemo, 100000, 64, 'sha512').toString('hex');
+  db.users.create({
+    id: 'usr-persisted-demo',
+    username: 'admin',
+    email: 'admin@demo.internal',
+    passwordHash: `${saltDemo}:${hashDemo}`,
+    role: 'ADMIN'
+  });
+
   // Test weak default kiosk PIN
   const resPin = await fetch(`${baseUrl}/api/v1/auth/login`, {
     method: 'POST',
@@ -81,6 +103,7 @@ test('Production Mode — Negative Auth: Default weak credentials rejected with 
   });
   assert.equal(resAdmin.status, 401);
 
+  // Even with persisted 'admin:nexus2026' in the database, production mode MUST return 401
   const resNexus = await fetch(`${baseUrl}/api/v1/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -389,4 +412,378 @@ test('Persistence & Backup — Verified Storage Persistence Across Reload', asyn
   // Clean up test files
   if (fs.existsSync(testStoragePath)) fs.unlinkSync(testStoragePath);
   if (fs.existsSync(testBackupPath)) fs.unlinkSync(testBackupPath);
+});
+
+test('PostgreSQL — Real TCP Socket Probe, DDL/DML Backup & Restore, and Container Recreation', async () => {
+  // 1. Real TCP connection check with a listening TCP server
+  const mockPgServer = net.createServer((socket) => {
+    socket.on('error', () => {});
+  });
+  await new Promise(r => mockPgServer.listen(0, '127.0.0.1', r));
+  const pgPort = mockPgServer.address().port;
+
+  process.env.DATABASE_URL = `postgresql://nexus:audit-pass@127.0.0.1:${pgPort}/nexus_db`;
+  const probeConnected = await db.checkPostgresConnection();
+  assert.equal(probeConnected.configured, true);
+  assert.equal(probeConnected.status, 'CONNECTED');
+  assert.equal(probeConnected.connected, true);
+  assert.equal(probeConnected.port, pgPort);
+
+  // 2. Real TCP connection check when target host is down / disconnected
+  await new Promise(r => mockPgServer.close(r));
+  const probeDisconnected = await db.checkPostgresConnection();
+  assert.equal(probeDisconnected.configured, true);
+  assert.equal(probeDisconnected.status, 'DISCONNECTED');
+  assert.equal(probeDisconnected.connected, false);
+
+  // 3. PostgreSQL SQL Dump Export & Backup
+  const pgBackupPath = path.join(os.tmpdir(), `nexus-pg-backup-${Date.now()}.sql`);
+  const bRes = db.backupPostgres(pgBackupPath);
+  assert.equal(bRes.success, true);
+  assert.equal(bRes.format, 'postgresql_16_sql');
+  assert.ok(fs.existsSync(pgBackupPath));
+
+  const sqlDump = fs.readFileSync(pgBackupPath, 'utf8');
+  assert.ok(sqlDump.includes('BEGIN;'));
+  assert.ok(sqlDump.includes('CREATE TABLE IF NOT EXISTS nexus_users'));
+  assert.ok(sqlDump.includes('CREATE TABLE IF NOT EXISTS nexus_devices'));
+  assert.ok(sqlDump.includes('CREATE TABLE IF NOT EXISTS nexus_dashboards'));
+  assert.ok(sqlDump.includes('INSERT INTO nexus_users'));
+  assert.ok(sqlDump.includes('COMMIT;'));
+
+  // 4. Container Recreation Simulation
+  db.dashboards.saveDashboard('container-resilience-dash', {
+    slug: 'container-resilience-dash',
+    name: 'Container Recreation Test',
+    icon: 'Boxes'
+  });
+  const containerBackupPath = path.join(os.tmpdir(), `nexus-container-recreate-${Date.now()}.json`);
+  db.backup(containerBackupPath);
+
+  // Simulate container destruction: wipe current db instance and memory
+  const { NexusDatabase } = await import('../../packages/database/src/index.js');
+  const recreatedDbPath = path.join(os.tmpdir(), `nexus-recreated-${Date.now()}.json`);
+  fs.copyFileSync(containerBackupPath, recreatedDbPath);
+
+  // Spin up new container instance pointing to persistent volume
+  const recreatedDb = new NexusDatabase({ storagePath: recreatedDbPath });
+  const restoredDash = recreatedDb.dashboards.getDashboard('container-resilience-dash');
+  assert.ok(restoredDash);
+  assert.equal(restoredDash.name, 'Container Recreation Test');
+
+  // Verify users persisted across recreation
+  const users = recreatedDb.users.list();
+  assert.ok(users.length > 0);
+
+  // Clean up
+  if (fs.existsSync(pgBackupPath)) fs.unlinkSync(pgBackupPath);
+  if (fs.existsSync(containerBackupPath)) fs.unlinkSync(containerBackupPath);
+  if (fs.existsSync(recreatedDbPath)) fs.unlinkSync(recreatedDbPath);
+  delete process.env.DATABASE_URL;
+});
+
+test('OBS Studio — Real WebSocket Communication, Action Execution & Live Telemetry', async () => {
+  // Login as admin
+  const loginRes = await fetch(`${baseUrl}/api/v1/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'nexus-admin', password: 'AuditSecureAdminPassword2026!' })
+  });
+  const { token } = await loginRes.json();
+
+  // 1. Setup mock OBS v5 WebSocket server
+  let activeSceneName = 'Studio Intro';
+  const mockObsServer = http.createServer();
+
+  function sendWs(socket, obj) {
+    const payload = Buffer.from(JSON.stringify(obj), 'utf8');
+    if (payload.length < 126) {
+      socket.write(Buffer.concat([Buffer.from([0x81, payload.length]), payload]));
+    } else {
+      const lenBuf = Buffer.alloc(2);
+      lenBuf.writeUInt16BE(payload.length);
+      socket.write(Buffer.concat([Buffer.from([0x81, 126]), lenBuf, payload]));
+    }
+  }
+
+  mockObsServer.on('upgrade', (req, socket) => {
+    const key = req.headers['sec-websocket-key'];
+    const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+    socket.write(
+      'HTTP/1.1 101 Switching Protocols\r\n' +
+      'Upgrade: websocket\r\n' +
+      'Connection: Upgrade\r\n' +
+      `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
+    );
+
+    sendWs(socket, { op: 0, d: { obsWebSocketVersion: '5.4.0', rpcVersion: 1 } });
+
+    socket.on('data', (buf) => {
+      const opcode = buf[0] & 0x0f;
+      if (opcode === 0x08) {
+        socket.write(Buffer.from([0x88, 0x00]));
+        socket.end();
+        return;
+      }
+      let offset = 1;
+      const lenByte = buf[offset++];
+      let len = lenByte & 0x7f;
+      if (len === 126) {
+        len = buf.readUInt16BE(offset);
+        offset += 2;
+      }
+      const mask = buf.subarray(offset, offset + 4);
+      offset += 4;
+      const payload = buf.subarray(offset, offset + len);
+      const unmasked = Buffer.alloc(payload.length);
+      for (let i = 0; i < payload.length; i++) {
+        unmasked[i] = payload[i] ^ mask[i % 4];
+      }
+      try {
+        const msg = JSON.parse(unmasked.toString('utf8'));
+        if (msg.op === 1) {
+          sendWs(socket, { op: 2, d: { negotiatedRpcVersion: 1 } });
+        } else if (msg.op === 6) {
+          if (msg.d.requestType === 'SetCurrentProgramScene') {
+            activeSceneName = msg.d.requestData?.sceneName || 'Main Scene';
+            sendWs(socket, {
+              op: 7,
+              d: {
+                requestId: msg.d.requestId,
+                requestStatus: { result: true, code: 100 },
+                responseData: { currentProgramSceneName: activeSceneName }
+              }
+            });
+          } else if (msg.d.requestType === 'GetCurrentProgramScene') {
+            sendWs(socket, {
+              op: 7,
+              d: {
+                requestId: msg.d.requestId,
+                requestStatus: { result: true, code: 100 },
+                responseData: { currentProgramSceneName: activeSceneName }
+              }
+            });
+          } else if (msg.d.requestType === 'GetRecordStatus' || msg.d.requestType === 'GetStreamStatus') {
+            sendWs(socket, {
+              op: 7,
+              d: {
+                requestId: msg.d.requestId,
+                requestStatus: { result: true, code: 100 },
+                responseData: { outputActive: false }
+              }
+            });
+          } else if (msg.d.requestType === 'GetSceneList') {
+            sendWs(socket, {
+              op: 7,
+              d: {
+                requestId: msg.d.requestId,
+                requestStatus: { result: true, code: 100 },
+                responseData: { scenes: [{ sceneName: 'Studio Intro' }, { sceneName: 'Gaming Live' }] }
+              }
+            });
+          } else {
+            sendWs(socket, {
+              op: 7,
+              d: {
+                requestId: msg.d.requestId,
+                requestStatus: { result: true, code: 100 },
+                responseData: {}
+              }
+            });
+          }
+        }
+      } catch {}
+    });
+  });
+
+  await new Promise(r => mockObsServer.listen(0, '127.0.0.1', r));
+  const obsPort = mockObsServer.address().port;
+  process.env.OBS_WEBSOCKET_URL = `ws://127.0.0.1:${obsPort}`;
+
+  // 2. Positive WebSocket action execution
+  const actionRes = await fetch(`${baseUrl}/api/v1/actions/execute`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${token}`
+    },
+    body: JSON.stringify({
+      actionKey: 'action.obs.scene_switch',
+      params: { scene: 'Gaming Live' }
+    })
+  });
+  assert.equal(actionRes.status, 200);
+  const actionData = await actionRes.json();
+  assert.equal(actionData.success, true);
+  assert.ok(actionData.message.includes('Gaming Live'));
+
+  // 3. Query streaming endpoint — live dynamic state from OBS WebSocket
+  const streamRes = await fetch(`${baseUrl}/api/v1/streaming`, {
+    headers: { 'Authorization': `Bearer ${token}` }
+  });
+  assert.equal(streamRes.status, 200);
+  const streamData = await streamRes.json();
+  assert.equal(streamData.obs.status, 'CONNECTED');
+  assert.equal(streamData.obs.configured, true);
+  assert.equal(streamData.obs.activeScene, 'Gaming Live');
+  assert.equal(streamData.spotify.isPlaying, false);
+
+  // 4. Negative test: Close OBS server and test failure handling
+  if (mockObsServer.closeAllConnections) mockObsServer.closeAllConnections();
+  await new Promise(r => mockObsServer.close(r));
+
+  const failActionRes = await fetch(`${baseUrl}/api/v1/actions/execute`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${token}`
+    },
+    body: JSON.stringify({
+      actionKey: 'action.obs.scene_switch',
+      params: { scene: 'Studio Intro' }
+    })
+  });
+  assert.equal(failActionRes.status, 502);
+  const failActionData = await failActionRes.json();
+  assert.equal(failActionData.success, false);
+  assert.ok(failActionData.error.includes('OBS execution failed'));
+
+  // Streaming endpoint when OBS connection fails
+  const streamFailRes = await fetch(`${baseUrl}/api/v1/streaming`, {
+    headers: { 'Authorization': `Bearer ${token}` }
+  });
+  assert.equal(streamFailRes.status, 200);
+  const streamFailData = await streamFailRes.json();
+  assert.equal(streamFailData.obs.status, 'DISCONNECTED');
+  assert.equal(streamFailData.obs.isStreaming, false);
+  assert.ok(streamFailData.obs.error);
+
+  delete process.env.OBS_WEBSOCKET_URL;
+});
+
+test('Workstation Actions — Authenticated Remote Agent Dispatch with Confirmation, Error & Offline Handling', async () => {
+  // Login as admin
+  const loginRes = await fetch(`${baseUrl}/api/v1/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'nexus-admin', password: 'AuditSecureAdminPassword2026!' })
+  });
+  const { token } = await loginRes.json();
+
+  // 1. Start WindowsAgent HTTP listener daemon
+  const testAgent = new WindowsAgent({
+    deviceId: 'workstation-test-pc',
+    apiKey: 'nxkey_test_remote_agent_secret'
+  });
+  const agentPort = await testAgent.startServer(0);
+
+  // Register device in db
+  db.devices.upsert({
+    id: 'workstation-test-pc',
+    fingerprint: 'workstation-test-pc',
+    deviceName: 'Remote Gaming Rig',
+    platform: 'win32',
+    status: 'ONLINE',
+    apiKey: 'nxkey_test_remote_agent_secret',
+    agentPort,
+    lastHeartbeatAt: new Date().toISOString()
+  });
+
+  // 2. Positive dispatch: Volume adjustment
+  const volRes = await fetch(`${baseUrl}/api/v1/actions/execute`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${token}`
+    },
+    body: JSON.stringify({
+      actionKey: 'action.media.volume',
+      params: { level: 85, deviceId: 'workstation-test-pc' }
+    })
+  });
+  assert.equal(volRes.status, 200);
+  const volData = await volRes.json();
+  assert.equal(volData.success, true);
+  assert.equal(volData.message, 'Volume adjusted to 85%');
+
+  // 3. Positive dispatch: Allowlisted App Launch
+  const appRes = await fetch(`${baseUrl}/api/v1/actions/execute`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${token}`
+    },
+    body: JSON.stringify({
+      actionKey: 'action.app.launch',
+      params: { app: 'steam', deviceId: 'workstation-test-pc' }
+    })
+  });
+  assert.equal(appRes.status, 200);
+  const appData = await appRes.json();
+  assert.equal(appData.success, true);
+  assert.ok(appData.message.includes('steam'));
+
+  // 4. Negative dispatch: Non-allowlisted App Launch rejected with 400
+  const malRes = await fetch(`${baseUrl}/api/v1/actions/execute`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${token}`
+    },
+    body: JSON.stringify({
+      actionKey: 'action.app.launch',
+      params: { app: 'malware.exe', deviceId: 'workstation-test-pc' }
+    })
+  });
+  assert.equal(malRes.status, 400);
+  const malData = await malRes.json();
+  assert.equal(malData.success, false);
+  assert.ok(malData.error.includes('allowlist'));
+
+  // 5. Negative dispatch: Workstation Offline returns 503
+  db.devices.upsert({
+    id: 'workstation-test-pc',
+    status: 'OFFLINE',
+    lastHeartbeatAt: new Date(Date.now() - 3600000).toISOString()
+  });
+
+  const offlineRes = await fetch(`${baseUrl}/api/v1/actions/execute`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${token}`
+    },
+    body: JSON.stringify({
+      actionKey: 'action.media.volume',
+      params: { level: 50, deviceId: 'workstation-test-pc' }
+    })
+  });
+  assert.equal(offlineRes.status, 503);
+  const offlineData = await offlineRes.json();
+  assert.equal(offlineData.success, false);
+  assert.ok(offlineData.error.includes('offline'));
+
+  // 6. Stop remote agent server -> Device marked ONLINE but agent server unreachable returns 502
+  await testAgent.stopServer();
+  db.devices.upsert({
+    id: 'workstation-test-pc',
+    status: 'ONLINE',
+    lastHeartbeatAt: new Date().toISOString()
+  });
+
+  const unreachRes = await fetch(`${baseUrl}/api/v1/actions/execute`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${token}`
+    },
+    body: JSON.stringify({
+      actionKey: 'action.media.volume',
+      params: { level: 50, deviceId: 'workstation-test-pc' }
+    })
+  });
+  assert.equal(unreachRes.status, 502);
+  const unreachData = await unreachRes.json();
+  assert.equal(unreachData.success, false);
+  assert.ok(unreachData.error.includes('Failed to dispatch action'));
 });

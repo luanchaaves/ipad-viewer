@@ -26,13 +26,14 @@ import { GitHubAdapter } from '../../../integrations/github/src/index.js';
 import { BusinessSystemsAdapter } from '../../../integrations/business-systems/src/index.js';
 import { importPhoneBoxExport } from '../../../integrations/phonebox/src/index.js';
 import { WindowsAgent } from '../../../agents/windows/src/index.js';
+import { ObsWebSocketClient } from '../../../integrations/obs/src/index.js';
 
 const PORT = process.env.PORT || 3000;
 const mode = getNexusMode();
 const isMock = mode === NEXUS_MODES.DEMO || mode === NEXUS_MODES.TEST;
 
 // Database Singletons & Storage
-export const db = new NexusDatabase();
+export const db = new NexusDatabase({ storagePath: process.env.NEXUS_STORAGE_PATH });
 
 // Rate Limiters
 const loginRateLimiter = new RateLimiter({ windowMs: 60000, maxRequests: 20 });
@@ -295,11 +296,20 @@ export const server = http.createServer(async (req, res) => {
 
       const { username, password, kioskPin } = await getBody();
 
+      // IN PRODUCTION MODE: Strictly prohibit any default/demonstrative credentials
+      if (isProduction) {
+        const isDemoAdmin = username === 'admin' && (password === 'nexus2026' || password === 'admin');
+        const isDemoKiosk = (username === 'kiosk' && (password === 'kiosk' || password === '1234')) || kioskPin === '1234';
+        if (isDemoAdmin || isDemoKiosk) {
+          return sendJson(res, 401, { error: 'Authentication failed. Default demo credentials are strictly prohibited in production mode.' });
+        }
+      }
+
       // Kiosk fast-login with PIN
       if (kioskPin) {
         let kioskValid = false;
         if (isProduction) {
-          kioskValid = Boolean(process.env.NEXUS_KIOSK_PIN && kioskPin === process.env.NEXUS_KIOSK_PIN);
+          kioskValid = Boolean(process.env.NEXUS_KIOSK_PIN && kioskPin === process.env.NEXUS_KIOSK_PIN && kioskPin !== '1234');
         } else {
           kioskValid = kioskPin === '1234' || kioskPin === (process.env.NEXUS_KIOSK_PIN || '1337');
         }
@@ -318,6 +328,14 @@ export const server = http.createServer(async (req, res) => {
 
       // Check persisted users in Database repository
       if (username && password) {
+        // In production mode, disallow demo users from authenticating even if persisted from prior demo runs
+        if (isProduction && (username === 'admin' || username === 'kiosk')) {
+          const allowedAdminUser = process.env.NEXUS_ADMIN_USERNAME || 'nexus-admin';
+          if (username !== allowedAdminUser) {
+            return sendJson(res, 401, { error: 'Default administrative accounts cannot authenticate in production mode without explicit configuration.' });
+          }
+        }
+
         const persistedUser = db.users.findByUsername(username);
         if (persistedUser && persistedUser.passwordHash) {
           const isValid = verifyPassword(password, persistedUser.passwordHash);
@@ -797,19 +815,34 @@ export const server = http.createServer(async (req, res) => {
     if (pathname === '/api/v1/streaming' && method === 'GET') {
       if (!requireAuth(ROLES.VIEWER)) return;
 
-      if (isProduction && !process.env.OBS_WEBSOCKET_URL) {
+      if (isProduction) {
+        if (!process.env.OBS_WEBSOCKET_URL) {
+          return sendJson(res, 200, {
+            obs: {
+              status: 'DISCONNECTED',
+              configured: false,
+              isStreaming: false,
+              isRecording: false,
+              activeScene: null,
+              availableScenes: [],
+              error: 'OBS WebSocket integration unconfigured in production'
+            },
+            spotify: { isPlaying: false, configured: false },
+            discord: { connected: false, configured: false }
+          });
+        }
+
+        // Live OBS WebSocket query in production
+        const obsClient = new ObsWebSocketClient({
+          url: process.env.OBS_WEBSOCKET_URL,
+          password: process.env.OBS_WEBSOCKET_PASSWORD,
+          timeoutMs: 2000
+        });
+        const obsStatus = await obsClient.getStatus();
         return sendJson(res, 200, {
-          obs: {
-            status: 'DISCONNECTED',
-            configured: false,
-            isStreaming: false,
-            isRecording: false,
-            activeScene: null,
-            availableScenes: [],
-            error: 'OBS WebSocket integration unconfigured in production'
-          },
-          spotify: { isPlaying: false, configured: false },
-          discord: { connected: false, configured: false }
+          obs: obsStatus,
+          spotify: { isPlaying: false, configured: Boolean(process.env.SPOTIFY_CLIENT_ID) },
+          discord: { connected: false, configured: Boolean(process.env.DISCORD_BOT_TOKEN) }
         });
       }
 
@@ -1161,33 +1194,174 @@ export const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: val.error });
       }
 
-      // 1. OBS Actions: Check integration state
+      // 1. OBS Actions: Check integration state and execute real WebSocket command
       if (actionKey.startsWith('action.obs.')) {
         if (!process.env.OBS_WEBSOCKET_URL) {
           return sendJson(res, 503, {
             success: false,
-            error: `OBS action '${actionKey}' failed: OBS WebSocket integration is not configured or host unreachable.`
+            error: `OBS action '${actionKey}' failed: OBS WebSocket integration is not configured.`
           });
         }
-        return sendJson(res, 200, { success: true, message: `OBS action ${actionKey} executed successfully.` });
-      }
 
-      // 2. Workstation Actions: In production, verify remote device connectivity
-      if (actionKey.startsWith('action.workstation.') || actionKey.startsWith('action.media.') || actionKey === 'action.app.launch') {
-        if (isProduction) {
-          const devices = db.devices.list();
-          const remoteDevice = devices.find(d => d.platform === 'win32' || d.id === 'pc-gamer-win11') || devices[0];
-          const isOnline = remoteDevice && (remoteDevice.status === 'ONLINE' || (Date.now() - new Date(remoteDevice.lastHeartbeatAt).getTime() < 60000));
-          if (!isOnline) {
-            return sendJson(res, 503, {
-              success: false,
-              error: `Workstation action '${actionKey}' failed: Remote workstation is currently offline or not paired.`
-            });
-          }
+        const obsClient = new ObsWebSocketClient({
+          url: process.env.OBS_WEBSOCKET_URL,
+          password: process.env.OBS_WEBSOCKET_PASSWORD,
+          timeoutMs: 3000
+        });
+
+        let requestType;
+        let requestData = {};
+
+        switch (actionKey) {
+          case 'action.obs.record':
+          case 'action.obs.record_toggle':
+            requestType = 'ToggleRecord';
+            break;
+          case 'action.obs.stream':
+          case 'action.obs.stream_toggle':
+            requestType = 'ToggleStream';
+            break;
+          case 'action.obs.scene_switch':
+            requestType = 'SetCurrentProgramScene';
+            requestData = { sceneName: params.scene || params.sceneName };
+            break;
+          case 'action.obs.mute_toggle':
+            requestType = 'ToggleInputMute';
+            requestData = { inputName: params.source || 'Mic/Aux' };
+            break;
+          default:
+            requestType = actionKey.replace(/^action\.obs\./, '');
+            requestData = params;
+            break;
+        }
+
+        try {
+          const obsResult = await obsClient.sendRequest(requestType, requestData);
+          const audit = createAuditEntry({
+            actor: authUser?.username || 'kiosk',
+            action: actionKey,
+            resource: 'OBS_WEBSOCKET',
+            result: 'SUCCESS',
+            correlationId,
+            details: { requestType, requestData, response: obsResult.responseData }
+          });
+          auditLogs.unshift(audit);
+          try { db.auditLogs.create(audit); } catch {}
+          broadcastUpdate('action_executed', { actionKey, result: { success: true } });
+          const targetDetail = params.scene ? ` -> ${params.scene}` : (params.source ? ` -> ${params.source}` : '');
+          return sendJson(res, 200, { success: true, message: `OBS action '${actionKey}'${targetDetail} executed successfully.`, data: obsResult.responseData });
+        } catch (err) {
+          const audit = createAuditEntry({
+            actor: authUser?.username || 'kiosk',
+            action: actionKey,
+            resource: 'OBS_WEBSOCKET',
+            result: 'FAILED',
+            correlationId,
+            details: { error: err.message }
+          });
+          auditLogs.unshift(audit);
+          try { db.auditLogs.create(audit); } catch {}
+          return sendJson(res, 502, { success: false, error: `OBS execution failed: ${err.message}` });
         }
       }
 
-      // Execute on Windows agent dispatcher
+      // 2. Workstation Actions: In production, dispatch authenticated action to remote agent
+      if (actionKey.startsWith('action.workstation.') || actionKey.startsWith('action.media.') || actionKey === 'action.app.launch' || actionKey === 'action.focus.toggle') {
+        if (isProduction) {
+          const devices = db.devices.list();
+          const targetDeviceId = params.deviceId;
+          let remoteDevice = null;
+          if (targetDeviceId) {
+            remoteDevice = devices.find(d => d.id === targetDeviceId || d.fingerprint === targetDeviceId);
+          }
+          if (!remoteDevice) {
+            remoteDevice = devices.find(d => (d.platform === 'win32' || d.id === 'pc-gamer-win11') && d.status === 'ONLINE') ||
+              devices.find(d => d.status === 'ONLINE') ||
+              devices.find(d => d.platform === 'win32' || d.id === 'pc-gamer-win11') ||
+              devices[0];
+          }
+
+          const isOnline = remoteDevice && (remoteDevice.status === 'ONLINE' || (Date.now() - new Date(remoteDevice.lastHeartbeatAt || remoteDevice.lastSeenAt || 0).getTime() < 60000));
+          if (!remoteDevice || !isOnline) {
+            return sendJson(res, 503, {
+              success: false,
+              error: `Workstation action '${actionKey}' failed: Remote workstation is currently offline, unreachable or not paired.`
+            });
+          }
+
+          const agentHost = remoteDevice.ipAddress || '127.0.0.1';
+          const agentPort = remoteDevice.agentPort || 3001;
+          const agentBaseUrl = remoteDevice.agentUrl || (process.env.REMOTE_AGENT_URL || `http://${agentHost}:${agentPort}`);
+          const agentActionUrl = `${agentBaseUrl}/api/v1/actions/execute`;
+          const deviceKey = remoteDevice.apiKey || remoteDevice.secretKey || process.env.REMOTE_AGENT_KEY || 'agent-token';
+
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 5000);
+          let agentResponse;
+          try {
+            agentResponse = await fetch(agentActionUrl, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Device-Key': deviceKey,
+                'Authorization': `Bearer ${deviceKey}`,
+                'X-Correlation-ID': correlationId
+              },
+              body: JSON.stringify({ actionKey, params, correlationId }),
+              signal: controller.signal
+            });
+          } catch (err) {
+            clearTimeout(timeoutId);
+            if (err.name === 'AbortError') {
+              return sendJson(res, 504, {
+                success: false,
+                error: `Action dispatch to remote agent timed out after 5000ms: '${actionKey}'`
+              });
+            }
+            return sendJson(res, 502, {
+              success: false,
+              error: `Failed to dispatch action to remote agent at ${agentBaseUrl}: ${err.message}`
+            });
+          } finally {
+            clearTimeout(timeoutId);
+          }
+
+          let agentResult;
+          try {
+            agentResult = await agentResponse.json();
+          } catch (err) {
+            return sendJson(res, 502, {
+              success: false,
+              error: `Invalid response format received from remote agent: ${err.message}`
+            });
+          }
+
+          if (!agentResponse.ok || !agentResult.success) {
+            const errStatus = agentResponse.status >= 400 && agentResponse.status < 500 ? agentResponse.status : 502;
+            return sendJson(res, errStatus, {
+              success: false,
+              error: agentResult.error || `Remote agent rejected action '${actionKey}'`
+            });
+          }
+
+          const result = agentResult;
+          const audit = createAuditEntry({
+            actor: authUser?.username || 'kiosk',
+            action: actionKey,
+            resource: 'REMOTE_AGENT',
+            result: 'SUCCESS',
+            correlationId,
+            details: { ...params, remoteDevice: remoteDevice.id }
+          });
+          auditLogs.unshift(audit);
+          try { db.auditLogs.create(audit); } catch {}
+
+          broadcastUpdate('action_executed', { actionKey, result });
+          return sendJson(res, 200, result);
+        }
+      }
+
+      // Execute on local agent dispatcher for non-production (DEMO/TEST)
       const result = windowsAgent.executeAction(actionKey, params);
 
       // Audit log entry

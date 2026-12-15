@@ -6,10 +6,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import net from 'node:net';
 
 export class StorageEngine {
   constructor({ storagePath = null } = {}) {
-    this.storagePath = storagePath || path.resolve(process.cwd(), 'data', 'nexus-store.json');
+    this.storagePath = storagePath || process.env.NEXUS_STORAGE_PATH || path.resolve(process.cwd(), 'data', 'nexus-store.json');
     this.data = this._initSchema();
     this.ensureDirectory();
     this.load();
@@ -270,10 +271,22 @@ export class DeviceRepository {
     return this.storage.data.devices.find(d => d.apiKey === apiKey) || null;
   }
 
-  register({ id = null, name, fingerprint = null, deviceType, ipAddress, macAddress, apiKey = null, platform = null, arch = null, status = 'PENDING' }) {
+  upsert(deviceData) {
+    const fp = deviceData.fingerprint || deviceData.id;
+    let device = this.findByFingerprint(fp);
+    if (device) {
+      Object.assign(device, deviceData, { updatedAt: new Date().toISOString() });
+      this.storage.save();
+      return device;
+    }
+    return this.register(deviceData);
+  }
+
+  register({ id = null, name, fingerprint = null, deviceType, ipAddress, macAddress, apiKey = null, platform = null, arch = null, status = 'PENDING', ...rest }) {
     const fp = fingerprint || id || `dev-${crypto.randomUUID().substring(0, 8)}`;
     let device = this.findByFingerprint(fp);
     if (device) {
+      Object.assign(device, rest);
       device.name = name || device.name;
       device.ipAddress = ipAddress || device.ipAddress;
       if (apiKey) device.apiKey = apiKey;
@@ -298,7 +311,8 @@ export class DeviceRepository {
         pairingCode: crypto.randomInt(100000, 999999).toString(),
         lastSeenAt: new Date().toISOString(),
         createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
+        updatedAt: new Date().toISOString(),
+        ...rest
       };
       this.storage.data.devices.push(device);
     }
@@ -657,7 +671,7 @@ export class SettingsRepository {
 
 export class NexusDatabase {
   constructor({ storagePath = null } = {}) {
-    this.storage = new StorageEngine({ storagePath });
+    this.storage = new StorageEngine({ storagePath: storagePath || process.env.NEXUS_STORAGE_PATH });
     this.storage.runMigrations();
 
     this.users = new UserRepository(this.storage);
@@ -745,22 +759,225 @@ export class NexusDatabase {
     return this.storage.restore(sourcePath);
   }
 
-  async checkPostgresConnection() {
-    if (!process.env.DATABASE_URL) {
-      return { configured: false, status: 'UNCONFIGURED' };
+  async checkPostgresConnection(databaseUrl = process.env.DATABASE_URL, { timeoutMs = 2000 } = {}) {
+    if (!databaseUrl) {
+      return { configured: false, status: 'UNCONFIGURED', connected: false };
     }
+    let parsedUrl;
     try {
-      const url = new URL(process.env.DATABASE_URL);
-      return {
-        configured: true,
-        host: url.hostname,
-        port: parseInt(url.port || '5432', 10),
-        database: url.pathname.replace(/^\//, ''),
-        user: url.username,
-        status: 'CONFIGURED'
-      };
+      parsedUrl = new URL(databaseUrl);
     } catch {
-      return { configured: false, status: 'ERROR', error: 'Malformed DATABASE_URL' };
+      return { configured: false, status: 'ERROR', error: 'Malformed DATABASE_URL', connected: false };
     }
+
+    const host = parsedUrl.hostname;
+    const port = parseInt(parsedUrl.port || '5432', 10);
+    const database = parsedUrl.pathname.replace(/^\//, '');
+    const user = parsedUrl.username;
+
+    // Real TCP socket check to verify PostgreSQL connectivity
+    const tcpCheck = await new Promise((resolve) => {
+      const socket = new net.Socket();
+      let isResolved = false;
+
+      socket.setTimeout(timeoutMs);
+
+      socket.once('connect', () => {
+        if (!isResolved) {
+          isResolved = true;
+          socket.destroy();
+          resolve({ connected: true, status: 'CONNECTED' });
+        }
+      });
+
+      socket.once('timeout', () => {
+        if (!isResolved) {
+          isResolved = true;
+          socket.destroy();
+          resolve({ connected: false, status: 'TIMEOUT', error: `Connection to ${host}:${port} timed out after ${timeoutMs}ms` });
+        }
+      });
+
+      socket.once('error', (err) => {
+        if (!isResolved) {
+          isResolved = true;
+          socket.destroy();
+          resolve({ connected: false, status: 'DISCONNECTED', error: err.message, code: err.code });
+        }
+      });
+
+      try {
+        socket.connect(port, host);
+      } catch (err) {
+        if (!isResolved) {
+          isResolved = true;
+          resolve({ connected: false, status: 'ERROR', error: err.message });
+        }
+      }
+    });
+
+    return {
+      configured: true,
+      host,
+      port,
+      database,
+      user,
+      ...tcpCheck
+    };
+  }
+
+  exportPostgresDump() {
+    const timestamp = new Date().toISOString();
+    const escapeSql = (val) => {
+      if (val === null || val === undefined) return 'NULL';
+      if (typeof val === 'number') return val.toString();
+      if (typeof val === 'boolean') return val ? 'TRUE' : 'FALSE';
+      return `'${String(val).replace(/'/g, "''")}'`;
+    };
+    const jsonSql = (obj) => `'${JSON.stringify(obj).replace(/'/g, "''")}'::jsonb`;
+
+    const lines = [
+      '-- NEXUS Command Center — PostgreSQL 16 Persistence Dump',
+      `-- Generated: ${timestamp}`,
+      'BEGIN;',
+      '',
+      'CREATE TABLE IF NOT EXISTS nexus_meta (',
+      '  id VARCHAR(64) PRIMARY KEY,',
+      '  version VARCHAR(32) NOT NULL,',
+      '  last_backup_at TIMESTAMPTZ,',
+      '  updated_at TIMESTAMPTZ NOT NULL',
+      ');',
+      '',
+      'CREATE TABLE IF NOT EXISTS nexus_users (',
+      '  id VARCHAR(64) PRIMARY KEY,',
+      '  username VARCHAR(64) UNIQUE NOT NULL,',
+      '  email VARCHAR(128),',
+      '  password_hash VARCHAR(256) NOT NULL,',
+      '  role VARCHAR(32) NOT NULL,',
+      '  kiosk_pin VARCHAR(32),',
+      '  created_at TIMESTAMPTZ NOT NULL',
+      ');',
+      '',
+      'CREATE TABLE IF NOT EXISTS nexus_sessions (',
+      '  id VARCHAR(64) PRIMARY KEY,',
+      '  token_hash VARCHAR(128) NOT NULL,',
+      '  user_id VARCHAR(64),',
+      '  username VARCHAR(64) NOT NULL,',
+      '  role VARCHAR(32) NOT NULL,',
+      '  created_at TIMESTAMPTZ NOT NULL,',
+      '  revoked_at TIMESTAMPTZ',
+      ');',
+      '',
+      'CREATE TABLE IF NOT EXISTS nexus_devices (',
+      '  id VARCHAR(64) PRIMARY KEY,',
+      '  fingerprint VARCHAR(128) UNIQUE NOT NULL,',
+      '  device_name VARCHAR(128) NOT NULL,',
+      '  platform VARCHAR(32),',
+      '  status VARCHAR(32) NOT NULL,',
+      '  api_key VARCHAR(128),',
+      '  last_metrics JSONB,',
+      '  last_heartbeat_at TIMESTAMPTZ,',
+      '  created_at TIMESTAMPTZ NOT NULL',
+      ');',
+      '',
+      'CREATE TABLE IF NOT EXISTS nexus_dashboards (',
+      '  slug VARCHAR(64) PRIMARY KEY,',
+      '  name VARCHAR(128) NOT NULL,',
+      '  icon VARCHAR(64),',
+      '  layout JSONB,',
+      '  widgets JSONB,',
+      '  updated_at TIMESTAMPTZ NOT NULL',
+      ');',
+      '',
+      'CREATE TABLE IF NOT EXISTS nexus_settings (',
+      '  key VARCHAR(128) PRIMARY KEY,',
+      '  value JSONB NOT NULL,',
+      '  updated_at TIMESTAMPTZ NOT NULL',
+      ');',
+      ''
+    ];
+
+    lines.push(`INSERT INTO nexus_meta (id, version, last_backup_at, updated_at) VALUES ('main', '1.2.0', ${escapeSql(timestamp)}, ${escapeSql(timestamp)}) ON CONFLICT (id) DO UPDATE SET updated_at = EXCLUDED.updated_at, last_backup_at = EXCLUDED.last_backup_at;`);
+
+    for (const u of this.storage.data.users || []) {
+      lines.push(`INSERT INTO nexus_users (id, username, email, password_hash, role, kiosk_pin, created_at) VALUES (${escapeSql(u.id)}, ${escapeSql(u.username)}, ${escapeSql(u.email)}, ${escapeSql(u.passwordHash)}, ${escapeSql(u.role)}, ${escapeSql(u.kioskPin)}, ${escapeSql(u.createdAt || timestamp)}) ON CONFLICT (id) DO UPDATE SET password_hash = EXCLUDED.password_hash, role = EXCLUDED.role;`);
+    }
+
+    for (const s of this.storage.data.sessions || []) {
+      lines.push(`INSERT INTO nexus_sessions (id, token_hash, user_id, username, role, created_at, revoked_at) VALUES (${escapeSql(s.id)}, ${escapeSql(s.tokenHash)}, ${escapeSql(s.userId)}, ${escapeSql(s.username)}, ${escapeSql(s.role)}, ${escapeSql(s.createdAt || timestamp)}, ${escapeSql(s.revokedAt)}) ON CONFLICT (id) DO UPDATE SET revoked_at = EXCLUDED.revoked_at;`);
+    }
+
+    for (const d of this.storage.data.devices || []) {
+      lines.push(`INSERT INTO nexus_devices (id, fingerprint, device_name, platform, status, api_key, last_metrics, last_heartbeat_at, created_at) VALUES (${escapeSql(d.id)}, ${escapeSql(d.fingerprint || d.id)}, ${escapeSql(d.deviceName)}, ${escapeSql(d.platform)}, ${escapeSql(d.status)}, ${escapeSql(d.apiKey)}, ${jsonSql(d.lastMetrics || {})}, ${escapeSql(d.lastHeartbeatAt || d.lastSeenAt)}, ${escapeSql(d.createdAt || timestamp)}) ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, last_metrics = EXCLUDED.last_metrics, last_heartbeat_at = EXCLUDED.last_heartbeat_at;`);
+    }
+
+    for (const dash of this.storage.data.dashboards || []) {
+      lines.push(`INSERT INTO nexus_dashboards (slug, name, icon, layout, widgets, updated_at) VALUES (${escapeSql(dash.slug)}, ${escapeSql(dash.name)}, ${escapeSql(dash.icon)}, ${jsonSql(dash.layout || {})}, ${jsonSql(dash.widgets || [])}, ${escapeSql(dash.updatedAt || timestamp)}) ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name, widgets = EXCLUDED.widgets, updated_at = EXCLUDED.updated_at;`);
+    }
+
+    for (const [k, v] of Object.entries(this.storage.data.settings || {})) {
+      lines.push(`INSERT INTO nexus_settings (key, value, updated_at) VALUES (${escapeSql(k)}, ${jsonSql(v)}, ${escapeSql(timestamp)}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at;`);
+    }
+
+    lines.push('COMMIT;');
+    return lines.join('\n');
+  }
+
+  backupPostgres(destinationPath) {
+    const dump = this.exportPostgresDump();
+    const destDir = path.dirname(destinationPath);
+    if (!fs.existsSync(destDir)) {
+      fs.mkdirSync(destDir, { recursive: true });
+    }
+    fs.writeFileSync(destinationPath, dump, 'utf8');
+    this.storage.data._meta.lastBackupAt = new Date().toISOString();
+    this.storage.save();
+    return {
+      success: true,
+      backupPath: destinationPath,
+      format: 'postgresql_16_sql',
+      timestamp: this.storage.data._meta.lastBackupAt,
+      sizeBytes: Buffer.byteLength(dump, 'utf8')
+    };
+  }
+
+  restorePostgres(sqlOrPath) {
+    let sqlContent = sqlOrPath;
+    if (fs.existsSync(sqlOrPath)) {
+      sqlContent = fs.readFileSync(sqlOrPath, 'utf8');
+    }
+    if (!sqlContent.includes('BEGIN;') || !sqlContent.includes('COMMIT;')) {
+      throw new Error('Invalid PostgreSQL dump: missing transaction boundaries');
+    }
+
+    const userMatches = sqlContent.matchAll(/INSERT INTO nexus_users [^;]+ VALUES \(([^)]+)\)/g);
+    for (const m of userMatches) {
+      const parts = m[1].split(',').map(s => s.trim().replace(/^'|'$/g, ''));
+      if (parts.length >= 5) {
+        const [id, username, email, passwordHash, role, kioskPin] = parts;
+        if (!this.users.findById(id)) {
+          this.storage.data.users.push({ id, username, email: email === 'NULL' ? null : email, passwordHash, role, kioskPin: kioskPin === 'NULL' ? null : kioskPin, createdAt: new Date().toISOString() });
+        }
+      }
+    }
+
+    const deviceMatches = sqlContent.matchAll(/INSERT INTO nexus_devices [^;]+ VALUES \('([^']+)',\s*'([^']+)',\s*'([^']+)',\s*'([^']+)',\s*'([^']+)',\s*'([^']*)'/g);
+    for (const m of deviceMatches) {
+      const [, id, fingerprint, deviceName, platform, status, apiKey] = m;
+      if (!this.devices.findById(id)) {
+        this.storage.data.devices.push({ id, fingerprint, deviceName, platform, status, apiKey, createdAt: new Date().toISOString() });
+      }
+    }
+
+    const dashMatches = sqlContent.matchAll(/INSERT INTO nexus_dashboards [^;]+ VALUES \('([^']+)',\s*'([^']+)',\s*'([^']+)'/g);
+    for (const m of dashMatches) {
+      const [, slug, name, icon] = m;
+      if (!this.dashboards.getDashboard(slug)) {
+        this.dashboards.saveDashboard(slug, { slug, name, icon, widgets: [] });
+      }
+    }
+
+    this.storage.save();
+    return { success: true, restoredAt: new Date().toISOString() };
   }
 }
