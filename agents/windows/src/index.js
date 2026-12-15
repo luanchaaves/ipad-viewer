@@ -21,10 +21,11 @@ export class WindowsAgent {
     this.cachedGpu = null;
     this.lastCpuTicks = this._getCpuTicks();
     this.isPaired = Boolean(apiKey);
-    this.connectionStatus = 'INITIALIZED';
+    this.connectionStatus = apiKey ? 'INITIALIZED' : 'UNAUTHENTICATED';
     this.retryCount = 0;
     this._server = null;
     this._serverPort = null;
+    this._isHeartbeating = false;
   }
 
   _getCpuTicks() {
@@ -94,10 +95,18 @@ export class WindowsAgent {
         });
         const parts = out.trim().split(',').map(s => parseFloat(s.trim()));
         if (parts.length >= 4 && !isNaN(parts[0]) && !isNaN(parts[1])) {
+          let realHotspot = null;
+          try {
+            const cmd = 'powershell -NoProfile -Command "Get-CimInstance -Namespace root/LibreHardwareMonitor -ClassName Sensor -ErrorAction Stop | Where-Object { $_.SensorType -eq \'Temperature\' -and $_.Name -like \'*Hot Spot*\' } | Select-Object -First 1 -ExpandProperty Value"';
+            const out = execSync(cmd, { timeout: 1500, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
+            const val = parseFloat(out);
+            if (!isNaN(val)) realHotspot = Math.round(val);
+          } catch {}
+
           return {
             gpuUsagePct: Math.round(parts[0]),
             gpuTempC: Math.round(parts[1]),
-            gpuHotspotTempC: Math.round(parts[1] + 8),
+            gpuHotspotTempC: realHotspot,
             vramUsedMb: Math.round(parts[2]),
             vramTotalMb: Math.round(parts[3])
           };
@@ -167,17 +176,20 @@ export class WindowsAgent {
         if (pid) {
           const tempFile = path.resolve(os.tmpdir(), 'nexus_presentmon.csv');
           if (fs.existsSync(tempFile)) {
-            const csv = fs.readFileSync(tempFile, 'utf8');
-            return this.ingestPresentMonCsv(csv);
+            const stats = fs.statSync(tempFile);
+            const ageMs = Date.now() - stats.mtimeMs;
+            // Reject stale CSV (must be modified within the last 5000ms by an active capture)
+            if (ageMs <= 5000) {
+              const csv = fs.readFileSync(tempFile, 'utf8');
+              return this.ingestPresentMonCsv(csv);
+            }
           }
         }
       } catch {}
     }
 
-    if (this.recentFrametimes && this.recentFrametimes.length > 0) {
-      return analyzeFrametimes(this.recentFrametimes);
-    }
-
+    // Reject stale data and invalidate cache when PresentMon is inactive or CSV is stale
+    this.recentFrametimes = [];
     return null;
   }
 
@@ -288,12 +300,20 @@ export class WindowsAgent {
    */
   async sendHeartbeat() {
     if (!this.nexusUrl) return false;
+    if (!this.apiKey) {
+      this.connectionStatus = 'UNAUTHENTICATED';
+      return false;
+    }
+    if (this._isHeartbeating) {
+      return false; // Prevent concurrent overlapping heartbeat execution
+    }
+    this._isHeartbeating = true;
     try {
       const metrics = this.getSystemMetrics();
       const headers = {
         'Content-Type': 'application/json',
-        'X-Device-Key': this.apiKey || 'agent-token',
-        'Authorization': `Bearer ${this.apiKey || 'agent-token'}`
+        'X-Device-Key': this.apiKey,
+        'Authorization': `Bearer ${this.apiKey}`
       };
       const payload = JSON.stringify({
         deviceId: this.deviceId,
@@ -326,6 +346,8 @@ export class WindowsAgent {
       this.connectionStatus = 'DISCONNECTED';
       this.retryCount++;
       return false;
+    } finally {
+      this._isHeartbeating = false;
     }
   }
 

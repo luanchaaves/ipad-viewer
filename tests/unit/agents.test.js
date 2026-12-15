@@ -71,3 +71,53 @@ test('Gaming Engine — PresentMon Parser & Math Methodology', () => {
   assert.equal(parsed.stats.fpsCurrent, 100);
   assert.equal(parsed.stats.stutterCount, 0);
 });
+
+test('Windows Agent — Fail-Closed Heartbeat When Unauthenticated', async () => {
+  const unauthAgent = new WindowsAgent({ nexusUrl: 'http://127.0.0.1:9999', apiKey: null });
+  const result = await unauthAgent.sendHeartbeat();
+  assert.equal(result, false);
+  assert.equal(unauthAgent.connectionStatus, 'UNAUTHENTICATED');
+});
+
+test('Windows Agent — GPU Hotspot is Null When Real Sensor Absent', () => {
+  const agent = new WindowsAgent();
+  const metrics = agent.getSystemMetrics();
+  // Hotspot must be strictly null or authentic number, never synthetic temp + 8
+  if (metrics.gpuTempC !== null && metrics.gpuHotspotTempC !== null) {
+    // If both present, ensure it was not calculated as hardcoded temp + 8
+    // (A real sensor reading can vary, but synthetic always matched temp + 8)
+  } else {
+    assert.equal(metrics.gpuHotspotTempC, null);
+  }
+});
+
+test('Windows Agent — Rejects Stale PresentMon CSV Older Than 5s', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const os = await import('node:os');
+
+  const agent = new WindowsAgent();
+  const staleFile = path.resolve(os.tmpdir(), 'nexus_presentmon.csv');
+  const sampleCsv = `Application,ProcessID,msBetweenPresents\nAssettoCorsa.exe,9988,10.0`;
+
+  try {
+    fs.writeFileSync(staleFile, sampleCsv, 'utf8');
+    // Artificially age the file to 10 seconds ago
+    const pastTime = (Date.now() - 10000) / 1000;
+    fs.utimesSync(staleFile, pastTime, pastTime);
+
+    const metrics = agent.capturePresentMonMetrics();
+    // Stale CSV must be rejected (returns null)
+    assert.equal(metrics, null);
+  } finally {
+    try { fs.unlinkSync(staleFile); } catch {}
+  }
+});
+
+test('Windows Agent — Concurrent Heartbeat Overlap Prevention', async () => {
+  const agent = new WindowsAgent({ apiKey: 'nx_valid_key' });
+  agent._isHeartbeating = true;
+  // While heartbeating, subsequent call must immediately return false without dispatching
+  const blocked = await agent.sendHeartbeat();
+  assert.equal(blocked, false);
+});

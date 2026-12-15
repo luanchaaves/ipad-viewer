@@ -11,13 +11,16 @@ const isTestOnly = args.includes('--test') || args.includes('-t');
 const isPairOnly = args.includes('--pair');
 const nexusUrl = process.env.NEXUS_URL || 'http://localhost:3000';
 const deviceId = process.env.NEXUS_DEVICE_ID || 'pc-gamer-win11';
-const intervalMs = parseInt(process.env.NEXUS_HEARTBEAT_INTERVAL || '3000', 10);
+const intervalMs = Math.max(1000, parseInt(process.env.NEXUS_HEARTBEAT_INTERVAL || '3000', 10));
 
-// Carregar chave de autenticação pré-existente se disponível
+// Carregar chave de autenticação pré-existente se disponível (sem credenciais padrão)
 let apiKey = process.env.NEXUS_DEVICE_KEY || null;
 if (!apiKey && fs.existsSync(KEY_FILE)) {
   try {
-    apiKey = fs.readFileSync(KEY_FILE, 'utf8').trim();
+    const raw = fs.readFileSync(KEY_FILE, 'utf8').trim();
+    if (raw && !raw.includes('agent-token')) {
+      apiKey = raw;
+    }
   } catch {}
 }
 
@@ -28,7 +31,7 @@ const agent = new WindowsAgent({
 });
 
 async function run() {
-  // 1. Modo de teste/auditoria pontual de sensores
+  // 1. Modo de auditoria pontual de sensores reais (read-only)
   if (isTestOnly) {
     console.log('===============================================================');
     console.log('  NEXUS — AUDITORIA DE SENSORES REAIS (READ-ONLY)');
@@ -38,26 +41,39 @@ async function run() {
     return;
   }
 
-  // 2. Pareamento com o Core se ainda não pareado
+  // 2. Pareamento com o Core se ainda não pareado (sem imprimir chaves ou usar senhas default)
   if (!agent.apiKey) {
-    console.log(`[Windows Agent] Dispositivo não pareado com NEXUS (${nexusUrl}). Solicitando pareamento...`);
+    const pairingCode = process.env.NEXUS_PAIRING_CODE;
+    if (!pairingCode) {
+      console.error('[Windows Agent] Envio suspenso: NEXUS_DEVICE_KEY ou NEXUS_PAIRING_CODE não configurados. Dispositivo não autenticado.');
+      process.exitCode = 1;
+      return;
+    }
+
+    console.log(`[Windows Agent] Dispositivo não pareado com NEXUS (${nexusUrl}). Solicitando pareamento seguro...`);
     const pairResult = await agent.pair({
       nexusUrl,
-      pairingCode: process.env.NEXUS_PAIRING_CODE || 'nexus-pair-2026'
+      pairingCode
     });
+
     if (pairResult.success) {
-      console.log(`[Windows Agent] Pareamento realizado com sucesso! Chave: ${pairResult.apiKey}`);
+      console.log('[Windows Agent] Pareamento realizado com sucesso! Chave armazenada com segurança.');
       try {
         fs.writeFileSync(KEY_FILE, pairResult.apiKey, 'utf8');
       } catch {}
     } else {
-      console.error(`[Windows Agent] Falha ao parear: ${pairResult.error}`);
-      if (isPairOnly) {
-        process.exitCode = 1;
-        return;
-      }
-      console.log('[Windows Agent] Prosseguindo em modo local/não autenticado...');
+      console.error(`[Windows Agent] Falha ao parear: ${pairResult.error || 'Código inválido ou não autorizado'}`);
+      console.error('[Windows Agent] Envio de telemetria suspenso: agente não autenticado.');
+      process.exitCode = 1;
+      return;
     }
+  }
+
+  // Interromper imediatamente o envio se o agente não estiver autenticado
+  if (!agent.apiKey) {
+    console.error('[Windows Agent] Envio de telemetria suspenso: chave de autenticação ausente.');
+    process.exitCode = 1;
+    return;
   }
 
   if (isPairOnly) {
@@ -80,9 +96,13 @@ async function run() {
   console.log(`Pressione Ctrl+C para interromper o agente a qualquer momento.\n`);
 
   let running = true;
+  let timer = null;
+  let isCollecting = false;
+
   const shutdown = () => {
     if (!running) return;
     running = false;
+    if (timer) clearTimeout(timer);
     console.log('\n[Windows Agent] Interrompendo coleta de telemetria com segurança...');
     process.exit(0);
   };
@@ -90,17 +110,24 @@ async function run() {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 
-  // Primeiro envio imediato
-  await doHeartbeat();
-
-  // Loop periódico
-  const timer = setInterval(async () => {
-    if (!running) {
-      clearInterval(timer);
+  // Ciclo sequencial com proteção estrita contra sobreposição e duplicação
+  async function cycle() {
+    if (!running) return;
+    if (isCollecting) {
+      console.warn('[Windows Agent] Ciclo anterior ainda em execução; pulando ciclo sobreposto.');
       return;
     }
-    await doHeartbeat();
-  }, intervalMs);
+
+    isCollecting = true;
+    try {
+      await doHeartbeat();
+    } finally {
+      isCollecting = false;
+      if (running) {
+        timer = setTimeout(cycle, intervalMs);
+      }
+    }
+  }
 
   async function doHeartbeat() {
     try {
@@ -117,6 +144,9 @@ async function run() {
       console.error(`[Windows Agent] Erro no ciclo de envio:`, err.message);
     }
   }
+
+  // Iniciar primeiro ciclo
+  await cycle();
 }
 
 run().catch(err => {
