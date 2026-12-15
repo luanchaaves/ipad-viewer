@@ -1,11 +1,16 @@
 import { StreamClient } from './stream.js';
 import { KioskManager } from './kiosk.js';
 import { Views } from './views/index.js';
+import { ProposalA, ProposalB, ProposalC, ProposalD } from './views/proposals.js';
 import { showToast, executeAction, confirmAction } from './components/toast.js';
 
 class NexusApp {
   constructor() {
-    this.currentViewKey = 'executive';
+    const urlParams = new URLSearchParams(window.location.search);
+    const designParam = urlParams.get('proposal') || urlParams.get('design')?.replace(/^proposal-?/, '') || 'd';
+    this.activeProposal = ['a', 'b', 'c', 'd'].includes(designParam.toLowerCase()) ? designParam.toLowerCase() : 'd';
+    this.currentViewKey = urlParams.get('view') || 'executive';
+
     this.token = localStorage.getItem('nexus_auth_token') || localStorage.getItem('nexus_token') || null;
     const streamUrl = this.token ? `/api/v1/stream?token=${encodeURIComponent(this.token)}` : '/api/v1/stream';
     this.stream = new StreamClient(streamUrl);
@@ -43,6 +48,7 @@ class NexusApp {
   async init() {
     this.setupClock();
     this.setupNavigation();
+    this.setupProposalControls();
     this.setupTopBarControls();
     this.setupServiceWorker();
 
@@ -103,6 +109,7 @@ class NexusApp {
   }
 
   setupNavigation() {
+    // Nav Rail buttons
     const navButtons = document.querySelectorAll('.nav-tab-btn[data-view]');
     navButtons.forEach(btn => {
       btn.addEventListener('click', (e) => {
@@ -111,6 +118,120 @@ class NexusApp {
         this.navigate(viewKey);
       });
     });
+
+    // Global Bottom Dock buttons (Tablet / iPad)
+    const dockButtons = document.querySelectorAll('#global-bottom-dock .d-dock-btn[data-view]');
+    dockButtons.forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        const viewKey = btn.dataset.view;
+        this.navigate(viewKey);
+      });
+    });
+
+    // Global Modules Popover items
+    const popoverButtons = document.querySelectorAll('#global-modules-popover .d-popover-item[data-view]');
+    popoverButtons.forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        const viewKey = btn.dataset.view;
+        const popover = document.getElementById('global-modules-popover');
+        if (popover) popover.classList.remove('open');
+        this.navigate(viewKey);
+      });
+    });
+
+    // Toggle button for Modules Popover
+    const toggleBtn = document.getElementById('btn-global-modules-toggle');
+    const popover = document.getElementById('global-modules-popover');
+    if (toggleBtn && popover) {
+      toggleBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        popover.classList.toggle('open');
+      });
+      document.addEventListener('click', (e) => {
+        if (!popover.contains(e.target) && e.target !== toggleBtn) {
+          popover.classList.remove('open');
+        }
+      });
+    }
+
+    // Settings button in Top Bar
+    const settingsBtn = document.getElementById('btn-settings');
+    if (settingsBtn) {
+      settingsBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        this.navigate('settings');
+      });
+    }
+  }
+
+  setupProposalControls() {
+    // Proposal selector buttons (A, B, C)
+    const propButtons = document.querySelectorAll('.proposal-btn[data-proposal]');
+    propButtons.forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        const propKey = btn.dataset.proposal;
+        this.switchProposal(propKey);
+      });
+    });
+
+    // View subnav buttons (Executive, Gaming)
+    const viewButtons = document.querySelectorAll('.view-subnav-btn[data-prop-view]');
+    viewButtons.forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        const viewKey = btn.dataset.propView;
+        this.navigate(viewKey);
+      });
+    });
+
+    // Dynamic viewport indicator
+    const updateViewport = () => {
+      const el = document.getElementById('viewport-indicator');
+      if (el) {
+        const isIpad = window.innerWidth <= 1024 && window.innerHeight <= 768;
+        el.textContent = `${window.innerWidth} × ${window.innerHeight} ${isIpad ? '(iPad 5th Gen Active)' : '(Desktop Scale)'}`;
+      }
+    };
+    window.addEventListener('resize', updateViewport);
+    updateViewport();
+  }
+
+  switchProposal(proposalKey) {
+    if (!['a', 'b', 'c', 'd'].includes(proposalKey)) return;
+    this.activeProposal = proposalKey;
+    this.updateProposalUI();
+    this.navigate(this.currentViewKey);
+  }
+
+  updateProposalUI() {
+    // Update proposal buttons
+    document.querySelectorAll('.proposal-btn[data-proposal]').forEach(btn => {
+      if (btn.dataset.proposal === this.activeProposal) {
+        btn.classList.add('active');
+      } else {
+        btn.classList.remove('active');
+      }
+    });
+
+    // Update view subnav buttons
+    document.querySelectorAll('.view-subnav-btn[data-prop-view]').forEach(btn => {
+      if (btn.dataset.propView === this.currentViewKey) {
+        btn.classList.add('active');
+      } else {
+        btn.classList.remove('active');
+      }
+    });
+
+    // Keep URL in sync for bookmarking and evaluation links
+    if (typeof window !== 'undefined' && window.history && window.history.replaceState) {
+      const url = new URL(window.location);
+      url.searchParams.set('proposal', this.activeProposal);
+      url.searchParams.set('view', this.currentViewKey);
+      window.history.replaceState(null, '', url.toString());
+    }
   }
 
   setupTopBarControls() {
@@ -136,7 +257,6 @@ class NexusApp {
   }
 
   async navigate(viewKey) {
-    if (!Views[viewKey]) return;
     this.currentViewKey = viewKey;
 
     // Update active nav button
@@ -148,20 +268,88 @@ class NexusApp {
       }
     });
 
+    // Update active bottom dock button
+    document.querySelectorAll('#global-bottom-dock .d-dock-btn[data-view]').forEach(btn => {
+      if (btn.dataset.view === viewKey) {
+        btn.classList.add('active');
+      } else {
+        btn.classList.remove('active');
+      }
+    });
+
+    // Update active popover item
+    document.querySelectorAll('#global-modules-popover .d-popover-item[data-view]').forEach(item => {
+      if (item.dataset.view === viewKey) {
+        item.classList.add('active');
+      } else {
+        item.classList.remove('active');
+      }
+    });
+
+    this.updateProposalUI();
+
     // Update header title
     const titleEl = document.getElementById('current-view-title');
-    if (titleEl) {
-      titleEl.textContent = Views[viewKey].title;
+    const stage = document.getElementById('nexus-stage');
+    if (!stage) return;
+
+    // Proposal-specific views for Executive and Gaming
+    if (viewKey === 'executive') {
+      const propLetter = this.activeProposal.toUpperCase();
+      if (titleEl) {
+        titleEl.textContent = this.activeProposal === 'd' 
+          ? 'NEXUS Executive Overview (Signature)' 
+          : `Executive Overview (Proposta ${propLetter})`;
+      }
+      stage.innerHTML = '<div style="display:flex; justify-content:center; align-items:center; height:100%; color:var(--text-dim);">Carregando painel executivo...</div>';
+      try {
+        if (this.activeProposal === 'a') {
+          await ProposalA.renderExecutive(stage, this.api, this.kiosk);
+        } else if (this.activeProposal === 'b') {
+          await ProposalB.renderExecutive(stage, this.api, this.kiosk);
+        } else if (this.activeProposal === 'c') {
+          await ProposalC.renderExecutive(stage, this.api, this.kiosk);
+        } else {
+          await ProposalD.renderExecutive(stage, this.api, this.kiosk);
+        }
+      } catch (err) {
+        stage.innerHTML = `<div style="padding:20px; color:var(--red);">Erro ao renderizar Proposta ${propLetter}: ${err.message}</div>`;
+      }
+      return;
     }
 
-    // Render view
-    const stage = document.getElementById('nexus-stage');
-    if (stage) {
-      stage.innerHTML = '<div style="display:flex; justify-content:center; align-items:center; height:100%; color:var(--text-dim);">Loading view...</div>';
+    if (viewKey === 'gaming') {
+      const propLetter = this.activeProposal.toUpperCase();
+      if (titleEl) {
+        titleEl.textContent = this.activeProposal === 'd' 
+          ? 'NEXUS Cockpit Gamer (Signature)' 
+          : `Gaming Center (Proposta ${propLetter})`;
+      }
+      stage.innerHTML = '<div style="display:flex; justify-content:center; align-items:center; height:100%; color:var(--text-dim);">Carregando cockpit gamer...</div>';
+      try {
+        if (this.activeProposal === 'a') {
+          await ProposalA.renderGaming(stage, this.api, this.kiosk);
+        } else if (this.activeProposal === 'b') {
+          await ProposalB.renderGaming(stage, this.api, this.kiosk);
+        } else if (this.activeProposal === 'c') {
+          await ProposalC.renderGaming(stage, this.api, this.kiosk);
+        } else {
+          await ProposalD.renderGaming(stage, this.api, this.kiosk);
+        }
+      } catch (err) {
+        stage.innerHTML = `<div style="padding:20px; color:var(--red);">Erro ao renderizar Proposta ${propLetter}: ${err.message}</div>`;
+      }
+      return;
+    }
+
+    // Default fallback for remaining 14 modules + Settings
+    if (Views[viewKey]) {
+      if (titleEl) titleEl.textContent = Views[viewKey].title;
+      stage.innerHTML = '<div style="display:flex; justify-content:center; align-items:center; height:100%; color:var(--text-dim);">Carregando módulo...</div>';
       try {
         await Views[viewKey].render(stage, this.api, this.kiosk);
       } catch (err) {
-        stage.innerHTML = `<div style="padding:20px; color:var(--red);">Error rendering view: ${err.message}</div>`;
+        stage.innerHTML = `<div style="padding:20px; color:var(--red);">Erro ao renderizar módulo: ${err.message}</div>`;
       }
     }
   }

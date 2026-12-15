@@ -20,16 +20,19 @@ export class MemorySafeChart {
     this.length = 0;
     
     this.resize();
+    if (typeof requestAnimationFrame !== 'undefined') {
+      requestAnimationFrame(() => this.resize());
+    }
   }
 
   resize() {
     const rect = this.canvas.getBoundingClientRect();
     const dpr = Math.min(window.devicePixelRatio || 1, 2); // limit to 2x for iPad A9 GPU memory saving
-    this.width = rect.width || 300;
-    this.height = rect.height || 120;
-    this.canvas.width = this.width * dpr;
-    this.canvas.height = this.height * dpr;
-    this.ctx.scale(dpr, dpr);
+    this.width = rect.width || this.canvas.parentElement?.clientWidth || 300;
+    this.height = rect.height || this.canvas.parentElement?.clientHeight || 120;
+    this.canvas.width = Math.round(this.width * dpr);
+    this.canvas.height = Math.round(this.height * dpr);
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.render();
   }
 
