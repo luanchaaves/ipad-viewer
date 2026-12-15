@@ -209,12 +209,23 @@ export class UserRepository {
 export class SessionRepository {
   constructor(storage) { this.storage = storage; }
 
-  create({ userId, token = null, tokenHash = null, deviceInfo, ipAddress, ttlHours = 24 }) {
+  create({ userId, token = null, tokenHash = null, deviceInfo, ipAddress, ttlHours = 24, username = null, role = null }) {
     const computedHash = tokenHash || (token ? crypto.createHash('sha256').update(token).digest('hex') : null);
     const expiresAt = new Date(Date.now() + ttlHours * 3600 * 1000).toISOString();
+    let resolvedUsername = username;
+    let resolvedRole = role;
+    if ((!resolvedUsername || !resolvedRole) && userId && this.storage.data.users) {
+      const u = this.storage.data.users.find(user => user.id === userId);
+      if (u) {
+        resolvedUsername = resolvedUsername || u.username;
+        resolvedRole = resolvedRole || u.role;
+      }
+    }
     const session = {
       id: `ses-${crypto.randomUUID().substring(0, 8)}`,
       userId,
+      username: resolvedUsername || 'anonymous',
+      role: resolvedRole || 'VIEWER',
       tokenHash: computedHash,
       deviceInfo: deviceInfo || 'unknown',
       ipAddress: ipAddress || '127.0.0.1',
@@ -886,11 +897,16 @@ export class NexusDatabase {
           id VARCHAR(64) PRIMARY KEY,
           token_hash VARCHAR(128) NOT NULL,
           user_id VARCHAR(64),
-          username VARCHAR(64) NOT NULL,
-          role VARCHAR(32) NOT NULL,
+          username VARCHAR(64) DEFAULT 'anonymous',
+          role VARCHAR(32) NOT NULL DEFAULT 'VIEWER',
           created_at TIMESTAMPTZ NOT NULL,
           revoked_at TIMESTAMPTZ
         );
+        DO $$ BEGIN
+          ALTER TABLE nexus_sessions ALTER COLUMN username DROP NOT NULL;
+          ALTER TABLE nexus_sessions ALTER COLUMN username SET DEFAULT 'anonymous';
+        EXCEPTION WHEN OTHERS THEN NULL;
+        END $$;
         CREATE TABLE IF NOT EXISTS nexus_devices (
           id VARCHAR(64) PRIMARY KEY,
           fingerprint VARCHAR(128) UNIQUE NOT NULL,
@@ -978,8 +994,8 @@ export class NexusDatabase {
       '  id VARCHAR(64) PRIMARY KEY,',
       '  token_hash VARCHAR(128) NOT NULL,',
       '  user_id VARCHAR(64),',
-      '  username VARCHAR(64) NOT NULL,',
-      '  role VARCHAR(32) NOT NULL,',
+      '  username VARCHAR(64) DEFAULT \'anonymous\',',
+      '  role VARCHAR(32) NOT NULL DEFAULT \'VIEWER\',',
       '  created_at TIMESTAMPTZ NOT NULL,',
       '  revoked_at TIMESTAMPTZ',
       ');',
@@ -1020,11 +1036,15 @@ export class NexusDatabase {
     }
 
     for (const s of this.storage.data.sessions || []) {
-      lines.push(`INSERT INTO nexus_sessions (id, token_hash, user_id, username, role, created_at, revoked_at) VALUES (${escapeSql(s.id)}, ${escapeSql(s.tokenHash)}, ${escapeSql(s.userId)}, ${escapeSql(s.username)}, ${escapeSql(s.role)}, ${escapeSql(s.createdAt || timestamp)}, ${escapeSql(s.revokedAt)}) ON CONFLICT (id) DO UPDATE SET revoked_at = EXCLUDED.revoked_at;`);
+      const u = s.userId && this.storage.data.users ? this.storage.data.users.find(user => user.id === s.userId) : null;
+      const sessionUsername = s.username || u?.username || 'anonymous';
+      const sessionRole = s.role || u?.role || 'VIEWER';
+      lines.push(`INSERT INTO nexus_sessions (id, token_hash, user_id, username, role, created_at, revoked_at) VALUES (${escapeSql(s.id)}, ${escapeSql(s.tokenHash)}, ${escapeSql(s.userId)}, ${escapeSql(sessionUsername)}, ${escapeSql(sessionRole)}, ${escapeSql(s.createdAt || timestamp)}, ${escapeSql(s.revokedAt)}) ON CONFLICT (id) DO UPDATE SET revoked_at = EXCLUDED.revoked_at;`);
     }
 
     for (const d of this.storage.data.devices || []) {
-      lines.push(`INSERT INTO nexus_devices (id, fingerprint, device_name, platform, status, api_key, last_metrics, last_heartbeat_at, created_at) VALUES (${escapeSql(d.id)}, ${escapeSql(d.fingerprint || d.id)}, ${escapeSql(d.deviceName)}, ${escapeSql(d.platform)}, ${escapeSql(d.status)}, ${escapeSql(d.apiKey)}, ${jsonSql(d.lastMetrics || {})}, ${escapeSql(d.lastHeartbeatAt || d.lastSeenAt)}, ${escapeSql(d.createdAt || timestamp)}) ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, last_metrics = EXCLUDED.last_metrics, last_heartbeat_at = EXCLUDED.last_heartbeat_at;`);
+      const devName = d.deviceName || d.name || 'Unknown Device';
+      lines.push(`INSERT INTO nexus_devices (id, fingerprint, device_name, platform, status, api_key, last_metrics, last_heartbeat_at, created_at) VALUES (${escapeSql(d.id)}, ${escapeSql(d.fingerprint || d.id)}, ${escapeSql(devName)}, ${escapeSql(d.platform)}, ${escapeSql(d.status || 'PENDING')}, ${escapeSql(d.apiKey)}, ${jsonSql(d.lastMetrics || {})}, ${escapeSql(d.lastHeartbeatAt || d.lastSeenAt)}, ${escapeSql(d.createdAt || timestamp)}) ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, last_metrics = EXCLUDED.last_metrics, last_heartbeat_at = EXCLUDED.last_heartbeat_at;`);
     }
 
     for (const dash of this.storage.data.dashboards || []) {
@@ -1087,6 +1107,25 @@ export class NexusDatabase {
         const [id, username, email, passwordHash, role, kioskPin] = parts;
         if (!this.users.findById(id)) {
           this.storage.data.users.push({ id, username, email: email === 'NULL' ? null : email, passwordHash, role, kioskPin: kioskPin === 'NULL' ? null : kioskPin, createdAt: new Date().toISOString() });
+        }
+      }
+    }
+
+    const sessionMatches = sqlContent.matchAll(/INSERT INTO nexus_sessions [^;]+ VALUES \(([^)]+)\)/g);
+    for (const m of sessionMatches) {
+      const parts = m[1].split(',').map(s => s.trim().replace(/^'|'$/g, ''));
+      if (parts.length >= 5) {
+        const [id, tokenHash, userId, username, role] = parts;
+        if (!this.storage.data.sessions.find(s => s.id === id)) {
+          this.storage.data.sessions.push({
+            id,
+            tokenHash,
+            userId: userId === 'NULL' ? null : userId,
+            username: username === 'NULL' ? 'anonymous' : username,
+            role: role === 'NULL' ? 'VIEWER' : role,
+            createdAt: new Date().toISOString(),
+            revokedAt: null
+          });
         }
       }
     }

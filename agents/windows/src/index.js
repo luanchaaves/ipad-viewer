@@ -33,6 +33,8 @@ export class WindowsAgent {
     this.presentMonTargetExe = null;
     this._pmStdoutBuffer = '';
     this._pmHeaderIndices = null;
+    this.lastPresentMonDataAt = null;
+    this.lastPresentMonError = null;
   }
 
   _getCpuTicks() {
@@ -177,6 +179,16 @@ export class WindowsAgent {
   /**
    * Start Live PresentMon Child Process Stream
    */
+  _recordPresentMonError(errMessage) {
+    this.lastPresentMonError = errMessage;
+    if (errMessage) {
+      console.error(`[WindowsAgent] PresentMon Error: ${errMessage}`);
+    }
+  }
+
+  /**
+   * Start Live PresentMon Child Process Stream
+   */
   startPresentMon(gameExe) {
     if (os.platform() !== 'win32' || !gameExe) return false;
 
@@ -190,6 +202,7 @@ export class WindowsAgent {
 
     const pmBin = this.getPresentMonPath();
     if (!pmBin) {
+      this._recordPresentMonError('PresentMon executable not found on host');
       return false;
     }
 
@@ -197,9 +210,13 @@ export class WindowsAgent {
       this._pmStdoutBuffer = '';
       this._pmHeaderIndices = null;
       this.recentFrametimes = [];
+      this.lastPresentMonDataAt = null;
+      this.lastPresentMonError = null;
 
       const args = [
         '--process_name', gameExe,
+        '--session_name', 'nexus_pm',
+        '--stop_existing_session',
         '--output_stdout',
         '--v1_metrics',
         '--no_console_stats'
@@ -217,24 +234,42 @@ export class WindowsAgent {
         this._handlePresentMonStdout(chunk.toString('utf8'));
       });
 
-      proc.on('error', () => {
-        if (this.presentMonProc === proc) {
-          this.presentMonProc = null;
-          this.presentMonTargetExe = null;
+      proc.stderr.on('data', (chunk) => {
+        const errStr = chunk.toString('utf8').trim();
+        if (errStr) {
+          this._recordPresentMonError(errStr);
         }
       });
 
-      proc.on('exit', () => {
+      proc.on('error', (err) => {
+        this._recordPresentMonError(err?.message || String(err));
         if (this.presentMonProc === proc) {
           this.presentMonProc = null;
           this.presentMonTargetExe = null;
+          this.recentFrametimes = [];
+          this.lastPresentMonDataAt = null;
+        }
+      });
+
+      proc.on('exit', (code, signal) => {
+        if (code !== 0 && code !== null) {
+          this._recordPresentMonError(`PresentMon exited with code ${code}${signal ? ` (${signal})` : ''}`);
+        }
+        if (this.presentMonProc === proc) {
+          this.presentMonProc = null;
+          this.presentMonTargetExe = null;
+          this.recentFrametimes = [];
+          this.lastPresentMonDataAt = null;
         }
       });
 
       return true;
-    } catch {
+    } catch (err) {
+      this._recordPresentMonError(err?.message || String(err));
       this.presentMonProc = null;
       this.presentMonTargetExe = null;
+      this.recentFrametimes = [];
+      this.lastPresentMonDataAt = null;
       return false;
     }
   }
@@ -258,6 +293,8 @@ export class WindowsAgent {
     }
     this._pmStdoutBuffer = '';
     this._pmHeaderIndices = null;
+    this.recentFrametimes = [];
+    this.lastPresentMonDataAt = null;
   }
 
   /**
@@ -282,6 +319,9 @@ export class WindowsAgent {
       }
 
       if (trimmed.startsWith('//') || trimmed.startsWith('warning:') || trimmed.startsWith('error:')) {
+        if (trimmed.toLowerCase().startsWith('error:')) {
+          this._recordPresentMonError(trimmed);
+        }
         continue;
       }
 
@@ -294,6 +334,7 @@ export class WindowsAgent {
           if (this.recentFrametimes.length > 120) {
             this.recentFrametimes.shift();
           }
+          this.lastPresentMonDataAt = Date.now();
         }
       }
     }
@@ -332,14 +373,43 @@ export class WindowsAgent {
   }
 
   /**
+   * Calculate PresentMon statistical metrics from active buffer.
+   * Cross-platform calculation decoupled from Windows process spawning.
+   * Automatically invalidates stale samples if PresentMon stopped emitting data (> 5000ms ago).
+   */
+  calculatePresentMonMetrics(gameName = this.currentGame) {
+    // Invalidate stale samples if PresentMon stopped emitting data (> 5000ms ago)
+    if (this.lastPresentMonDataAt && (Date.now() - this.lastPresentMonDataAt > 5000)) {
+      this.recentFrametimes = [];
+      this.lastPresentMonDataAt = null;
+      return null;
+    }
+
+    if (!this.recentFrametimes || this.recentFrametimes.length === 0) {
+      return null;
+    }
+
+    const stats = analyzeFrametimes(this.recentFrametimes);
+    return {
+      activeGame: gameName || this.currentGame,
+      ...stats,
+      sampleCount: this.recentFrametimes.length,
+      recentFrametimes: [...this.recentFrametimes],
+      source: 'presentmon_live_stdout',
+      timestamp: new Date().toISOString()
+    };
+  }
+
+  /**
    * Real PresentMon Integration & Detection
    * Captures frametime stats from live PresentMon process or CSV stream.
    * Returns null if PresentMon is not running or unavailable.
    */
   capturePresentMonMetrics() {
+    // Cross-platform: In non-Windows environments (e.g. Linux CI / Unit Tests),
+    // calculate metrics from buffered stream data without attempting win32 child_process execution.
     if (os.platform() !== 'win32') {
-      this.recentFrametimes = [];
-      return null;
+      return this.calculatePresentMonMetrics();
     }
 
     // Lifecycle: If a game is active, ensure PresentMon is streaming
@@ -352,20 +422,14 @@ export class WindowsAgent {
         this.stopPresentMon();
       }
       this.recentFrametimes = [];
+      this.lastPresentMonDataAt = null;
       return null;
     }
 
     // 1. Live stream samples from PresentMon STDOUT
-    if (this.recentFrametimes && this.recentFrametimes.length > 0) {
-      const stats = analyzeFrametimes(this.recentFrametimes);
-      return {
-        activeGame: this.currentGame,
-        ...stats,
-        sampleCount: this.recentFrametimes.length,
-        recentFrametimes: [...this.recentFrametimes],
-        source: 'presentmon_live_stdout',
-        timestamp: new Date().toISOString()
-      };
+    const streamMetrics = this.calculatePresentMonMetrics();
+    if (streamMetrics) {
+      return streamMetrics;
     }
 
     // 2. Safe fallback for external non-locked CSV (e.g. offline testing or separate logger)
@@ -383,6 +447,7 @@ export class WindowsAgent {
     } catch {}
 
     // Invalidate and return null when no valid samples are available
+    this.recentFrametimes = [];
     return null;
   }
 

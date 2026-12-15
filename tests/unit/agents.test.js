@@ -138,14 +138,54 @@ test('Windows Agent — PresentMon STDOUT Incremental Streaming & Ring Buffer', 
   }
   assert.equal(agent.recentFrametimes.length, 120);
 
-  // Validate stats calculation
+  // Validate stats calculation (cross-platform parser & metrics calculation decoupled from win32 spawn)
   agent.currentGame = 'Counter-Strike 2';
+  const calcMetrics = agent.calculatePresentMonMetrics();
+  assert.ok(calcMetrics);
+  assert.equal(calcMetrics.activeGame, 'Counter-Strike 2');
+  assert.equal(calcMetrics.source, 'presentmon_live_stdout');
+  assert.ok(calcMetrics.fpsAvg > 0);
+  assert.equal(calcMetrics.sampleCount, 120);
+
+  // Validate capturePresentMonMetrics succeeds cross-platform with active buffer
   const metrics = agent.capturePresentMonMetrics();
   assert.ok(metrics);
   assert.equal(metrics.activeGame, 'Counter-Strike 2');
-  assert.equal(metrics.source, 'presentmon_live_stdout');
-  assert.ok(metrics.fpsAvg > 0);
   assert.equal(metrics.sampleCount, 120);
+});
+
+test('Windows Agent — Stale PresentMon Samples Invalidation on Inactivity or Process Stop', () => {
+  const agent = new WindowsAgent();
+  agent.currentGame = 'Counter-Strike 2';
+  agent._handlePresentMonStdout('Application,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,Dropped,TimeInSeconds,msBetweenPresents\r\ncs2.exe,18116,0x1234,DXGI,0,0,0,1.000,6.9\r\n');
+  assert.equal(agent.recentFrametimes.length, 1);
+  assert.ok(agent.calculatePresentMonMetrics());
+
+  // Simulate 6s inactivity without new PresentMon stream data
+  agent.lastPresentMonDataAt = Date.now() - 6000;
+  const staleMetrics = agent.calculatePresentMonMetrics();
+  assert.equal(staleMetrics, null);
+  assert.equal(agent.recentFrametimes.length, 0);
+
+  // Simulate stopPresentMon clearing buffer and timestamp
+  agent.recentFrametimes = [7.2, 6.8];
+  agent.lastPresentMonDataAt = Date.now();
+  agent.stopPresentMon();
+  assert.equal(agent.recentFrametimes.length, 0);
+  assert.equal(agent.lastPresentMonDataAt, null);
+});
+
+test('Windows Agent — PresentMon Error Registration & Diagnostic Logging', () => {
+  const agent = new WindowsAgent();
+  assert.equal(agent.lastPresentMonError, null);
+
+  // Simulate stderr / proc error logging
+  agent._recordPresentMonError('ETW trace session failed: elevated permissions required');
+  assert.equal(agent.lastPresentMonError, 'ETW trace session failed: elevated permissions required');
+
+  // Stderr chunk parsing in stdout stream
+  agent._handlePresentMonStdout('error: Failed to start ETW session\r\n');
+  assert.equal(agent.lastPresentMonError, 'error: Failed to start ETW session');
 });
 
 test('Windows Agent — Concurrent Heartbeat Overlap Prevention', async () => {
