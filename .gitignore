@@ -17,6 +17,7 @@ out/
 .env.production.local
 *.pem
 *.key
+.agent-key
 *.cert
 *.private.*
 *.live.json

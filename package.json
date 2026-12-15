@@ -25,6 +25,7 @@
     "start": "node apps/core-api/src/index.js",
     "demo": "node scripts/start-demo.js",
     "seed": "node scripts/seed-database.js",
+    "agent:windows": "node agents/windows/src/runner.js",
     "import:infra": "node scripts/import-infra-reborn.js",
     "typecheck": "tsc --noEmit"
   },

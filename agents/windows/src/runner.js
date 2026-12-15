@@ -1,0 +1,125 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { WindowsAgent } from './index.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const KEY_FILE = path.resolve(__dirname, '../.agent-key');
+
+const args = process.argv.slice(2);
+const isTestOnly = args.includes('--test') || args.includes('-t');
+const isPairOnly = args.includes('--pair');
+const nexusUrl = process.env.NEXUS_URL || 'http://localhost:3000';
+const deviceId = process.env.NEXUS_DEVICE_ID || 'pc-gamer-win11';
+const intervalMs = parseInt(process.env.NEXUS_HEARTBEAT_INTERVAL || '3000', 10);
+
+// Carregar chave de autenticação pré-existente se disponível
+let apiKey = process.env.NEXUS_DEVICE_KEY || null;
+if (!apiKey && fs.existsSync(KEY_FILE)) {
+  try {
+    apiKey = fs.readFileSync(KEY_FILE, 'utf8').trim();
+  } catch {}
+}
+
+const agent = new WindowsAgent({
+  nexusUrl,
+  deviceId,
+  apiKey
+});
+
+async function run() {
+  // 1. Modo de teste/auditoria pontual de sensores
+  if (isTestOnly) {
+    console.log('===============================================================');
+    console.log('  NEXUS — AUDITORIA DE SENSORES REAIS (READ-ONLY)');
+    console.log('===============================================================');
+    const metrics = agent.getSystemMetrics();
+    console.log(JSON.stringify(metrics, null, 2));
+    return;
+  }
+
+  // 2. Pareamento com o Core se ainda não pareado
+  if (!agent.apiKey) {
+    console.log(`[Windows Agent] Dispositivo não pareado com NEXUS (${nexusUrl}). Solicitando pareamento...`);
+    const pairResult = await agent.pair({
+      nexusUrl,
+      pairingCode: process.env.NEXUS_PAIRING_CODE || 'nexus-pair-2026'
+    });
+    if (pairResult.success) {
+      console.log(`[Windows Agent] Pareamento realizado com sucesso! Chave: ${pairResult.apiKey}`);
+      try {
+        fs.writeFileSync(KEY_FILE, pairResult.apiKey, 'utf8');
+      } catch {}
+    } else {
+      console.error(`[Windows Agent] Falha ao parear: ${pairResult.error}`);
+      if (isPairOnly) {
+        process.exitCode = 1;
+        return;
+      }
+      console.log('[Windows Agent] Prosseguindo em modo local/não autenticado...');
+    }
+  }
+
+  if (isPairOnly) {
+    console.log('[Windows Agent] Pareamento concluído com sucesso.');
+    return;
+  }
+
+  // 3. Execução contínua da telemetria de leitura
+  console.log(`===============================================================`);
+  console.log(`  NEXUS — WINDOWS WORKSTATION AGENT (TELEMETRIA DE LEITURA)    `);
+  console.log(`===============================================================`);
+  console.log(`[Modo]           Cliente de saída apenas (Sem portas abertas, sem firewall)`);
+  console.log(`[Comandos]       DESABILITADOS (Apenas coleta passiva de telemetria)`);
+  console.log(`[NEXUS URL]      ${nexusUrl}`);
+  console.log(`[Device ID]      ${deviceId}`);
+  console.log(`[Intervalo]      ${intervalMs}ms`);
+  console.log(`[GPU Detectada]  ${agent.discoverGpu()}`);
+  console.log(`[CPU Detectada]  ${agent.getSystemMetrics().cpuModel.trim()}`);
+  console.log(`===============================================================`);
+  console.log(`Pressione Ctrl+C para interromper o agente a qualquer momento.\n`);
+
+  let running = true;
+  const shutdown = () => {
+    if (!running) return;
+    running = false;
+    console.log('\n[Windows Agent] Interrompendo coleta de telemetria com segurança...');
+    process.exit(0);
+  };
+
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+
+  // Primeiro envio imediato
+  await doHeartbeat();
+
+  // Loop periódico
+  const timer = setInterval(async () => {
+    if (!running) {
+      clearInterval(timer);
+      return;
+    }
+    await doHeartbeat();
+  }, intervalMs);
+
+  async function doHeartbeat() {
+    try {
+      const metrics = agent.getSystemMetrics();
+      const sent = await agent.sendHeartbeat();
+      const time = new Date().toLocaleTimeString('pt-BR');
+      const gameStr = metrics.activeGame ? `Jogo: ${metrics.activeGame}` : 'Jogo: Nenhum';
+      const gpuStr = metrics.gpuModel ? `GPU: ${metrics.gpuUsagePct ?? 'N/A'}% (${metrics.gpuTempC ?? 'N/A'}°C)` : 'GPU: N/A';
+      const fpsStr = metrics.gamingTelemetry ? `FPS: ${metrics.gamingTelemetry.fpsCurrent}` : 'PresentMon: Inativo';
+      const statusStr = sent ? 'TELEMETRIA ENVIADA [OK]' : 'FALHA DE COMUNICAÇÃO [RETRY]';
+
+      console.log(`[${time}] ${statusStr} | CPU: ${metrics.cpuUsagePct}% | RAM: ${metrics.ramUsagePct}% | ${gpuStr} | ${gameStr} | ${fpsStr}`);
+    } catch (err) {
+      console.error(`[Windows Agent] Erro no ciclo de envio:`, err.message);
+    }
+  }
+}
+
+run().catch(err => {
+  console.error('Fatal agent error:', err);
+  process.exit(1);
+});
