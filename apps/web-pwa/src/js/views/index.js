@@ -620,7 +620,7 @@ export const Views = {
             <div style="font-size: 11px; color: var(--text-dim); margin-bottom: 8px;">Agent: @nexus/agent-windows v1.0.0</div>
             <div class="metric-box" style="margin-bottom: 8px;">
               <div class="metric-value">12% CPU / 44% RAM</div>
-              <div class="metric-label">Intel Core i7 / 32GB DDR5</div>
+              <div class="metric-label">CPU Host Remoto / 32GB RAM [DEMO]</div>
             </div>
             <div style="display: flex; gap: 8px; margin-top: 12px;">
               <button class="btn btn-primary" onclick="nexusAction('action.workstation.lock', {}, this)">🔒 Lock Station</button>

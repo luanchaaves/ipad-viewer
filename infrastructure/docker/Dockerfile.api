@@ -5,13 +5,19 @@ FROM node:22-alpine AS builder
 
 WORKDIR /app
 
-# Copy root manifest and workspaces
-COPY package.json pnpm-workspace.yaml ./
+# Enable and prepare pnpm
+RUN corepack enable && corepack prepare pnpm@latest --activate
+
+# Copy root manifest, lockfile and workspaces
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/ ./packages/
 COPY integrations/ ./integrations/
 COPY agents/ ./agents/
 COPY apps/core-api/ ./apps/core-api/
 COPY apps/web-pwa/ ./apps/web-pwa/
+
+# Install production dependencies using frozen lockfile
+RUN pnpm install --frozen-lockfile --prod
 
 # Runtime Stage
 FROM node:22-alpine AS runner
@@ -24,7 +30,7 @@ ENV PORT=3000
 # Security: Create and run as non-root user
 USER node
 
-# Copy application assets
+# Copy application assets and installed node_modules
 COPY --chown=node:node --from=builder /app /app
 
 EXPOSE 3000

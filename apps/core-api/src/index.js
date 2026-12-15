@@ -734,22 +734,24 @@ export const server = http.createServer(async (req, res) => {
       if (windowsAgent.recentFrametimes && windowsAgent.recentFrametimes.length > 0) {
         stats = analyzeFrametimes(windowsAgent.recentFrametimes);
       } else {
-        const rawFts = Array(60).fill(16.6).map(v => v + (Math.random() * 2 - 1));
+        const targetRate = 144;
+        const baseFt = 1000 / targetRate;
+        const rawFts = Array(60).fill(baseFt).map(v => Number((v + (Math.random() * 0.4 - 0.2)).toFixed(2)));
         stats = analyzeFrametimes(rawFts);
       }
-      const activeGame = metrics.activeGame || 'Cyberpunk 2077 (Demo)';
+      const activeGame = metrics.activeGame || 'Cyberpunk 2077 [DEMO]';
       return sendJson(res, 200, {
         connected: true,
         activeGame,
         isGamingActive: true,
-        fpsCurrent: stats.fpsCurrent || 60,
-        fpsAvg: stats.fpsAvg || 60,
-        fps1PctLow: stats.fps1PctLow || 54,
-        fps01PctLow: stats.fps01PctLow || 48,
-        frametimeAvgMs: stats.frametimeAvgMs || 16.6,
+        fpsCurrent: stats.fpsCurrent || 144,
+        fpsAvg: stats.fpsAvg || 144,
+        fps1PctLow: stats.fps1PctLow || 118,
+        fps01PctLow: stats.fps01PctLow || 98,
+        frametimeAvgMs: stats.frametimeAvgMs || 6.94,
         stutterCount: stats.stutterCount || 0,
         gpu: {
-          model: metrics.gpuModel || 'GeForce RTX 4070 Ti SUPER (Demo)',
+          model: metrics.gpuModel || 'Adaptador Gráfico Dinâmico',
           usagePct: metrics.gpuUsagePct ?? 78,
           tempC: metrics.gpuTempC ?? 62,
           hotspotC: metrics.gpuHotspotTempC ?? 71,
@@ -757,7 +759,7 @@ export const server = http.createServer(async (req, res) => {
           vramTotalMb: metrics.vramTotalMb ?? 16384
         },
         cpu: {
-          model: metrics.cpuModel || 'Standard CPU',
+          model: metrics.cpuModel || 'Processador Host',
           usagePct: metrics.cpuUsagePct ?? 28,
           cores: metrics.cpuCores ?? 12
         },
@@ -1293,7 +1295,14 @@ export const server = http.createServer(async (req, res) => {
           const agentPort = remoteDevice.agentPort || 3001;
           const agentBaseUrl = remoteDevice.agentUrl || (process.env.REMOTE_AGENT_URL || `http://${agentHost}:${agentPort}`);
           const agentActionUrl = `${agentBaseUrl}/api/v1/actions/execute`;
-          const deviceKey = remoteDevice.apiKey || remoteDevice.secretKey || process.env.REMOTE_AGENT_KEY || 'agent-token';
+          const deviceKey = remoteDevice.apiKey || remoteDevice.secretKey || process.env.REMOTE_AGENT_KEY;
+
+          if (!deviceKey) {
+            return sendJson(res, 401, {
+              success: false,
+              error: `Action '${actionKey}' rejected: Remote device '${remoteDevice.id}' does not have a configured authentication key (fail-closed).`
+            });
+          }
 
           const controller = new AbortController();
           const timeoutId = setTimeout(() => controller.abort(), 5000);

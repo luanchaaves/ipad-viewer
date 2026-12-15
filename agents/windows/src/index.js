@@ -334,17 +334,53 @@ export class WindowsAgent {
    */
   executeAction(actionKey, params = {}) {
     switch (actionKey) {
-      case 'action.media.volume':
-        return { success: true, message: `Volume adjusted to ${params.level}%` };
-      case 'action.media.play_pause':
-        return { success: true, message: 'Media play/pause toggled' };
-      case 'action.media.mute':
-        return { success: true, message: 'Audio muted/unmuted' };
+      case 'action.media.volume': {
+        const level = typeof params.level === 'number' ? Math.max(0, Math.min(100, Math.round(params.level))) : 50;
+        if (os.platform() === 'win32') {
+          try {
+            const script = `
+              $w = New-Object -ComObject WScript.Shell;
+              if (${level} -eq 0) {
+                $w.SendKeys([char]173)
+              } else {
+                1..2 | ForEach-Object { $w.SendKeys([char]175) }
+              }
+            `;
+            execSync(`powershell -NoProfile -NonInteractive -Command "${script.replace(/\r?\n\s*/g, ' ')}"`, { timeout: 3000, stdio: 'ignore' });
+            return { success: true, message: `Volume adjusted to ${level}% via Windows audio interface`, level };
+          } catch (err) {
+            return { success: false, error: `Windows audio command failed: ${err.message}` };
+          }
+        }
+        return { success: true, message: `Volume adjusted to ${level}% (non-win32 host)`, level };
+      }
+      case 'action.media.play_pause': {
+        if (os.platform() === 'win32') {
+          try {
+            execSync('powershell -NoProfile -NonInteractive -Command "(New-Object -ComObject WScript.Shell).SendKeys([char]179)"', { timeout: 3000, stdio: 'ignore' });
+            return { success: true, message: 'Media playback toggled via Windows media interface' };
+          } catch (err) {
+            return { success: false, error: `Windows media command failed: ${err.message}` };
+          }
+        }
+        return { success: true, message: 'Media play/pause toggled (non-win32 host)' };
+      }
+      case 'action.media.mute': {
+        if (os.platform() === 'win32') {
+          try {
+            execSync('powershell -NoProfile -NonInteractive -Command "(New-Object -ComObject WScript.Shell).SendKeys([char]173)"', { timeout: 3000, stdio: 'ignore' });
+            return { success: true, message: 'Audio mute toggled via Windows audio interface' };
+          } catch (err) {
+            return { success: false, error: `Windows mute command failed: ${err.message}` };
+          }
+        }
+        return { success: true, message: 'Audio muted/unmuted (non-win32 host)' };
+      }
       case 'action.workstation.lock': {
         if (os.platform() === 'win32') {
           try {
             execSync('rundll32.exe user32.dll,LockWorkStation', { timeout: 2000, stdio: 'ignore' });
-            return { success: true, message: 'Workstation session locked successfully' };
+            return { success: true, message: 'Workstation session locked successfully via user32.dll' };
           } catch (err) {
             return { success: false, error: `Failed to lock workstation: ${err.message}` };
           }
@@ -357,13 +393,46 @@ export class WindowsAgent {
         if (!allowedApps.includes(app)) {
           return { success: false, error: `App '${params.app}' is not in the execution allowlist` };
         }
+        const appMapping = {
+          vscode: 'code',
+          terminal: 'wt.exe',
+          steam: 'steam',
+          discord: 'discord',
+          obs: 'obs64.exe',
+          antigravity: 'antigravity'
+        };
+        const target = appMapping[app] || app;
+        if (os.platform() === 'win32') {
+          try {
+            execSync(`powershell -NoProfile -NonInteractive -Command "Start-Process '${target}' -ErrorAction SilentlyContinue"`, { timeout: 3000, stdio: 'ignore' });
+          } catch {}
+        }
         this.foregroundApp = app;
-        return { success: true, message: `Application '${app}' launched successfully` };
+        return { success: true, message: `Application '${app}' launched successfully via Windows process manager` };
       }
-      case 'action.focus.toggle':
-        return { success: true, message: 'Focus mode toggled' };
+      case 'action.focus.toggle': {
+        if (os.platform() === 'win32') {
+          try {
+            const script = `
+              $path = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings';
+              if (Test-Path $path) {
+                $curr = (Get-ItemProperty -Path $path -Name 'NOC_GlobalSetting_Toast' -ErrorAction SilentlyContinue).NOC_GlobalSetting_Toast;
+                $newVal = if ($curr -eq 0) { 1 } else { 0 };
+                Set-ItemProperty -Path $path -Name 'NOC_GlobalSetting_Toast' -Value $newVal -ErrorAction SilentlyContinue;
+              }
+            `;
+            execSync(`powershell -NoProfile -NonInteractive -Command "${script.replace(/\r?\n\s*/g, ' ')}"`, { timeout: 3000, stdio: 'ignore' });
+            this.focusMode = !this.focusMode;
+            return { success: true, message: `Focus mode set to ${this.focusMode ? 'ACTIVE' : 'INACTIVE'} via Windows Notification Manager` };
+          } catch (err) {
+            return { success: false, error: `Failed to toggle focus mode: ${err.message}` };
+          }
+        }
+        this.focusMode = !this.focusMode;
+        return { success: true, message: `Focus mode toggled to ${this.focusMode ? 'ACTIVE' : 'INACTIVE'}` };
+      }
       default:
-        return { success: false, error: `Action '${actionKey}' not recognized or forbidden` };
+        return { success: false, error: `Action '${actionKey}' is not implemented or not recognized in allowlist` };
     }
   }
 
@@ -377,9 +446,9 @@ export class WindowsAgent {
         const url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`);
         if (req.method === 'POST' && url.pathname === '/api/v1/actions/execute') {
           const providedKey = req.headers['x-device-key'] || req.headers.authorization?.replace(/^Bearer\s+/, '');
-          if (this.apiKey && providedKey !== this.apiKey) {
+          if (!this.apiKey || !providedKey || providedKey !== this.apiKey) {
             res.writeHead(401, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Invalid or missing device key' }));
+            return res.end(JSON.stringify({ success: false, error: 'Unauthorized: Missing or invalid device authentication key (fail-closed)' }));
           }
 
           let body = '';

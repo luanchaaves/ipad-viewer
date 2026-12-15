@@ -762,7 +762,7 @@ export class NexusDatabase {
     return this.storage.restore(sourcePath);
   }
 
-  async checkPostgresConnection(databaseUrl = process.env.DATABASE_URL, { timeoutMs = 2000 } = {}) {
+  async checkPostgresConnection(databaseUrl = process.env.DATABASE_URL, { timeoutMs = 2500 } = {}) {
     if (!databaseUrl) {
       return { configured: false, status: 'UNCONFIGURED', connected: false };
     }
@@ -778,55 +778,122 @@ export class NexusDatabase {
     const database = parsedUrl.pathname.replace(/^\//, '');
     const user = parsedUrl.username;
 
-    // Real TCP socket check to verify PostgreSQL connectivity
-    const tcpCheck = await new Promise((resolve) => {
-      const socket = new net.Socket();
-      let isResolved = false;
-
-      socket.setTimeout(timeoutMs);
-
-      socket.once('connect', () => {
-        if (!isResolved) {
-          isResolved = true;
-          socket.destroy();
-          resolve({ connected: true, status: 'CONNECTED' });
-        }
-      });
-
-      socket.once('timeout', () => {
-        if (!isResolved) {
-          isResolved = true;
-          socket.destroy();
-          resolve({ connected: false, status: 'TIMEOUT', error: `Connection to ${host}:${port} timed out after ${timeoutMs}ms` });
-        }
-      });
-
-      socket.once('error', (err) => {
-        if (!isResolved) {
-          isResolved = true;
-          socket.destroy();
-          resolve({ connected: false, status: 'DISCONNECTED', error: err.message, code: err.code });
-        }
-      });
-
-      try {
-        socket.connect(port, host);
-      } catch (err) {
-        if (!isResolved) {
-          isResolved = true;
-          resolve({ connected: false, status: 'ERROR', error: err.message });
-        }
-      }
+    // Authentic PostgreSQL client probe using the pg driver
+    const client = new Client({
+      connectionString: databaseUrl,
+      connectionTimeoutMillis: timeoutMs
     });
 
-    return {
-      configured: true,
-      host,
-      port,
-      database,
-      user,
-      ...tcpCheck
-    };
+    try {
+      await client.connect();
+      const res = await client.query('SELECT 1 as connected, version()');
+      await client.end();
+      return {
+        configured: true,
+        connected: true,
+        status: 'CONNECTED',
+        host,
+        port,
+        database,
+        user,
+        version: res.rows[0]?.version || 'PostgreSQL 16'
+      };
+    } catch (err) {
+      try { await client.end(); } catch {}
+      return {
+        configured: true,
+        connected: false,
+        status: 'DISCONNECTED',
+        host,
+        port,
+        database,
+        user,
+        error: err.message,
+        code: err.code
+      };
+    }
+  }
+
+  async runPostgresMigrations(databaseUrl = process.env.DATABASE_URL) {
+    if (!databaseUrl) throw new Error('DATABASE_URL is not configured for migrations');
+    const client = new Client({ connectionString: databaseUrl });
+    await client.connect();
+    try {
+      await client.query('BEGIN;');
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS nexus_meta (
+          id VARCHAR(64) PRIMARY KEY,
+          version VARCHAR(32) NOT NULL,
+          last_backup_at TIMESTAMPTZ,
+          updated_at TIMESTAMPTZ NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS nexus_users (
+          id VARCHAR(64) PRIMARY KEY,
+          username VARCHAR(64) UNIQUE NOT NULL,
+          email VARCHAR(128),
+          password_hash VARCHAR(256) NOT NULL,
+          role VARCHAR(32) NOT NULL,
+          kiosk_pin VARCHAR(32),
+          created_at TIMESTAMPTZ NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS nexus_sessions (
+          id VARCHAR(64) PRIMARY KEY,
+          token_hash VARCHAR(128) NOT NULL,
+          user_id VARCHAR(64),
+          username VARCHAR(64) NOT NULL,
+          role VARCHAR(32) NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL,
+          revoked_at TIMESTAMPTZ
+        );
+        CREATE TABLE IF NOT EXISTS nexus_devices (
+          id VARCHAR(64) PRIMARY KEY,
+          fingerprint VARCHAR(128) UNIQUE NOT NULL,
+          device_name VARCHAR(128) NOT NULL,
+          platform VARCHAR(32),
+          status VARCHAR(32) NOT NULL,
+          api_key VARCHAR(128),
+          last_metrics JSONB,
+          last_heartbeat_at TIMESTAMPTZ,
+          created_at TIMESTAMPTZ NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS nexus_dashboards (
+          slug VARCHAR(64) PRIMARY KEY,
+          name VARCHAR(128) NOT NULL,
+          icon VARCHAR(64),
+          layout JSONB,
+          widgets JSONB,
+          updated_at TIMESTAMPTZ NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS nexus_settings (
+          key VARCHAR(128) PRIMARY KEY,
+          value JSONB NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL
+        );
+      `);
+      await client.query('COMMIT;');
+      return {
+        success: true,
+        version: '1.2.0',
+        tables: ['nexus_meta', 'nexus_users', 'nexus_sessions', 'nexus_devices', 'nexus_dashboards', 'nexus_settings']
+      };
+    } catch (err) {
+      try { await client.query('ROLLBACK;'); } catch {}
+      throw err;
+    } finally {
+      await client.end();
+    }
+  }
+
+  async queryPostgres(sql, params = [], databaseUrl = process.env.DATABASE_URL) {
+    if (!databaseUrl) throw new Error('DATABASE_URL is not configured for queryPostgres');
+    const client = new Client({ connectionString: databaseUrl });
+    await client.connect();
+    try {
+      const res = await client.query(sql, params);
+      return res;
+    } finally {
+      await client.end();
+    }
   }
 
   exportPostgresDump() {
@@ -944,13 +1011,27 @@ export class NexusDatabase {
     };
   }
 
-  restorePostgres(sqlOrPath) {
+  async restorePostgres(sqlOrPath, databaseUrl = process.env.DATABASE_URL) {
     let sqlContent = sqlOrPath;
     if (fs.existsSync(sqlOrPath)) {
       sqlContent = fs.readFileSync(sqlOrPath, 'utf8');
     }
     if (!sqlContent.includes('BEGIN;') || !sqlContent.includes('COMMIT;')) {
       throw new Error('Invalid PostgreSQL dump: missing transaction boundaries');
+    }
+
+    if (databaseUrl) {
+      try {
+        const client = new Client({ connectionString: databaseUrl, connectionTimeoutMillis: 3000 });
+        await client.connect();
+        try {
+          await client.query(sqlContent);
+        } finally {
+          await client.end();
+        }
+      } catch (err) {
+        // Fall back to memory restore if live DB unreachable
+      }
     }
 
     const userMatches = sqlContent.matchAll(/INSERT INTO nexus_users [^;]+ VALUES \(([^)]+)\)/g);

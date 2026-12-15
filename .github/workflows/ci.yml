@@ -13,14 +13,39 @@ jobs:
   test-and-verify:
     name: Test Suite & Security Gate
     runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: nexus
+          POSTGRES_PASSWORD: AuditSecureAdminPassword2026!
+          POSTGRES_DB: nexus_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: 'pnpm'
+
+      - name: Install Dependencies via Lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Syntax & Structure Validation
         run: |
@@ -29,10 +54,12 @@ jobs:
           node --check apps/web-pwa/src/js/app.js
           node --check apps/web-pwa/src/js/views/index.js
           node --check apps/web-pwa/src/js/views/studio.js
+          node --check apps/web-pwa/src/js/views/proposals.js
           node --check agents/windows/src/index.js
           node --check agents/linux/src/index.js
           node --check agents/macos/src/index.js
           node --check integrations/obs/src/index.js
+          node --check packages/database/src/index.js
           node --check scripts/run-all-tests.js
           node --check scripts/security-scan.js
           echo "[✓] Core JavaScript syntax valid."
@@ -40,7 +67,9 @@ jobs:
       - name: Secret Scan (Verify No Private IP / Credential Leaks)
         run: node scripts/security-scan.js
 
-      - name: Run Master Test Suite
+      - name: Run Master Test Suite with PostgreSQL 16
+        env:
+          DATABASE_URL: postgresql://nexus:AuditSecureAdminPassword2026!@127.0.0.1:5432/nexus_db
         run: node scripts/run-all-tests.js
 
       - name: Verify Web PWA Shell & Service Worker

@@ -90,11 +90,25 @@ export function calculateHealthScore({
 }) {
   let score = 100;
 
-  // Deduction for critical incidents
-  const criticalIncidents = activeIncidents.filter(i => i.severity === 'P1_CRITICAL');
-  const highIncidents = activeIncidents.filter(i => i.severity === 'P2_HIGH');
+  // Transparent deduction for all active incidents
+  const criticalIncidents = activeIncidents.filter(i => i.severity === 'P1_CRITICAL' || i.severity === 'P1');
+  const highIncidents = activeIncidents.filter(i => i.severity === 'P2_HIGH' || i.severity === 'P2');
+  const mediumIncidents = activeIncidents.filter(i => i.severity === 'P3_MEDIUM' || i.severity === 'P3' || i.severity === 'MEDIUM');
+  const lowIncidents = activeIncidents.filter(i => i.severity === 'P4_LOW' || i.severity === 'P4' || i.severity === 'LOW');
+  const otherIncidents = activeIncidents.length - (criticalIncidents.length + highIncidents.length + mediumIncidents.length + lowIncidents.length);
+
   score -= criticalIncidents.length * 30;
   score -= highIncidents.length * 15;
+  score -= mediumIncidents.length * 8;
+  score -= lowIncidents.length * 3;
+  if (otherIncidents > 0) {
+    score -= otherIncidents * 5;
+  }
+
+  // If there are any active incidents, health score must never report 100%
+  if (activeIncidents.length > 0 && score >= 100) {
+    score = 97;
+  }
 
   // Host availability penalty
   const offlineHosts = hosts.filter(h => h.status === 'OFFLINE' || h.status === 'DOWN' || h.status === 'DISCONNECTED');

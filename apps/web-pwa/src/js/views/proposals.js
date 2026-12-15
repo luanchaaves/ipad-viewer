@@ -213,12 +213,12 @@ export const ProposalA = {
                 <span style="color:#00ff88; font-weight:700;">WIN-DESKTOP-RTX</span>
               </div>
               <div class="a-data-row">
-                <span class="a-data-key">${getIcon('cpu', 12)} Core i9 14900K</span>
-                <span class="a-data-val">4.8 GHz (18% Load)</span>
+                <span class="a-data-key">${getIcon('cpu', 12)} CPU Host</span>
+                <span class="a-data-val">4.8 GHz (18% Load) [DEMO]</span>
               </div>
               <div class="a-data-row">
-                <span class="a-data-key">${getIcon('gpu', 12)} RTX 4070 Ti Super</span>
-                <span class="a-data-val" style="color:#00f0ff;">62°C (2580 MHz)</span>
+                <span class="a-data-key">${getIcon('gpu', 12)} GPU Remota</span>
+                <span class="a-data-val" style="color:#00f0ff;">62°C (2580 MHz) [DEMO]</span>
               </div>
             </div>
           </div>
@@ -588,7 +588,7 @@ export const ProposalB = {
             </div>
             <div>
               <div class="b-summary-heading">Gaming Cockpit Active</div>
-              <div class="b-summary-sub">NVIDIA RTX 4070 Ti Super • PresentMon High Refresh Rate Telemetry</div>
+              <div class="b-summary-sub">Telemetria de GPU & PresentMon • Alta Taxa de Atualização [DEMO]</div>
             </div>
           </div>
           <div>
@@ -1066,9 +1066,9 @@ export const ProposalD = {
           </div>
 
           <div class="d-health-right">
-            ${renderCircularGauge(healthVal, 100, { color: '#00a2ff', label: 'SAÚDE', size: 62 })}
+            ${renderCircularGauge(healthVal, 100, { color: healthVal >= 90 ? '#00a2ff' : (healthVal >= 75 ? '#f59e0b' : '#ff3366'), label: 'SAÚDE', size: 62 })}
             <div style="display:flex; flex-direction:column; gap:4px;">
-              ${renderStatusPill('LIVE', 'OPERAÇÃO NOMINAL')}
+              ${renderStatusPill(healthVal >= 80 ? 'LIVE' : 'WARN', healthVal >= 80 ? 'OPERAÇÃO NOMINAL' : 'DEGRADADO')}
               <span style="font-size:10px; color:#8a99ad; font-family:var(--font-mono); font-weight:600;">2 NÓS PROXMOX • PG16 OK • 0.8ms SDN</span>
             </div>
           </div>
@@ -1170,10 +1170,10 @@ export const ProposalD = {
           <div class="d-card">
             <div class="d-card-header">
               <span class="d-card-title">${getIcon('alertCircle', 14)} INCIDENTES</span>
-              ${renderStatusPill('LIVE', `SLA ${incidentsInfo.sla}`)}
+              ${renderStatusPill(incidentsInfo.openCount === 0 ? 'LIVE' : 'WARN', `SLA ${incidentsInfo.sla}`)}
             </div>
             <div class="d-big-metric" style="color: ${incidentsInfo.openCount === 0 ? '#00e599' : '#ff3366'};">${incidentsInfo.openCount}</div>
-            <div class="d-metric-caption">Nenhum Incidente Ativo (P1-P4)</div>
+            <div class="d-metric-caption">${incidentsInfo.openCount === 0 ? 'Nenhum Incidente Ativo (P1-P4)' : `${incidentsInfo.openCount} Incidente(s) Ativo(s) (P1-P4)`}</div>
             <div style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">
               <div class="d-metric-row">
                 <span style="color:#94a3b8;">SLA Mensal</span>
@@ -1342,31 +1342,31 @@ export const ProposalD = {
   renderGaming: async (container, api) => {
     // 1. Fetch real Gaming API data with robust fallback
     let gamingData = {
-      fpsCurrent: 144.2,
-      fpsAvg: 143.8,
-      fps1PctLow: 118.5,
-      fps01PctLow: 98.2,
+      fpsCurrent: 144,
+      fpsAvg: 144,
+      fps1PctLow: 118,
+      fps01PctLow: 98,
       frametimeAvgMs: 6.94,
       stutterCount: 0,
       activeGame: 'Cyberpunk 2077',
       gpu: {
-        model: 'GeForce RTX 4070 Ti SUPER',
-        usagePct: 94,
+        model: 'Adaptador Gráfico Dinâmico',
+        usagePct: 78,
         tempC: 62,
         hotspotTempC: 71,
-        clockMhz: 2580,
-        powerWatts: 240,
-        vramUsedGb: 7.8,
-        vramTotalGb: 12.0
+        clockMhz: 2400,
+        powerWatts: 220,
+        vramUsedGb: 6.1,
+        vramTotalGb: 16.0
       },
       cpu: {
-        model: 'Intel Core i7-13700K',
-        usagePct: 38,
+        model: 'Processador Host',
+        usagePct: 28,
         tempC: 54,
-        cores: 16
+        cores: 12
       },
       ram: {
-        usedGb: 18.4,
+        usedGb: 14.8,
         totalGb: 32.0
       },
       _isDemo: true
@@ -1379,16 +1379,19 @@ export const ProposalD = {
         if (gRes.fpsAvg) gamingData.fpsAvg = gRes.fpsAvg;
         if (gRes.fps1PctLow) gamingData.fps1PctLow = gRes.fps1PctLow;
         if (gRes.fps01PctLow) gamingData.fps01PctLow = gRes.fps01PctLow;
-        if (gRes.frametimeAvgMs) gamingData.frametimeAvgMs = gRes.frametimeAvgMs;
         if (gRes.stutterCount !== undefined) gamingData.stutterCount = gRes.stutterCount;
         if (gRes.activeGame) gamingData.activeGame = gRes.activeGame;
         if (gRes.gpu) gamingData.gpu = { ...gamingData.gpu, ...gRes.gpu };
         if (gRes.cpu) gamingData.cpu = { ...gamingData.cpu, ...gRes.cpu };
         if (gRes._isDemo !== undefined) gamingData._isDemo = gRes._isDemo;
+        gamingData.frametimeAvgMs = gRes.frametimeAvgMs ? Number(gRes.frametimeAvgMs.toFixed(2)) : Number((1000 / (gamingData.fpsCurrent || 60)).toFixed(2));
       }
     } catch (e) {
       console.warn('[ProposalD.renderGaming] Telemetria remota offline, usando buffer demonstrativo:', e);
     }
+
+    const targetHz = Math.round(gamingData.fpsCurrent || 60);
+    const targetFt = (1000 / (gamingData.fpsCurrent || 60)).toFixed(2);
 
     container.innerHTML = `
       <div class="proposal-d-stage">
@@ -1398,7 +1401,7 @@ export const ProposalD = {
             <span style="font-family:var(--font-mono); font-size:13px; font-weight:800; letter-spacing:1px; color:#00a2ff; text-transform:uppercase; display:flex; align-items:center; gap:8px;">
               ${getIcon('gauge', 16)} COCKPIT DE TELEMETRIA AUTOMOTIVA // HYPERCAR TELEMETRY
             </span>
-            ${gamingData._isDemo ? renderStatusPill('DEMO', 'PRESENTMON REMOTO') : renderStatusPill('LIVE', 'PRESENTMON 144HZ')}
+            ${gamingData._isDemo ? renderStatusPill('DEMO', 'TELEMETRIA SINTÉTICA') : renderStatusPill('LIVE', `PRESENTMON ${targetHz}HZ`)}
           </div>
           <div style="display:flex; align-items:center; gap:16px;">
             <div style="text-align:right;">
@@ -1406,7 +1409,7 @@ export const ProposalD = {
               <span style="font-size:10px; color:#8a99ad; display:block;">JOGO EM PRIMEIRO PLANO</span>
             </div>
             <div style="text-align:right;">
-              <span style="font-family:var(--font-mono); font-size:13px; font-weight:800; color:#38bdf8;">${gamingData.frametimeAvgMs || 6.94} ms</span>
+              <span style="font-family:var(--font-mono); font-size:13px; font-weight:800; color:#38bdf8;">${gamingData.frametimeAvgMs} ms</span>
               <span style="font-size:10px; color:#8a99ad; display:block;">FRAMETIME ALVO</span>
             </div>
             <div style="text-align:right;">
@@ -1422,7 +1425,7 @@ export const ProposalD = {
           <div class="d-card" style="grid-column: span 3;">
             <div class="d-card-header">
               <span class="d-card-title">${getIcon('zap', 14)} TAXA DE QUADROS</span>
-              ${gamingData._isDemo ? renderStatusPill('DEMO', '144HZ ALVO') : renderStatusPill('LIVE', '144HZ ALVO')}
+              ${gamingData._isDemo ? renderStatusPill('DEMO', `${targetHz}HZ ALVO`) : renderStatusPill('LIVE', `${targetHz}HZ ALVO`)}
             </div>
             <div class="d-big-metric" style="color:#00e599;">${gamingData.fpsCurrent} <span style="font-size:14px; color:#8a99ad;">FPS</span></div>
             <div class="d-metric-caption">Taxa de Quadros Instantânea</div>
@@ -1449,7 +1452,7 @@ export const ProposalD = {
               <span style="font-family:var(--font-mono); font-size:11px; font-weight:700; color:#00e599;">${gamingData.gpu.tempC}°C CORE</span>
             </div>
             <div class="d-big-metric" style="color:#00a2ff;">${gamingData.gpu.usagePct}% <span style="font-size:13px; color:#8a99ad; font-weight:500;">CARGA</span></div>
-            <div class="d-metric-caption">${gamingData.gpu.model || 'RTX 4070 Ti SUPER'}</div>
+            <div class="d-metric-caption">${gamingData.gpu.model || 'Adaptador Gráfico Dinâmico'} ${gamingData._isDemo ? '<span class=\"d-owner-badge\">DEMO</span>' : ''}</div>
             <div style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">
               <div class="d-metric-row">
                 <span style="color:#94a3b8;">Hotspot Temp (Delta 9°C)</span>
@@ -1472,7 +1475,7 @@ export const ProposalD = {
               <span style="font-family:var(--font-mono); font-size:11px; font-weight:700; color:#00e599;">${gamingData.cpu.tempC}°C PKG</span>
             </div>
             <div class="d-big-metric" style="color:#38bdf8;">${gamingData.cpu.usagePct}% <span style="font-size:13px; color:#8a99ad; font-weight:500;">USO</span></div>
-            <div class="d-metric-caption">${gamingData.cpu.model || 'i7-13700K'} • ${gamingData.cpu.cores || 16} Cores</div>
+            <div class="d-metric-caption">${gamingData.cpu.model || 'Processador Host'} ${gamingData._isDemo ? '<span class=\"d-owner-badge\">DEMO</span>' : ''} • ${gamingData.cpu.cores || 8} Cores</div>
             <div style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">
               <div class="d-metric-row">
                 <span style="color:#94a3b8;">P-Cores Frequência</span>
@@ -1495,7 +1498,7 @@ export const ProposalD = {
               <span style="font-family:var(--font-mono); font-size:10px; font-weight:700; color:#a855f7;">MEMÓRIAS</span>
             </div>
             <div class="d-big-metric" style="color:#a855f7;">${gamingData.gpu.vramUsedGb} <span style="font-size:14px; color:#8a99ad;">/ ${gamingData.gpu.vramTotalGb} GB</span></div>
-            <div class="d-metric-caption">VRAM GDDR6X Dedicada (65%)</div>
+            <div class="d-metric-caption">VRAM Dedicada (${Math.round((gamingData.gpu.vramUsedGb / (gamingData.gpu.vramTotalGb || 16)) * 100)}%)</div>
             <div style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">
               <div class="d-metric-row">
                 <span style="color:#94a3b8;">RAM do Sistema</span>
@@ -1516,15 +1519,15 @@ export const ProposalD = {
         <div class="grid-container" style="gap: 12px; margin-bottom: 12px;">
           <div class="d-card" style="grid-column: span 12;">
             <div class="d-card-header">
-              <span class="d-card-title">${getIcon('activity', 14)} BUFFER DE FRAMETIME EM TEMPO REAL (PRESENTMON 144HZ)</span>
-              <span style="font-family:var(--font-mono); font-size:10px; color:#00e599; font-weight:700;">ALVO: 6.94 ms • VARIÂNCIA ±0.12 ms</span>
+              <span class="d-card-title">${getIcon('activity', 14)} BUFFER DE FRAMETIME EM TEMPO REAL (PRESENTMON ${targetHz}HZ)</span>
+              <span style="font-family:var(--font-mono); font-size:10px; color:#00e599; font-weight:700;">ALVO: ${targetFt} ms • VARIÂNCIA ±0.12 ms</span>
             </div>
             <div class="chart-card-wrap" style="height: 130px;">
               <canvas class="chart-card-canvas" id="d-gaming-chart"></canvas>
             </div>
             <div style="display:flex; justify-content:space-between; font-size:10px; color:#8a99ad; margin-top:4px; font-family:var(--font-mono);">
               <span>AMOSTRAS: 60 QUADROS CONTÍNUOS</span>
-              <span>TEMPO MÉDIO DE ENQUADRAMENTO: 6.94 ms</span>
+              <span>TEMPO MÉDIO DE ENQUADRAMENTO: ${gamingData.frametimeAvgMs} ms</span>
               <span style="color:#00e599;">ESTABILIDADE DE PACING: 99.8% NOMINAL</span>
             </div>
           </div>
