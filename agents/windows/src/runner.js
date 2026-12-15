@@ -131,6 +131,16 @@ async function run() {
 
   async function doHeartbeat() {
     try {
+      // Recarregar chave do disco caso tenha sido rotacionada ou re-pareada
+      if (fs.existsSync(KEY_FILE)) {
+        try {
+          const keyOnFile = fs.readFileSync(KEY_FILE, 'utf8').trim();
+          if (keyOnFile && !keyOnFile.includes('agent-token') && keyOnFile !== agent.apiKey) {
+            agent.apiKey = keyOnFile;
+          }
+        } catch {}
+      }
+
       const metrics = agent.getSystemMetrics();
       const sent = await agent.sendHeartbeat();
       const time = new Date().toLocaleTimeString('pt-BR');

@@ -5,6 +5,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import crypto from 'node:crypto';
 import net from 'node:net';
 import pg from 'pg';
@@ -13,7 +14,12 @@ const { Pool, Client } = pg;
 
 export class StorageEngine {
   constructor({ storagePath = null } = {}) {
-    this.storagePath = storagePath || process.env.NEXUS_STORAGE_PATH || path.resolve(process.cwd(), 'data', 'nexus-store.json');
+    const isTest = process.env.NODE_ENV === 'test' || process.env.NEXUS_TEST_MODE === 'true';
+    this.storagePath = storagePath || process.env.NEXUS_STORAGE_PATH || (
+      isTest
+        ? path.resolve(os.tmpdir(), `nexus-test-store-${process.pid}.json`)
+        : path.resolve(process.cwd(), 'data', 'nexus-store.json')
+    );
     this.data = this._initSchema();
     this.ensureDirectory();
     this.load();
@@ -263,7 +269,41 @@ export class SessionRepository {
 export class DeviceRepository {
   constructor(storage) { this.storage = storage; }
 
-  list() { return this.storage.data.devices; }
+  getEffectiveStatus(device, timeoutMs = 60000) {
+    if (!device) return 'OFFLINE';
+    if (device.status === 'REVOKED') return 'REVOKED';
+    if (device.status === 'PENDING' && !device.lastHeartbeatAt) return 'PENDING';
+    const lastTimestamp = device.lastHeartbeatAt
+      ? new Date(device.lastHeartbeatAt).getTime()
+      : (device.lastSeenAt ? new Date(device.lastSeenAt).getTime() : 0);
+    if (!lastTimestamp || isNaN(lastTimestamp)) return 'OFFLINE';
+    return (Date.now() - lastTimestamp < timeoutMs) ? 'ONLINE' : 'OFFLINE';
+  }
+
+  sanitize(device) {
+    if (!device) return null;
+    const sanitized = { ...device };
+    sanitized.status = this.getEffectiveStatus(sanitized);
+    delete sanitized.apiKey;
+    delete sanitized.secretKey;
+    delete sanitized.pairingCode;
+    delete sanitized.pairing_code;
+    delete sanitized.token;
+    delete sanitized.password;
+    delete sanitized.passwordHash;
+    return sanitized;
+  }
+
+  list({ sanitize = true } = {}) {
+    return this.storage.data.devices.map(d => {
+      const copy = { ...d, status: this.getEffectiveStatus(d) };
+      return sanitize ? this.sanitize(copy) : copy;
+    });
+  }
+
+  findById(id) {
+    return this.storage.data.devices.find(d => d.id === id) || null;
+  }
 
   findByFingerprint(fingerprint) {
     return this.storage.data.devices.find(d => d.fingerprint === fingerprint || d.id === fingerprint) || null;
@@ -313,6 +353,7 @@ export class DeviceRepository {
         isPaired: Boolean(apiKey),
         pairingCode: crypto.randomInt(100000, 999999).toString(),
         lastSeenAt: new Date().toISOString(),
+        lastHeartbeatAt: null,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         ...rest
@@ -334,13 +375,16 @@ export class DeviceRepository {
     device.pairedAt = new Date().toISOString();
     device.updatedAt = new Date().toISOString();
     this.storage.save();
-    return { success: true, device };
+    return { success: true, device: this.sanitize(device) };
   }
 
   updateHeartbeat(fingerprint) {
     const device = this.findByFingerprint(fingerprint);
     if (device) {
-      device.lastSeenAt = new Date().toISOString();
+      const nowIso = new Date().toISOString();
+      device.lastSeenAt = nowIso;
+      device.lastHeartbeatAt = nowIso;
+      device.status = 'ONLINE';
       this.storage.save();
     }
   }
@@ -350,11 +394,13 @@ export class DeviceRepository {
     if (!device) {
       device = this.register({ name: idOrFingerprint, fingerprint: idOrFingerprint, deviceType: 'DESKTOP' });
     }
+    const nowIso = new Date().toISOString();
     device.status = 'ONLINE';
-    device.lastSeenAt = new Date().toISOString();
+    device.lastSeenAt = nowIso;
+    device.lastHeartbeatAt = nowIso;
     if (metrics) device.lastMetrics = metrics;
     this.storage.save();
-    return device;
+    return this.sanitize(device);
   }
 
   revoke(id) {

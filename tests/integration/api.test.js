@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { server } from '../../apps/core-api/src/index.js';
+import path from 'node:path';
+import os from 'node:os';
+import fs from 'node:fs';
+
+const isolatedDbPath = path.join(os.tmpdir(), `nexus-api-test-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
+process.env.NEXUS_STORAGE_PATH = isolatedDbPath;
+
+const { server, db } = await import('../../apps/core-api/src/index.js');
 
 let testPort;
 let baseUrl;
@@ -17,6 +24,9 @@ test.before(async () => {
 
 test.after(async () => {
   await new Promise((resolve) => server.close(resolve));
+  try {
+    if (fs.existsSync(isolatedDbPath)) fs.unlinkSync(isolatedDbPath);
+  } catch {}
 });
 
 test('Core API — Health Endpoint', async () => {
@@ -256,4 +266,30 @@ test('Core API — Device Pairing & Heartbeat Telemetry', async () => {
   const hbData = await hbRes.json();
   assert.equal(hbData.success, true);
   assert.equal(hbData.device.status, 'ONLINE');
+  assert.equal(hbData.device.apiKey, undefined, 'Device payload in heartbeat response must not leak apiKey');
+});
+
+test('Core API — Device Listing Sanitization & Dynamic Status', async () => {
+  // Login as kiosk/operator
+  const authRes = await fetch(`${baseUrl}/api/v1/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kioskPin: '1234' })
+  });
+  const authData = await authRes.json();
+
+  const devRes = await fetch(`${baseUrl}/api/v1/devices`, {
+    headers: { 'Authorization': `Bearer ${authData.token}` }
+  });
+  assert.equal(devRes.status, 200);
+  const devData = await devRes.json();
+  assert.ok(Array.isArray(devData.devices));
+  assert.ok(devData.devices.length >= 1);
+
+  for (const dev of devData.devices) {
+    assert.equal(dev.apiKey, undefined, 'Device listing must not leak apiKey');
+    assert.equal(dev.secretKey, undefined, 'Device listing must not leak secretKey');
+    assert.equal(dev.pairingCode, undefined, 'Device listing must not leak pairingCode');
+    assert.ok(dev.status === 'ONLINE' || dev.status === 'OFFLINE' || dev.status === 'PENDING');
+  }
 });

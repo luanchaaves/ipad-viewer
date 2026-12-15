@@ -645,61 +645,40 @@ export const server = http.createServer(async (req, res) => {
     if (pathname === '/api/v1/gaming' && method === 'GET') {
       if (!requireAuth(ROLES.VIEWER)) return;
 
-      if (isProduction) {
-        const reqDeviceId = searchParams.get('deviceId');
-        const devices = db.devices.list();
-        let remoteDevice = null;
-        if (reqDeviceId) {
-          remoteDevice = devices.find(d => d.id === reqDeviceId || d.fingerprint === reqDeviceId);
-        }
-        if (!remoteDevice) {
+      const reqDeviceId = searchParams.get('deviceId');
+      const devices = db.devices.list({ sanitize: false });
+      let remoteDevice = null;
+
+      if (reqDeviceId) {
+        remoteDevice = devices.find(d => d.id === reqDeviceId || d.fingerprint === reqDeviceId);
+      } else {
+        // Prioritize pc-gamer-win11
+        const pcGamer = devices.find(d => d.id === 'pc-gamer-win11' || d.fingerprint === 'pc-gamer-win11');
+        if (pcGamer && db.devices.getEffectiveStatus(pcGamer) === 'ONLINE' && pcGamer.lastMetrics) {
+          remoteDevice = pcGamer;
+        } else {
           const candidates = devices
-            .filter(d => (d.platform === 'win32' || d.id?.includes('win') || d.id === 'pc-gamer-win11') && d.lastMetrics)
-            .sort((a, b) => new Date(b.lastSeenAt || b.updatedAt || 0) - new Date(a.lastSeenAt || a.updatedAt || 0));
-          remoteDevice = candidates[0] || devices.find(d => d.lastMetrics) || devices[0];
+            .filter(d => (d.platform === 'win32' || d.id?.includes('win') || d.id === 'pc-gamer-win11') && d.lastMetrics && db.devices.getEffectiveStatus(d) === 'ONLINE')
+            .sort((a, b) => new Date(b.lastHeartbeatAt || b.lastSeenAt || 0) - new Date(a.lastHeartbeatAt || a.lastSeenAt || 0));
+          remoteDevice = candidates[0] || pcGamer || devices.find(d => d.lastMetrics) || devices[0] || null;
         }
-        const metrics = remoteDevice?.lastMetrics;
-        const isConnected = remoteDevice && (remoteDevice.status === 'ONLINE' || (Date.now() - new Date(remoteDevice.lastSeenAt || remoteDevice.lastHeartbeatAt).getTime() < 60000));
+      }
 
-        if (!isConnected || !metrics) {
-          return sendJson(res, 200, {
-            connected: false,
-            activeGame: null,
-            isGamingActive: false,
-            fpsCurrent: 0,
-            fpsAvg: 0,
-            fps1PctLow: 0,
-            fps01PctLow: 0,
-            frametimeAvgMs: 0,
-            stutterCount: 0,
-            gpu: {
-              model: null,
-              usagePct: null,
-              tempC: null,
-              hotspotC: null,
-              vramUsedMb: null,
-              vramTotalMb: null
-            },
-            cpu: {
-              model: null,
-              usagePct: null,
-              cores: null
-            },
-            installedGames: [],
-            _isDemo: false,
-            source: 'remote_device_disconnected'
-          });
-        }
+      const isConnected = remoteDevice ? db.devices.getEffectiveStatus(remoteDevice) === 'ONLINE' : false;
+      const deviceMetrics = remoteDevice?.lastMetrics;
 
-        const realGameActive = Boolean(metrics.activeGame || (metrics.gpuUsagePct && metrics.gpuUsagePct > 60));
-        let stats = metrics.gamingTelemetry;
+      if (isConnected && deviceMetrics) {
+        const realGameActive = Boolean(deviceMetrics.activeGame || (deviceMetrics.gpuUsagePct && deviceMetrics.gpuUsagePct > 60));
+        let stats = deviceMetrics.gamingTelemetry;
         if (!stats) {
           stats = { fpsCurrent: 0, fpsAvg: 0, fps1PctLow: 0, fps01PctLow: 0, frametimeAvgMs: 0, stutterCount: 0 };
         }
 
         return sendJson(res, 200, {
           connected: true,
-          activeGame: metrics.activeGame || null,
+          deviceId: remoteDevice.id,
+          deviceName: remoteDevice.name,
+          activeGame: deviceMetrics.activeGame || null,
           isGamingActive: realGameActive,
           fpsCurrent: stats.fpsCurrent || 0,
           fpsAvg: stats.fpsAvg || 0,
@@ -708,25 +687,76 @@ export const server = http.createServer(async (req, res) => {
           frametimeAvgMs: stats.frametimeAvgMs || 0,
           stutterCount: stats.stutterCount || 0,
           gpu: {
-            model: metrics.gpuModel || null,
-            usagePct: metrics.gpuUsagePct ?? null,
-            tempC: metrics.gpuTempC ?? null,
-            hotspotC: metrics.gpuHotspotTempC ?? null,
-            vramUsedMb: metrics.vramUsedMb ?? null,
-            vramTotalMb: metrics.vramTotalMb ?? null
+            model: deviceMetrics.gpuModel || null,
+            usagePct: deviceMetrics.gpuUsagePct ?? null,
+            tempC: deviceMetrics.gpuTempC ?? null,
+            hotspotC: deviceMetrics.gpuHotspotTempC ?? null,
+            vramUsedMb: deviceMetrics.vramUsedMb ?? null,
+            vramTotalMb: deviceMetrics.vramTotalMb ?? null
           },
           cpu: {
-            model: metrics.cpuModel || null,
-            usagePct: metrics.cpuUsagePct ?? null,
-            cores: metrics.cpuCores ?? null
+            model: deviceMetrics.cpuModel || null,
+            usagePct: deviceMetrics.cpuUsagePct ?? null,
+            cores: deviceMetrics.cpuCores ?? null
           },
-          installedGames: [],
+          installedGames: Array.isArray(deviceMetrics.installedGames) ? deviceMetrics.installedGames : [],
           _isDemo: false,
           source: 'remote_windows_agent'
         });
       }
 
-      // Demo/Test mode implementation
+      if (isProduction) {
+        return sendJson(res, 200, {
+          connected: false,
+          deviceId: remoteDevice?.id || reqDeviceId || 'pc-gamer-win11',
+          activeGame: null,
+          isGamingActive: false,
+          fpsCurrent: 0,
+          fpsAvg: 0,
+          fps1PctLow: 0,
+          fps01PctLow: 0,
+          frametimeAvgMs: 0,
+          stutterCount: 0,
+          gpu: {
+            model: null,
+            usagePct: null,
+            tempC: null,
+            hotspotC: null,
+            vramUsedMb: null,
+            vramTotalMb: null
+          },
+          cpu: {
+            model: null,
+            usagePct: null,
+            cores: null
+          },
+          installedGames: [],
+          _isDemo: false,
+          source: 'remote_device_disconnected'
+        });
+      }
+
+      if (reqDeviceId && (!remoteDevice || !isConnected)) {
+        return sendJson(res, 200, {
+          connected: false,
+          deviceId: reqDeviceId,
+          activeGame: null,
+          isGamingActive: false,
+          fpsCurrent: 0,
+          fpsAvg: 0,
+          fps1PctLow: 0,
+          fps01PctLow: 0,
+          frametimeAvgMs: 0,
+          stutterCount: 0,
+          gpu: { model: null, usagePct: null, tempC: null, hotspotC: null, vramUsedMb: null, vramTotalMb: null },
+          cpu: { model: null, usagePct: null, cores: null },
+          installedGames: [],
+          _isDemo: false,
+          source: 'remote_device_offline'
+        });
+      }
+
+      // Demo/Test mode implementation (fallback when no real device is connected)
       const metrics = windowsAgent.getSystemMetrics();
       const isDemo = true;
       const realGameActive = Boolean(metrics.activeGame || (metrics.gpuUsagePct && metrics.gpuUsagePct > 60));
@@ -778,27 +808,35 @@ export const server = http.createServer(async (req, res) => {
     if (pathname === '/api/v1/workstation' && method === 'GET') {
       if (!requireAuth(ROLES.VIEWER)) return;
 
-      if (isProduction) {
-        const reqDeviceId = searchParams.get('deviceId');
-        const devices = db.devices.list();
-        let workstation = null;
-        if (reqDeviceId) {
-          workstation = devices.find(d => d.id === reqDeviceId || d.fingerprint === reqDeviceId);
-        }
-        if (!workstation) {
+      const reqDeviceId = searchParams.get('deviceId');
+      const devices = db.devices.list({ sanitize: false });
+      let workstation = null;
+      if (reqDeviceId) {
+        workstation = devices.find(d => d.id === reqDeviceId || d.fingerprint === reqDeviceId);
+      } else {
+        const pcGamer = devices.find(d => d.id === 'pc-gamer-win11' || d.fingerprint === 'pc-gamer-win11');
+        if (pcGamer && db.devices.getEffectiveStatus(pcGamer) === 'ONLINE' && pcGamer.lastMetrics) {
+          workstation = pcGamer;
+        } else {
           const candidates = devices
-            .filter(d => (d.platform === 'win32' || d.id?.includes('win') || d.id === 'pc-gamer-win11') && d.lastMetrics)
-            .sort((a, b) => new Date(b.lastSeenAt || b.updatedAt || 0) - new Date(a.lastSeenAt || a.updatedAt || 0));
-          workstation = candidates[0] || devices.find(d => d.lastMetrics) || devices[0];
+            .filter(d => (d.platform === 'win32' || d.id?.includes('win') || d.id === 'pc-gamer-win11') && d.lastMetrics && db.devices.getEffectiveStatus(d) === 'ONLINE')
+            .sort((a, b) => new Date(b.lastHeartbeatAt || b.lastSeenAt || 0) - new Date(a.lastHeartbeatAt || a.lastSeenAt || 0));
+          workstation = candidates[0] || pcGamer || devices.find(d => d.lastMetrics) || devices[0] || null;
         }
-        if (workstation && workstation.lastMetrics) {
-          return sendJson(res, 200, {
-            connected: workstation.status === 'ONLINE' || (Date.now() - new Date(workstation.lastSeenAt || workstation.lastHeartbeatAt).getTime() < 60000),
-            device: { id: workstation.id, name: workstation.name, platform: workstation.platform },
-            workstation: workstation.lastMetrics,
-            source: 'remote_agent_heartbeat'
-          });
-        }
+      }
+
+      const isConnected = workstation ? db.devices.getEffectiveStatus(workstation) === 'ONLINE' : false;
+
+      if (workstation && workstation.lastMetrics && isConnected) {
+        return sendJson(res, 200, {
+          connected: true,
+          device: { id: workstation.id, name: workstation.name, platform: workstation.platform },
+          workstation: workstation.lastMetrics,
+          source: 'remote_agent_heartbeat'
+        });
+      }
+
+      if (isProduction) {
         return sendJson(res, 200, {
           connected: false,
           workstation: null,
@@ -1118,7 +1156,7 @@ export const server = http.createServer(async (req, res) => {
       const audit = createAuditEntry({ actor: deviceId, action: 'PAIR_DEVICE', resource: `DEVICE:${deviceId}`, correlationId });
       auditLogs.unshift(audit);
       try { db.auditLogs.create(audit); } catch {}
-      return sendJson(res, 200, { success: true, device, apiKey });
+      return sendJson(res, 200, { success: true, device: db.devices.sanitize(device), apiKey });
     }
 
     if ((pathname === '/api/v1/devices/heartbeat' || pathname === '/api/v1/agents/heartbeat') && method === 'POST') {
@@ -1140,13 +1178,13 @@ export const server = http.createServer(async (req, res) => {
       if (metrics) {
         try { db.timeSeries.record({ deviceId, ...metrics }); } catch {}
       }
-      return sendJson(res, 200, { success: true, device: updatedDevice });
+      return sendJson(res, 200, { success: true, device: db.devices.sanitize(updatedDevice) });
     }
 
     if (pathname === '/api/v1/devices' && method === 'GET') {
-      if (!requireAuth(ROLES.OPERATOR)) return;
+      if (!requireAuth(ROLES.VIEWER)) return;
 
-      const devices = db.devices.list();
+      const devices = db.devices.list({ sanitize: true });
       return sendJson(res, 200, { devices });
     }
 
@@ -1270,20 +1308,20 @@ export const server = http.createServer(async (req, res) => {
       // 2. Workstation Actions: In production, dispatch authenticated action to remote agent
       if (actionKey.startsWith('action.workstation.') || actionKey.startsWith('action.media.') || actionKey === 'action.app.launch' || actionKey === 'action.focus.toggle') {
         if (isProduction) {
-          const devices = db.devices.list();
+          const devices = db.devices.list({ sanitize: false });
           const targetDeviceId = params.deviceId;
           let remoteDevice = null;
           if (targetDeviceId) {
             remoteDevice = devices.find(d => d.id === targetDeviceId || d.fingerprint === targetDeviceId);
           }
           if (!remoteDevice) {
-            remoteDevice = devices.find(d => (d.platform === 'win32' || d.id === 'pc-gamer-win11') && d.status === 'ONLINE') ||
-              devices.find(d => d.status === 'ONLINE') ||
+            remoteDevice = devices.find(d => (d.platform === 'win32' || d.id === 'pc-gamer-win11') && db.devices.getEffectiveStatus(d) === 'ONLINE') ||
+              devices.find(d => db.devices.getEffectiveStatus(d) === 'ONLINE') ||
               devices.find(d => d.platform === 'win32' || d.id === 'pc-gamer-win11') ||
               devices[0];
           }
 
-          const isOnline = remoteDevice && (remoteDevice.status === 'ONLINE' || (Date.now() - new Date(remoteDevice.lastHeartbeatAt || remoteDevice.lastSeenAt || 0).getTime() < 60000));
+          const isOnline = remoteDevice && db.devices.getEffectiveStatus(remoteDevice) === 'ONLINE';
           if (!remoteDevice || !isOnline) {
             return sendJson(res, 503, {
               success: false,
@@ -1291,11 +1329,12 @@ export const server = http.createServer(async (req, res) => {
             });
           }
 
-          const agentHost = remoteDevice.ipAddress || '127.0.0.1';
-          const agentPort = remoteDevice.agentPort || 3001;
-          const agentBaseUrl = remoteDevice.agentUrl || (process.env.REMOTE_AGENT_URL || `http://${agentHost}:${agentPort}`);
+          const rawDevice = db.devices.findById(remoteDevice.id) || db.devices.findByFingerprint(remoteDevice.id) || remoteDevice;
+          const agentHost = rawDevice.ipAddress || '127.0.0.1';
+          const agentPort = rawDevice.agentPort || 3001;
+          const agentBaseUrl = rawDevice.agentUrl || (process.env.REMOTE_AGENT_URL || `http://${agentHost}:${agentPort}`);
           const agentActionUrl = `${agentBaseUrl}/api/v1/actions/execute`;
-          const deviceKey = remoteDevice.apiKey || remoteDevice.secretKey || process.env.REMOTE_AGENT_KEY;
+          const deviceKey = rawDevice.apiKey || rawDevice.secretKey || process.env.REMOTE_AGENT_KEY;
 
           if (!deviceKey) {
             return sendJson(res, 401, {

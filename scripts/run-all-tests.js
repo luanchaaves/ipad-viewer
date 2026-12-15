@@ -5,6 +5,8 @@
  */
 import { spawn } from 'node:child_process';
 import path from 'node:path';
+import fs from 'node:fs';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -29,9 +31,14 @@ console.log('===============================================================');
 async function runSuite(suite) {
   return new Promise((resolve) => {
     const startTime = Date.now();
+    const suiteStoragePath = path.join(os.tmpdir(), `nexus-suite-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
     const proc = spawn(process.execPath, ['--test', path.join(ROOT_DIR, suite.file)], {
       cwd: ROOT_DIR,
-      env: { ...process.env, NODE_ENV: 'test' },
+      env: {
+        ...process.env,
+        NODE_ENV: 'test',
+        NEXUS_STORAGE_PATH: process.env.NEXUS_STORAGE_PATH || suiteStoragePath
+      },
       stdio: ['ignore', 'pipe', 'pipe']
     });
 
@@ -40,6 +47,9 @@ async function runSuite(suite) {
     proc.stderr.on('data', (data) => { output += data.toString(); });
 
     proc.on('close', (code) => {
+      try {
+        if (fs.existsSync(suiteStoragePath)) fs.unlinkSync(suiteStoragePath);
+      } catch {}
       const duration = Date.now() - startTime;
       const passed = code === 0;
       resolve({ suite, passed, duration, output, code });
