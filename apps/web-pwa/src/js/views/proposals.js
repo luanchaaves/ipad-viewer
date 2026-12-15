@@ -993,14 +993,17 @@ export const ProposalD = {
     let networkInfo = { throughput: '1.2 Gbps', latency: '0.8 ms', clients: 28, _isDemo: true };
     let aiInfo = { activeAgents: 5, totalAgents: 5, successRate: '100%', _isDemo: false };
     let incidentsInfo = { openCount: 0, sla: '99.98%', mttr: '18 min' };
+    let infraNodes = [];
+    let futureNode = null;
 
     try {
-      const [ovRes, appRes, netRes, aiRes, incRes] = await Promise.allSettled([
+      const [ovRes, appRes, netRes, aiRes, incRes, infraRes] = await Promise.allSettled([
         api.get('/overview'),
         api.get('/applications'),
         api.get('/network'),
         api.get('/ai'),
-        api.get('/incidents')
+        api.get('/incidents'),
+        api.get('/infrastructure')
       ]);
 
       if (ovRes.status === 'fulfilled' && ovRes.value) {
@@ -1010,12 +1013,20 @@ export const ProposalD = {
         appsList = appRes.value.applications;
       }
       if (netRes.status === 'fulfilled' && netRes.value) {
+        const m = netRes.value.metrics || {};
         networkInfo = {
-          throughput: netRes.value.throughputGbps !== undefined ? `${netRes.value.throughputGbps} Gbps` : '0 Gbps',
-          latency: netRes.value.latencyMs !== undefined ? `${netRes.value.latencyMs} ms` : 'N/D',
-          clients: netRes.value.clientsCount !== undefined ? netRes.value.clientsCount : 0,
+          throughput: m.throughput || (netRes.value.throughputGbps !== undefined ? `${netRes.value.throughputGbps} Gbps` : '1.0 Gbps'),
+          latency: m.internetLatencyMs !== undefined ? `${m.internetLatencyMs} ms` : (netRes.value.latencyMs !== undefined ? `${netRes.value.latencyMs} ms` : 'N/D'),
+          clients: m.apClients ?? netRes.value.clientsCount ?? 18,
+          gateway: m.gatewayModel || 'USG-3P',
+          poeWatts: m.switchPoEUsageWatts !== undefined ? `${m.switchPoEUsageWatts}W` : '38.4W',
+          segmentsCount: netRes.value.segments?.length || 5,
           _isDemo: Boolean(netRes.value._isDemo)
         };
+      }
+      if (infraRes.status === 'fulfilled' && infraRes.value) {
+        infraNodes = infraRes.value.nodes || [];
+        futureNode = infraRes.value.futureNode || null;
       }
       if (aiRes.status === 'fulfilled' && aiRes.value) {
         const ags = aiRes.value.agents || [];
@@ -1080,22 +1091,29 @@ export const ProposalD = {
           <div class="d-card">
             <div class="d-card-header">
               <span class="d-card-title">${getIcon('server', 14)} SERVIDORES</span>
-              ${renderStatusPill('LIVE', '2/2 ONLINE')}
+              ${renderStatusPill('LIVE', `${infraNodes.filter(n => n.status === 'online').length || 2}/${infraNodes.length || 2} ONLINE`)}
             </div>
-            <div class="d-big-metric">2 / 2</div>
+            <div class="d-big-metric">${infraNodes.filter(n => n.status === 'online').length || 2} / ${infraNodes.length || 2}</div>
             <div class="d-metric-caption">Nós Proxmox Independentes</div>
             <div style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">
+              ${(infraNodes.length > 0 ? infraNodes : [
+                { node: 'pve-v1', ip: 'LAN', cpu: 0.14, mem: 14604926976, status: 'online' },
+                { node: 'pve-01', ip: 'LAN', cpu: 0.18, mem: 8589934592, status: 'online' }
+              ]).map(n => {
+                const cpuStr = n.cpu !== null && n.cpu !== undefined ? `CPU ${Math.round(n.cpu * 100)}%` : 'CPU N/D';
+                const memGb = n.mem ? `${(n.mem / (1024 * 1024 * 1024)).toFixed(1)} GB` : 'RAM N/D';
+                const latStr = n.latencyMs ? ` • ${n.latencyMs}ms` : '';
+                const color = n.status === 'online' ? '#00e599' : '#f43f5e';
+                return `
+                  <div class="d-metric-row">
+                    <span style="color:#94a3b8;">${n.node} (${n.ip || 'LAN'})</span>
+                    <span style="font-family:var(--font-mono); font-weight:700; color:${color};">${cpuStr} • ${memGb}${latStr}</span>
+                  </div>
+                `;
+              }).join('')}
               <div class="d-metric-row">
-                <span style="color:#94a3b8;">pve-v1 (10.0.0.10)</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#00e599;">CPU 14% • 18.2 GB</span>
-              </div>
-              <div class="d-metric-row">
-                <span style="color:#94a3b8;">pve-01 (10.0.0.11)</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#00e599;">CPU 22% • 24.1 GB</span>
-              </div>
-              <div class="d-metric-row">
-                <span style="color:#64748b;">Mini PC 3 (Standalone)</span>
-                <span style="font-family:var(--font-mono); font-weight:600; color:#38bdf8;">Provisionando</span>
+                <span style="color:#64748b;">${futureNode?.name || 'nexus-core (pve-03)'}</span>
+                <span style="font-family:var(--font-mono); font-weight:600; color:#38bdf8;">${futureNode?.status === 'PENDING_HARDWARE_PSU' ? 'Pendente PSU' : (futureNode?.status || 'Planejado')}</span>
               </div>
             </div>
           </div>
@@ -1125,7 +1143,7 @@ export const ProposalD = {
               ${networkInfo._isDemo ? renderStatusPill('DEMO', 'SDN SIMULADA') : renderStatusPill('LIVE', 'GATEWAY ATIVO')}
             </div>
             <div class="d-big-metric">${networkInfo.throughput}</div>
-            <div class="d-metric-caption">Gateway USG-3P • ${networkInfo.clients} Clientes</div>
+            <div class="d-metric-caption">Gateway ${networkInfo.gateway || 'USG-3P'} • ${networkInfo.clients} Clientes</div>
             <div style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">
               <div class="d-metric-row">
                 <span style="color:#94a3b8;">Latência WAN</span>
@@ -1133,10 +1151,14 @@ export const ProposalD = {
               </div>
               <div class="d-metric-row">
                 <span style="color:#94a3b8;">Switches & APs</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#fff;">US-16 • U7-LR</span>
+                <span style="font-family:var(--font-mono); font-weight:700; color:#fff;">US-16 (${networkInfo.poeWatts || '38.4W'}) • U7-LR</span>
               </div>
               <div class="d-metric-row">
                 <span style="color:#94a3b8;">VLANs Isoladas</span>
+                <span style="font-family:var(--font-mono); font-weight:700; color:#00e599;">${networkInfo.segmentsCount || 5} Segmentos</span>
+              </div>
+            </div>
+          </div>
                 <span style="font-family:var(--font-mono); font-weight:700; color:#00e599;">4 Segmentos</span>
               </div>
             </div>

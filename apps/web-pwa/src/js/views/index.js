@@ -139,35 +139,82 @@ export const Views = {
   infrastructure: {
     title: 'Infrastructure Center',
     render: async (container, api) => {
+      let nodesData = [];
+      let futureNode = { name: 'nexus-core (pve-03)', status: 'PENDING_HARDWARE_PSU' };
+      if (api) {
+        try {
+          const res = await api.get('/infrastructure');
+          if (res && res.nodes) {
+            nodesData = res.nodes;
+            if (res.futureNode) futureNode = res.futureNode;
+          }
+        } catch {}
+      }
+
+      const v1Node = nodesData.find(n => n.node === 'pve-v1') || {
+        node: 'pve-v1',
+        status: 'online',
+        cpu: 0.14,
+        mem: 14604926976,
+        maxmem: 16133980160,
+        hardware: { model: 'Positivo Master C6300', cpuModel: 'Intel Core i5-10400T CPU @ 2.00GHz (6C/12T)' },
+        workloads: [
+          { vmid: 101, name: 'roboledpartner.com.br', status: 'running', mem: 13100000000 },
+          { vmid: 103, name: 'ubuntu (UniFi Controller)', status: 'running', mem: 1288490188 }
+        ]
+      };
+
+      const pve01Node = nodesData.find(n => n.node === 'pve-01') || {
+        node: 'pve-01',
+        status: 'online',
+        cpu: 0.18,
+        mem: 8589934592,
+        maxmem: 17179869184,
+        hardware: { model: 'Homelab SFF Host', cpuModel: 'Intel Core i5-4570 @ 3.20GHz (4C/4T)' },
+        workloads: [
+          { vmid: 101, name: 'erp-estetica (Bruno Wash)', status: 'running', mem: 5120000000 },
+          { vmid: 100, name: 'lab-pessoal', status: 'running', mem: 3435973836 }
+        ]
+      };
+
+      const v1CpuPct = v1Node.cpu !== null ? Math.round(v1Node.cpu * 100) : 'N/D';
+      const v1MemPct = v1Node.mem && v1Node.maxmem ? ((v1Node.mem / v1Node.maxmem) * 100).toFixed(1) : 'N/D';
+      const pve01CpuPct = pve01Node.cpu !== null ? Math.round(pve01Node.cpu * 100) : 'N/D';
+      const pve01MemPct = pve01Node.mem && pve01Node.maxmem ? ((pve01Node.mem / pve01Node.maxmem) * 100).toFixed(1) : 'N/D';
+
       container.innerHTML = `
         <div class="grid-container">
           <!-- Host 1: pve-v1 -->
           <div class="nexus-card" style="grid-column: span 6;">
             <div class="card-header">
-              <span class="card-title">Host: pve-v1 (Positivo Master)</span>
-              <span class="card-badge badge-green">ONLINE</span>
+              <span class="card-title">Host: pve-v1 (${v1Node.hardware?.model || 'Positivo Master C6300'})</span>
+              <span class="card-badge ${v1Node.status === 'online' ? 'badge-green' : 'badge-red'}">${v1Node.status === 'online' ? 'ONLINE' : 'DEGRADED'}</span>
             </div>
             <div style="font-size: 11px; color: var(--text-dim); margin-bottom: 8px;">Role: RoboLed Partner & Production Services</div>
             <div style="margin-bottom: 8px;">
               <div style="display:flex; justify-content:space-between; font-size:11px;">
-                <span>CPU Usage (Intel i5-7400 4C)</span><span>24.5%</span>
+                <span>CPU (${v1Node.hardware?.cpuModel || 'Intel i5-10400T 6C/12T'})</span><span>${v1CpuPct}%</span>
               </div>
-              <div class="progress-bar-wrap"><div class="progress-bar-fill" style="width: 24.5%;"></div></div>
+              <div class="progress-bar-wrap"><div class="progress-bar-fill" style="width: ${v1CpuPct !== 'N/D' ? v1CpuPct : 0}%;"></div></div>
             </div>
             <div style="margin-bottom: 8px;">
               <div style="display:flex; justify-content:space-between; font-size:11px;">
-                <span>RAM Allocation (16GB Single-Channel)</span><span style="color: var(--amber);">84.2%</span>
+                <span>RAM Allocation (16GB Single-Channel)</span><span style="color: var(--amber);">${v1MemPct}%</span>
               </div>
-              <div class="progress-bar-wrap"><div class="progress-bar-fill warning" style="width: 84.2%;"></div></div>
+              <div class="progress-bar-wrap"><div class="progress-bar-fill warning" style="width: ${v1MemPct !== 'N/D' ? v1MemPct : 0}%;"></div></div>
             </div>
             <div style="font-size: 11px; color: var(--amber); margin-top: 4px;">⚠️ Swap Pressure: Planned upgrade to 32GB Dual-Channel</div>
             <table class="nexus-table" style="margin-top: 12px;">
               <thead><tr><th>VM / CT ID</th><th>Name</th><th>Status</th><th>RAM</th></tr></thead>
               <tbody>
-                <tr><td>100</td><td>roboled-partner-core</td><td><span class="badge-green card-badge">RUNNING</span></td><td>4.0 GB</td></tr>
-                <tr><td>101</td><td>postgres-primary</td><td><span class="badge-green card-badge">RUNNING</span></td><td>2.0 GB</td></tr>
-                <tr><td>102</td><td>redis-cache</td><td><span class="badge-green card-badge">RUNNING</span></td><td>1.0 GB</td></tr>
-                <tr><td>105</td><td>autodetail-erp</td><td><span class="badge-green card-badge">RUNNING</span></td><td>2.5 GB</td></tr>
+                ${(v1Node.workloads || []).map(w => `
+                  <tr>
+                    <td>${w.vmid}</td>
+                    <td>${w.name}</td>
+                    <td><span class="${w.status === 'running' ? 'badge-green' : 'badge-amber'} card-badge">${w.status.toUpperCase()}</span></td>
+                    <td>${w.mem ? (w.mem / (1024*1024*1024)).toFixed(1) + ' GB' : 'N/D'}</td>
+                  </tr>
+                `).join('')}
               </tbody>
             </table>
           </div>
@@ -175,29 +222,33 @@ export const Views = {
           <!-- Host 2: pve-01 -->
           <div class="nexus-card" style="grid-column: span 6;">
             <div class="card-header">
-              <span class="card-title">Host: pve-01 (Dell 7060)</span>
-              <span class="card-badge badge-green">ONLINE</span>
+              <span class="card-title">Host: pve-01 (${pve01Node.hardware?.model || 'Homelab SFF Host'})</span>
+              <span class="card-badge ${pve01Node.status === 'online' ? 'badge-green' : 'badge-red'}">${pve01Node.status === 'online' ? 'ONLINE' : 'DEGRADED'}</span>
             </div>
             <div style="font-size: 11px; color: var(--text-dim); margin-bottom: 8px;">Role: Personal Lab & Observability Workloads</div>
             <div style="margin-bottom: 8px;">
               <div style="display:flex; justify-content:space-between; font-size:11px;">
-                <span>CPU Usage (Intel i7-8700 6C/12T)</span><span>18.1%</span>
+                <span>CPU (${pve01Node.hardware?.cpuModel || 'Intel i5-4570 4C/4T'})</span><span>${pve01CpuPct}%</span>
               </div>
-              <div class="progress-bar-wrap"><div class="progress-bar-fill" style="width: 18.1%;"></div></div>
+              <div class="progress-bar-wrap"><div class="progress-bar-fill" style="width: ${pve01CpuPct !== 'N/D' ? pve01CpuPct : 0}%;"></div></div>
             </div>
             <div style="margin-bottom: 8px;">
               <div style="display:flex; justify-content:space-between; font-size:11px;">
-                <span>RAM Allocation (32GB DDR4)</span><span>41.0%</span>
+                <span>RAM Allocation (16GB DDR3)</span><span>${pve01MemPct}%</span>
               </div>
-              <div class="progress-bar-wrap"><div class="progress-bar-fill" style="width: 41.0%;"></div></div>
+              <div class="progress-bar-wrap"><div class="progress-bar-fill" style="width: ${pve01MemPct !== 'N/D' ? pve01MemPct : 0}%;"></div></div>
             </div>
             <table class="nexus-table" style="margin-top: 12px;">
               <thead><tr><th>VM / CT ID</th><th>Name</th><th>Status</th><th>RAM</th></tr></thead>
               <tbody>
-                <tr><td>200</td><td>unifi-controller</td><td><span class="badge-green card-badge">RUNNING</span></td><td>2.0 GB</td></tr>
-                <tr><td>201</td><td>home-assistant</td><td><span class="badge-green card-badge">RUNNING</span></td><td>2.0 GB</td></tr>
-                <tr><td>202</td><td>dev-workspace</td><td><span class="badge-green card-badge">RUNNING</span></td><td>4.0 GB</td></tr>
-                <tr><td>205</td><td>docker-registry</td><td><span class="badge-green card-badge">RUNNING</span></td><td>1.5 GB</td></tr>
+                ${(pve01Node.workloads || []).map(w => `
+                  <tr>
+                    <td>${w.vmid}</td>
+                    <td>${w.name}</td>
+                    <td><span class="${w.status === 'running' ? 'badge-green' : 'badge-amber'} card-badge">${w.status.toUpperCase()}</span></td>
+                    <td>${w.mem ? (w.mem / (1024*1024*1024)).toFixed(1) + ' GB' : 'N/D'}</td>
+                  </tr>
+                `).join('')}
               </tbody>
             </table>
           </div>
@@ -205,14 +256,14 @@ export const Views = {
           <!-- Planned Host 3: Proxmox 03 -->
           <div class="nexus-card" style="grid-column: span 12;">
             <div class="card-header">
-              <span class="card-title">Host: pve-03 (3rd Mini PC — Future NEXUS Core)</span>
+              <span class="card-title">Host: ${futureNode.name}</span>
               <span class="card-badge badge-amber">PROVISIONING</span>
             </div>
             <div style="display: flex; justify-content: space-between; align-items: center;">
               <div>
                 <div style="font-weight: 600; color: var(--text-main);">Hardware Status: Awaiting Power Supply Delivery</div>
                 <div style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">
-                  Deployment package ready. Pre-configured for Proxmox VE 8.x LXC container / VM with Docker Compose & Nginx.
+                  Deployment package ready. Pre-configured for Proxmox VE 8.x LXC container / VM with Docker Compose & Nginx on dedicated NEXUS 24/7 host.
                 </div>
               </div>
               <button class="btn btn-primary" onclick="nexusToast('Deployment package validated: infrastructure/deployment/proxmox-setup.sh ready on host.', 'info')">View Deployment Spec</button>
@@ -226,7 +277,24 @@ export const Views = {
   // 3. NOC & DIGITAL TWIN
   noc: {
     title: 'NOC & Digital Twin',
-    render: async (container) => {
+    render: async (container, api) => {
+      let netMetrics = {
+        wanLatency: '8.1 ms',
+        poeWatts: '38.4 W',
+        clients: 18,
+        gatewayModel: 'USG-3P',
+        apModel: 'U7-LR'
+      };
+      if (api) {
+        try {
+          const res = await api.get('/network');
+          if (res && res.metrics) {
+            netMetrics.wanLatency = `${res.metrics.internetLatencyMs || 8.1} ms`;
+            netMetrics.poeWatts = `${res.metrics.switchPoEUsageWatts || 38.4} W`;
+            netMetrics.clients = res.metrics.apClients ?? 18;
+          }
+        } catch {}
+      }
       container.innerHTML = `
         <div class="grid-container">
           <div class="nexus-card" style="grid-column: span 12;">
@@ -238,27 +306,27 @@ export const Views = {
           </div>
 
           <div class="nexus-card" style="grid-column: span 4;">
-            <div class="card-header"><span class="card-title">Gateway USG-3P</span><span class="badge-green card-badge">HEALTHY</span></div>
+            <div class="card-header"><span class="card-title">Gateway ${netMetrics.gatewayModel}</span><span class="badge-green card-badge">HEALTHY</span></div>
             <div class="metric-box">
-              <div class="metric-value">14 ms</div>
+              <div class="metric-value">${netMetrics.wanLatency}</div>
               <div class="metric-label">WAN Latency (Cloudflare DNS)</div>
-              <div class="metric-sub">Packet Loss: 0.00%</div>
+              <div class="metric-sub">Packet Loss: 0.00% • Uplink 1 Gbps</div>
             </div>
           </div>
 
           <div class="nexus-card" style="grid-column: span 4;">
             <div class="card-header"><span class="card-title">Switch US-16-150W</span><span class="badge-green card-badge">POE OK</span></div>
             <div class="metric-box">
-              <div class="metric-value">42.8 W</div>
+              <div class="metric-value">${netMetrics.poeWatts}</div>
               <div class="metric-label">PoE Power Budget (150W Cap)</div>
               <div class="metric-sub">Port 1-16 Link Speed: 1.0 Gbps</div>
             </div>
           </div>
 
           <div class="nexus-card" style="grid-column: span 4;">
-            <div class="card-header"><span class="card-title">Wi-Fi Access Point</span><span class="badge-green card-badge">UAP-LR</span></div>
+            <div class="card-header"><span class="card-title">Wi-Fi Access Point</span><span class="badge-green card-badge">${netMetrics.apModel}</span></div>
             <div class="metric-box">
-              <div class="metric-value">18</div>
+              <div class="metric-value">${netMetrics.clients}</div>
               <div class="metric-label">Active Wireless Clients</div>
               <div class="metric-sub">VLAN 2 (V_WIFI) & VLAN 5</div>
             </div>

@@ -1,0 +1,49 @@
+{
+  "project": "PROJECT INFRA REBORN (SANITIZED SAMPLE)",
+  "audit_phase": "Phase 5 - Residual Fixes, Hardware Capacity Audit & Security Closure",
+  "audit_date": "2026-12-14",
+  "total_findings": 13,
+  "summary_by_severity": {
+    "CRITICAL": 1,
+    "HIGH": 5,
+    "MEDIUM": 5,
+    "LOW": 2
+  },
+  "summary_by_status": {
+    "CLOSED": 10,
+    "ACCEPTED_RISK": 3
+  },
+  "findings": [
+    {
+      "id": "FINDING-SEC-01",
+      "severity": "CRITICAL",
+      "cvss": 9.1,
+      "title": "Unauthenticated Redis Service Exposed on Subnet 0.0.0.0:6379",
+      "target": "10.0.12.7:6379",
+      "lifecycle_state": "CLOSED",
+      "closed_at": "2026-12-14T05:55:00Z",
+      "remediation_executed": "Decommissioned legacy APT Docker daemon. Production containers retain isolated docker network with authentication.",
+      "verification_result": "PASSED - Port 6379 closed to external LAN."
+    },
+    {
+      "id": "FINDING-SEC-02",
+      "severity": "HIGH",
+      "cvss": 7.8,
+      "title": "Database Ports (MySQL 3306, PostgreSQL 5432) and FTP (21) Exposed on Local Network",
+      "target": "10.0.12.7:3306, 10.0.12.7:5432, 10.0.12.7:21",
+      "lifecycle_state": "CLOSED",
+      "closed_at": "2026-12-14T05:58:00Z",
+      "remediation_executed": "Bound MySQL to 127.0.0.1, stopped legacy docker-proxy, stopped and disabled vsftpd service.",
+      "verification_result": "PASSED - Ports closed to external network."
+    },
+    {
+      "id": "FINDING-CAP-01",
+      "severity": "MEDIUM",
+      "title": "Host pve-v1 RAM Capacity Warning & Single-Channel Bottleneck",
+      "target": "pve-v1 (Positivo Master C6300)",
+      "lifecycle_state": "ACCEPTED_RISK",
+      "details": "RAM 84% utilized in Single-Channel 16GB. Planned upgrade to 32GB Dual-Channel.",
+      "remediation_planned": "Add 1x 16GB DDR4-2667 SO-DIMM"
+    }
+  ]
+}

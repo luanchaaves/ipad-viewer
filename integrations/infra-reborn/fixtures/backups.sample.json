@@ -1,0 +1,24 @@
+[
+  {
+    "dbName": "Sistema Contrato (SQLite WAL)",
+    "sourceSizeKB": "1080.00",
+    "walSizeKB": "4043.59",
+    "restoredSizeKB": "1096.00",
+    "elapsedMs": "40.951",
+    "tablesCount": 32,
+    "integrityOk": true,
+    "consistencyPassed": true,
+    "status": "PASSED"
+  },
+  {
+    "dbName": "Sistema Cotacao (Prisma SQLite)",
+    "sourceSizeKB": "104.00",
+    "walSizeKB": "0.00",
+    "restoredSizeKB": "96.00",
+    "elapsedMs": "11.583",
+    "tablesCount": 8,
+    "integrityOk": true,
+    "consistencyPassed": true,
+    "status": "PASSED"
+  }
+]

@@ -66,31 +66,31 @@ export class DigitalTwinTopology {
             <text x="32" y="68" fill="#f8fafc" font-size="9">16 PORTS OK</text>
           </g>
 
-          <!-- Node: UniFi AP -->
+          <!-- Node: UniFi AP U7-LR -->
           <g transform="translate(460, 40)">
             <rect width="130" height="75" rx="8" fill="#161e2e" stroke="#00ff88" stroke-width="1.5" />
-            <text x="65" y="26" fill="#00ff88" font-size="12" font-weight="bold" text-anchor="middle">Access Point</text>
+            <text x="65" y="26" fill="#00ff88" font-size="12" font-weight="bold" text-anchor="middle">U7-LR AP</text>
             <text x="65" y="44" fill="#94a3b8" font-size="10" text-anchor="middle">Long Range (Wi-Fi)</text>
             <circle cx="20" cy="60" r="4" fill="#00ff88" />
             <text x="32" y="63" fill="#f8fafc" font-size="9">V_WIFI ACTIVE</text>
           </g>
 
-          <!-- Node: Proxmox v1 (Positivo) -->
+          <!-- Node: Proxmox v1 (Positivo Master C6300) -->
           <g transform="translate(460, 130)">
             <rect width="130" height="80" rx="8" fill="#161e2e" stroke="#00ff88" stroke-width="1.5" />
             <text x="65" y="26" fill="#00ff88" font-size="12" font-weight="bold" text-anchor="middle">pve-v1</text>
             <text x="65" y="44" fill="#94a3b8" font-size="10" text-anchor="middle">RoboLed / Partner</text>
             <circle cx="20" cy="65" r="4" fill="#00ff88" />
-            <text x="32" y="68" fill="#f8fafc" font-size="9">9 VMs / CTs</text>
+            <text x="32" y="68" fill="#f8fafc" font-size="9">2 Workloads (VM/CT)</text>
           </g>
 
-          <!-- Node: Proxmox pve01 (Dell 7060) -->
+          <!-- Node: Proxmox pve01 (Homelab SFF Host) -->
           <g transform="translate(460, 220)">
             <rect width="130" height="80" rx="8" fill="#161e2e" stroke="#00ff88" stroke-width="1.5" />
             <text x="65" y="26" fill="#00ff88" font-size="12" font-weight="bold" text-anchor="middle">pve-01</text>
             <text x="65" y="44" fill="#94a3b8" font-size="10" text-anchor="middle">Personal Lab</text>
             <circle cx="20" cy="65" r="4" fill="#00ff88" />
-            <text x="32" y="68" fill="#f8fafc" font-size="9">5 VMs / CTs</text>
+            <text x="32" y="68" fill="#f8fafc" font-size="9">2 Workloads (VM)</text>
           </g>
 
           <!-- Node: Planned 3rd Mini PC (NEXUS Host) -->
