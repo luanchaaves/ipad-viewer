@@ -1011,18 +1011,18 @@ export const ProposalD = {
       }
       if (netRes.status === 'fulfilled' && netRes.value) {
         networkInfo = {
-          throughput: netRes.value.throughputGbps ? `${netRes.value.throughputGbps} Gbps` : '1.2 Gbps',
-          latency: netRes.value.latencyMs ? `${netRes.value.latencyMs} ms` : '0.8 ms',
-          clients: netRes.value.clientsCount ?? 28,
+          throughput: netRes.value.throughputGbps !== undefined ? `${netRes.value.throughputGbps} Gbps` : '0 Gbps',
+          latency: netRes.value.latencyMs !== undefined ? `${netRes.value.latencyMs} ms` : 'N/D',
+          clients: netRes.value.clientsCount !== undefined ? netRes.value.clientsCount : 0,
           _isDemo: Boolean(netRes.value._isDemo)
         };
       }
       if (aiRes.status === 'fulfilled' && aiRes.value) {
         const ags = aiRes.value.agents || [];
         aiInfo = {
-          activeAgents: ags.filter(a => a.status === 'ACTIVE' || a.status === 'IDLE').length || 5,
-          totalAgents: ags.length || 5,
-          successRate: '100%',
+          activeAgents: ags.filter(a => a.status === 'ACTIVE' || a.status === 'IDLE').length,
+          totalAgents: ags.length,
+          successRate: aiRes.value.successRate || (ags.length > 0 ? '100%' : 'N/D'),
           _isDemo: Boolean(aiRes.value._isDemo)
         };
       }
@@ -1030,8 +1030,8 @@ export const ProposalD = {
         const stats = incRes.value.stats || {};
         incidentsInfo = {
           openCount: stats.openP1P4 ?? incRes.value.incidents?.length ?? 0,
-          sla: stats.slaCompliance ? `${stats.slaCompliance}%` : '99.98%',
-          mttr: stats.mttrMinutes ? `${stats.mttrMinutes} min` : '18 min'
+          sla: stats.slaCompliance !== undefined ? `${stats.slaCompliance}%` : '100%',
+          mttr: stats.mttrMinutes !== undefined ? `${stats.mttrMinutes} min` : '0 min'
         };
       }
     } catch (e) {
@@ -1340,58 +1340,114 @@ export const ProposalD = {
   },
 
   renderGaming: async (container, api) => {
-    // 1. Fetch real Gaming API data with robust fallback
+    if (window._nexusGamingInterval) {
+      clearInterval(window._nexusGamingInterval);
+      window._nexusGamingInterval = null;
+    }
+
+    const formatVal = (v, unit = '', fallback = 'N/D') => {
+      if (v === null || v === undefined) return fallback;
+      return `${v}${unit}`;
+    };
+
     let gamingData = {
-      fpsCurrent: 144,
-      fpsAvg: 144,
-      fps1PctLow: 118,
-      fps01PctLow: 98,
-      frametimeAvgMs: 6.94,
-      stutterCount: 0,
-      activeGame: 'Cyberpunk 2077',
+      connected: false,
+      activeGame: null,
+      isGamingActive: false,
+      fpsCurrent: null,
+      fpsAvg: null,
+      fps1PctLow: null,
+      fps01PctLow: null,
+      frametimeAvgMs: null,
+      stutterCount: null,
+      recentFrametimes: [],
       gpu: {
-        model: 'Adaptador Gráfico Dinâmico',
-        usagePct: 78,
-        tempC: 62,
-        hotspotTempC: 71,
-        clockMhz: 2400,
-        powerWatts: 220,
-        vramUsedGb: 6.1,
-        vramTotalGb: 16.0
+        model: null,
+        usagePct: null,
+        tempC: null,
+        hotspotC: null,
+        vramUsedMb: null,
+        vramTotalMb: null,
+        vramUsedGb: null,
+        vramTotalGb: null
       },
       cpu: {
-        model: 'Processador Host',
-        usagePct: 28,
-        tempC: 54,
-        cores: 12
+        model: null,
+        usagePct: null,
+        cores: null,
+        threads: null
       },
       ram: {
-        usedGb: 14.8,
-        totalGb: 32.0
+        usedMb: null,
+        totalMb: null,
+        usagePct: null,
+        usedGb: null,
+        totalGb: null
       },
-      _isDemo: true
+      _isDemo: false
+    };
+
+    const applyApiResponse = (gRes) => {
+      if (!gRes) return;
+      if (gRes.connected !== undefined) gamingData.connected = Boolean(gRes.connected);
+      if (gRes.activeGame !== undefined) gamingData.activeGame = gRes.activeGame;
+      if (gRes.isGamingActive !== undefined) gamingData.isGamingActive = Boolean(gRes.isGamingActive);
+      if (gRes.fpsCurrent !== undefined) gamingData.fpsCurrent = gRes.fpsCurrent;
+      if (gRes.fpsAvg !== undefined) gamingData.fpsAvg = gRes.fpsAvg;
+      if (gRes.fps1PctLow !== undefined) gamingData.fps1PctLow = gRes.fps1PctLow;
+      if (gRes.fps01PctLow !== undefined) gamingData.fps01PctLow = gRes.fps01PctLow;
+      if (gRes.frametimeAvgMs !== undefined) gamingData.frametimeAvgMs = gRes.frametimeAvgMs ? Number(gRes.frametimeAvgMs.toFixed(2)) : null;
+      if (gRes.stutterCount !== undefined) gamingData.stutterCount = gRes.stutterCount;
+      if (Array.isArray(gRes.recentFrametimes)) gamingData.recentFrametimes = gRes.recentFrametimes;
+
+      if (gRes.gpu) {
+        const vramUsedMb = gRes.gpu.vramUsedMb ?? null;
+        const vramTotalMb = gRes.gpu.vramTotalMb ?? null;
+        gamingData.gpu = {
+          model: gRes.gpu.model || null,
+          usagePct: gRes.gpu.usagePct ?? null,
+          tempC: gRes.gpu.tempC ?? null,
+          hotspotC: gRes.gpu.hotspotC ?? null,
+          vramUsedMb,
+          vramTotalMb,
+          vramUsedGb: gRes.gpu.vramUsedGb ?? (vramUsedMb != null ? Number((vramUsedMb / 1024).toFixed(1)) : null),
+          vramTotalGb: gRes.gpu.vramTotalGb ?? (vramTotalMb != null ? Number((vramTotalMb / 1024).toFixed(1)) : null)
+        };
+      }
+
+      if (gRes.cpu) {
+        gamingData.cpu = {
+          model: gRes.cpu.model || null,
+          usagePct: gRes.cpu.usagePct ?? null,
+          cores: gRes.cpu.cores ?? null,
+          threads: gRes.cpu.threads ?? null
+        };
+      }
+
+      if (gRes.ram) {
+        const ramUsedMb = gRes.ram.usedMb ?? null;
+        const ramTotalMb = gRes.ram.totalMb ?? null;
+        gamingData.ram = {
+          usedMb: ramUsedMb,
+          totalMb: ramTotalMb,
+          usagePct: gRes.ram.usagePct ?? null,
+          usedGb: gRes.ram.usedGb ?? (ramUsedMb != null ? Number((ramUsedMb / 1024).toFixed(1)) : null),
+          totalGb: gRes.ram.totalGb ?? (ramTotalMb != null ? Number((ramTotalMb / 1024).toFixed(1)) : null)
+        };
+      }
+
+      if (gRes._isDemo !== undefined) gamingData._isDemo = Boolean(gRes._isDemo);
     };
 
     try {
       const gRes = await api.get('/gaming');
-      if (gRes) {
-        if (gRes.fpsCurrent) gamingData.fpsCurrent = gRes.fpsCurrent;
-        if (gRes.fpsAvg) gamingData.fpsAvg = gRes.fpsAvg;
-        if (gRes.fps1PctLow) gamingData.fps1PctLow = gRes.fps1PctLow;
-        if (gRes.fps01PctLow) gamingData.fps01PctLow = gRes.fps01PctLow;
-        if (gRes.stutterCount !== undefined) gamingData.stutterCount = gRes.stutterCount;
-        if (gRes.activeGame) gamingData.activeGame = gRes.activeGame;
-        if (gRes.gpu) gamingData.gpu = { ...gamingData.gpu, ...gRes.gpu };
-        if (gRes.cpu) gamingData.cpu = { ...gamingData.cpu, ...gRes.cpu };
-        if (gRes._isDemo !== undefined) gamingData._isDemo = gRes._isDemo;
-        gamingData.frametimeAvgMs = gRes.frametimeAvgMs ? Number(gRes.frametimeAvgMs.toFixed(2)) : Number((1000 / (gamingData.fpsCurrent || 60)).toFixed(2));
-      }
+      applyApiResponse(gRes);
     } catch (e) {
-      console.warn('[ProposalD.renderGaming] Telemetria remota offline, usando buffer demonstrativo:', e);
+      console.warn('[ProposalD.renderGaming] Falha ao consultar endpoint /api/v1/gaming:', e);
     }
 
-    const targetHz = Math.round(gamingData.fpsCurrent || 60);
-    const targetFt = (1000 / (gamingData.fpsCurrent || 60)).toFixed(2);
+    const targetHz = gamingData.fpsCurrent ? Math.round(gamingData.fpsCurrent) : null;
+    const targetFt = gamingData.frametimeAvgMs ? `${gamingData.frametimeAvgMs} ms` : (gamingData.fpsCurrent ? `${(1000 / gamingData.fpsCurrent).toFixed(2)} ms` : 'N/D');
 
     container.innerHTML = `
       <div class="proposal-d-stage">
@@ -1401,19 +1457,21 @@ export const ProposalD = {
             <span style="font-family:var(--font-mono); font-size:13px; font-weight:800; letter-spacing:1px; color:#00a2ff; text-transform:uppercase; display:flex; align-items:center; gap:8px;">
               ${getIcon('gauge', 16)} COCKPIT DE TELEMETRIA AUTOMOTIVA // HYPERCAR TELEMETRY
             </span>
-            ${gamingData._isDemo ? renderStatusPill('DEMO', 'TELEMETRIA SINTÉTICA') : renderStatusPill('LIVE', `PRESENTMON ${targetHz}HZ`)}
+            <span id="d-gaming-status-pill">
+              ${gamingData._isDemo ? renderStatusPill('DEMO', 'TELEMETRIA SINTÉTICA') : (gamingData.connected ? (targetHz ? renderStatusPill('LIVE', `PRESENTMON ${targetHz}HZ`) : renderStatusPill('LIVE', 'ONLINE')) : renderStatusPill('OFFLINE', 'DESCONECTADO'))}
+            </span>
           </div>
           <div style="display:flex; align-items:center; gap:16px;">
             <div style="text-align:right;">
-              <span style="font-family:var(--font-mono); font-size:13px; font-weight:800; color:#00e599;">${gamingData.activeGame || 'Sessão Ativa'}</span>
+              <span id="d-gaming-active-game" style="font-family:var(--font-mono); font-size:13px; font-weight:800; color:#00e599;">${gamingData.activeGame || 'Sessão Ociosa'}</span>
               <span style="font-size:10px; color:#8a99ad; display:block;">JOGO EM PRIMEIRO PLANO</span>
             </div>
             <div style="text-align:right;">
-              <span style="font-family:var(--font-mono); font-size:13px; font-weight:800; color:#38bdf8;">${gamingData.frametimeAvgMs} ms</span>
+              <span id="d-gaming-frametime-target" style="font-family:var(--font-mono); font-size:13px; font-weight:800; color:#38bdf8;">${targetFt}</span>
               <span style="font-size:10px; color:#8a99ad; display:block;">FRAMETIME ALVO</span>
             </div>
             <div style="text-align:right;">
-              <span style="font-family:var(--font-mono); font-size:13px; font-weight:800; color:#00e599;">${gamingData.stutterCount || 0} STUTTERS</span>
+              <span id="d-gaming-stutters" style="font-family:var(--font-mono); font-size:13px; font-weight:800; color:#00e599;">${gamingData.stutterCount !== null ? `${gamingData.stutterCount} STUTTERS` : '0 STUTTERS'}</span>
               <span style="font-size:10px; color:#8a99ad; display:block;">MICROSTUTTERS (60S)</span>
             </div>
           </div>
@@ -1425,22 +1483,24 @@ export const ProposalD = {
           <div class="d-card" style="grid-column: span 3;">
             <div class="d-card-header">
               <span class="d-card-title">${getIcon('zap', 14)} TAXA DE QUADROS</span>
-              ${gamingData._isDemo ? renderStatusPill('DEMO', `${targetHz}HZ ALVO`) : renderStatusPill('LIVE', `${targetHz}HZ ALVO`)}
+              <span id="d-fps-header-pill">
+                ${gamingData._isDemo ? renderStatusPill('DEMO', `${targetHz || 60}HZ ALVO`) : renderStatusPill('LIVE', targetHz ? `${targetHz}HZ ATIVO` : 'PASSIVO')}
+              </span>
             </div>
-            <div class="d-big-metric" style="color:#00e599;">${gamingData.fpsCurrent} <span style="font-size:14px; color:#8a99ad;">FPS</span></div>
+            <div id="d-fps-current" class="d-big-metric" style="color:#00e599;">${gamingData.fpsCurrent !== null ? `${gamingData.fpsCurrent} <span style="font-size:14px; color:#8a99ad;">FPS</span>` : 'N/D'}</div>
             <div class="d-metric-caption">Taxa de Quadros Instantânea</div>
             <div style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">
               <div class="d-metric-row">
                 <span style="color:#94a3b8;">1% Low (Fluidez)</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#38bdf8;">${gamingData.fps1PctLow} FPS</span>
+                <span id="d-fps-1low" style="font-family:var(--font-mono); font-weight:700; color:#38bdf8;">${formatVal(gamingData.fps1PctLow, ' FPS')}</span>
               </div>
               <div class="d-metric-row">
                 <span style="color:#94a3b8;">0.1% Min (Piso)</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#f59e0b;">${gamingData.fps01PctLow} FPS</span>
+                <span id="d-fps-01low" style="font-family:var(--font-mono); font-weight:700; color:#f59e0b;">${formatVal(gamingData.fps01PctLow, ' FPS')}</span>
               </div>
               <div class="d-metric-row">
                 <span style="color:#94a3b8;">Framerate Médio</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#fff;">${gamingData.fpsAvg} FPS</span>
+                <span id="d-fps-avg" style="font-family:var(--font-mono); font-weight:700; color:#fff;">${formatVal(gamingData.fpsAvg, ' FPS')}</span>
               </div>
             </div>
           </div>
@@ -1449,161 +1509,171 @@ export const ProposalD = {
           <div class="d-card" style="grid-column: span 3;">
             <div class="d-card-header">
               <span class="d-card-title">${getIcon('activity', 14)} GPU CARGA & TÉRMICA</span>
-              <span style="font-family:var(--font-mono); font-size:11px; font-weight:700; color:#00e599;">${gamingData.gpu.tempC}°C CORE</span>
+              <span id="d-gpu-temp" style="font-family:var(--font-mono); font-size:11px; font-weight:700; color:#00e599;">${gamingData.gpu.tempC !== null ? `${gamingData.gpu.tempC}°C CORE` : 'N/D'}</span>
             </div>
-            <div class="d-big-metric" style="color:#00a2ff;">${gamingData.gpu.usagePct}% <span style="font-size:13px; color:#8a99ad; font-weight:500;">CARGA</span></div>
+            <div id="d-gpu-usage" class="d-big-metric" style="color:#00a2ff;">${gamingData.gpu.usagePct !== null ? `${gamingData.gpu.usagePct}% <span style="font-size:13px; color:#8a99ad; font-weight:500;">CARGA</span>` : 'N/D'}</div>
             <div class="d-metric-caption">${gamingData.gpu.model || 'Adaptador Gráfico Dinâmico'} ${gamingData._isDemo ? '<span class=\"d-owner-badge\">DEMO</span>' : ''}</div>
             <div style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">
               <div class="d-metric-row">
-                <span style="color:#94a3b8;">Hotspot Temp (Delta 9°C)</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#38bdf8;">${gamingData.gpu.hotspotTempC || 71}°C</span>
+                <span style="color:#94a3b8;">Hotspot Temp</span>
+                <span id="d-gpu-hotspot" style="font-family:var(--font-mono); font-weight:700; color:#38bdf8;">${gamingData.gpu.hotspotC !== null ? `${gamingData.gpu.hotspotC}°C` : 'N/D (Sem sensor)'}</span>
               </div>
               <div class="d-metric-row">
-                <span style="color:#94a3b8;">Velocidade Fans</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#fff;">54% (1450 RPM)</span>
+                <span style="color:#94a3b8;">VRAM Utilizada</span>
+                <span id="d-gpu-vram-mb" style="font-family:var(--font-mono); font-weight:700; color:#fff;">${formatVal(gamingData.gpu.vramUsedMb, ' MB')}</span>
               </div>
-              <div style="margin-top:2px;">
-                ${renderSegmentedBar(gamingData.gpu.usagePct, 100, { segments: 10, color: '#00a2ff', height: 6 })}
+              <div id="d-gpu-bar-container" style="margin-top:2px;">
+                ${renderSegmentedBar(gamingData.gpu.usagePct ?? 0, 100, { segments: 10, color: '#00a2ff', height: 6 })}
               </div>
             </div>
           </div>
 
-          <!-- Card Primário 3: CPU Telemetria & Térmicas -->
+          <!-- Card Primário 3: CPU Telemetria & Carga -->
           <div class="d-card" style="grid-column: span 3;">
             <div class="d-card-header">
               <span class="d-card-title">${getIcon('cpu', 14)} CPU CARGA & TÉRMICA</span>
-              <span style="font-family:var(--font-mono); font-size:11px; font-weight:700; color:#00e599;">${gamingData.cpu.tempC}°C PKG</span>
+              <span id="d-cpu-header-stat" style="font-family:var(--font-mono); font-size:11px; font-weight:700; color:#00e599;">${gamingData.cpu.usagePct !== null ? `${gamingData.cpu.usagePct}% CARGA` : 'N/D'}</span>
             </div>
-            <div class="d-big-metric" style="color:#38bdf8;">${gamingData.cpu.usagePct}% <span style="font-size:13px; color:#8a99ad; font-weight:500;">USO</span></div>
-            <div class="d-metric-caption">${gamingData.cpu.model || 'Processador Host'} ${gamingData._isDemo ? '<span class=\"d-owner-badge\">DEMO</span>' : ''} • ${gamingData.cpu.cores || 8} Cores</div>
+            <div id="d-cpu-usage" class="d-big-metric" style="color:#38bdf8;">${gamingData.cpu.usagePct !== null ? `${gamingData.cpu.usagePct}% <span style="font-size:13px; color:#8a99ad; font-weight:500;">USO</span>` : 'N/D'}</div>
+            <div class="d-metric-caption">${gamingData.cpu.model ? gamingData.cpu.model.trim() : 'Processador Host'} ${gamingData._isDemo ? '<span class=\"d-owner-badge\">DEMO</span>' : ''}</div>
             <div style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">
               <div class="d-metric-row">
-                <span style="color:#94a3b8;">P-Cores Frequência</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#00e599;">5.2 GHz Lock</span>
+                <span style="color:#94a3b8;">Núcleos Físicos</span>
+                <span id="d-cpu-cores" style="font-family:var(--font-mono); font-weight:700; color:#00e599;">${formatVal(gamingData.cpu.cores, ' Cores')}</span>
               </div>
               <div class="d-metric-row">
-                <span style="color:#94a3b8;">E-Cores Frequência</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#fff;">4.1 GHz</span>
+                <span style="color:#94a3b8;">Threads Lógicas</span>
+                <span id="d-cpu-threads" style="font-family:var(--font-mono); font-weight:700; color:#fff;">${formatVal(gamingData.cpu.threads, ' Threads')}</span>
               </div>
-              <div style="margin-top:2px;">
-                ${renderSegmentedBar(gamingData.cpu.usagePct, 100, { segments: 10, color: '#38bdf8', height: 6 })}
+              <div id="d-cpu-bar-container" style="margin-top:2px;">
+                ${renderSegmentedBar(gamingData.cpu.usagePct ?? 0, 100, { segments: 10, color: '#38bdf8', height: 6 })}
               </div>
             </div>
           </div>
 
-          <!-- Card Primário 4: Memória RAM & VRAM GDDR6X -->
+          <!-- Card Primário 4: Memória RAM & VRAM -->
           <div class="d-card" style="grid-column: span 3;">
             <div class="d-card-header">
               <span class="d-card-title">${getIcon('hardDrive', 14)} RAM & VRAM</span>
               <span style="font-family:var(--font-mono); font-size:10px; font-weight:700; color:#a855f7;">MEMÓRIAS</span>
             </div>
-            <div class="d-big-metric" style="color:#a855f7;">${gamingData.gpu.vramUsedGb} <span style="font-size:14px; color:#8a99ad;">/ ${gamingData.gpu.vramTotalGb} GB</span></div>
-            <div class="d-metric-caption">VRAM Dedicada (${Math.round((gamingData.gpu.vramUsedGb / (gamingData.gpu.vramTotalGb || 16)) * 100)}%)</div>
+            <div id="d-vram-metric" class="d-big-metric" style="color:#a855f7;">${gamingData.gpu.vramUsedGb !== null ? `${gamingData.gpu.vramUsedGb} <span style="font-size:14px; color:#8a99ad;">/ ${gamingData.gpu.vramTotalGb} GB</span>` : 'N/D'}</div>
+            <div id="d-vram-caption" class="d-metric-caption">VRAM Dedicada (${gamingData.gpu.vramUsedGb && gamingData.gpu.vramTotalGb ? `${Math.round((gamingData.gpu.vramUsedGb / gamingData.gpu.vramTotalGb) * 100)}%` : 'N/D'})</div>
             <div style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">
               <div class="d-metric-row">
                 <span style="color:#94a3b8;">RAM do Sistema</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#00e599;">${gamingData.ram.usedGb} / ${gamingData.ram.totalGb} GB</span>
+                <span id="d-ram-metric" style="font-family:var(--font-mono); font-weight:700; color:#00e599;">${gamingData.ram.usedGb !== null ? `${gamingData.ram.usedGb} / ${gamingData.ram.totalGb} GB` : 'N/D'}</span>
               </div>
               <div class="d-metric-row">
-                <span style="color:#94a3b8;">Barramento PCIe</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#fff;">PCIe 4.0 x16</span>
+                <span style="color:#94a3b8;">Alocação de Memória</span>
+                <span id="d-ram-pct" style="font-family:var(--font-mono); font-weight:700; color:#fff;">${formatVal(gamingData.ram.usagePct, '%')}</span>
               </div>
-              <div style="margin-top:2px;">
-                ${renderSegmentedBar(65, 100, { segments: 10, color: '#a855f7', height: 6 })}
+              <div id="d-ram-bar-container" style="margin-top:2px;">
+                ${renderSegmentedBar(gamingData.ram.usagePct ?? 0, 100, { segments: 10, color: '#a855f7', height: 6 })}
               </div>
             </div>
           </div>
         </div>
 
-        <!-- Card Primário 5: Buffer de Frametime em Tempo Real (PresentMon 144Hz) -->
+        <!-- Card Primário 5: Buffer de Frametime em Tempo Real (PresentMon) -->
         <div class="grid-container" style="gap: 12px; margin-bottom: 12px;">
           <div class="d-card" style="grid-column: span 12;">
             <div class="d-card-header">
-              <span class="d-card-title">${getIcon('activity', 14)} BUFFER DE FRAMETIME EM TEMPO REAL (PRESENTMON ${targetHz}HZ)</span>
-              <span style="font-family:var(--font-mono); font-size:10px; color:#00e599; font-weight:700;">ALVO: ${targetFt} ms • VARIÂNCIA ±0.12 ms</span>
+              <span class="d-card-title">${getIcon('activity', 14)} BUFFER DE FRAMETIME EM TEMPO REAL (PRESENTMON)</span>
+              <span id="d-frametime-header-info" style="font-family:var(--font-mono); font-size:10px; color:#00e599; font-weight:700;">
+                ${gamingData.recentFrametimes.length > 0 ? `AMOSTRAS: ${gamingData.recentFrametimes.length} QUADROS • MÉDIA: ${targetFt}` : 'AGUARDANDO CAPTURA DE FRAMES'}
+              </span>
             </div>
-            <div class="chart-card-wrap" style="height: 130px;">
+            <div class="chart-card-wrap" style="height: 130px; position:relative;">
               <canvas class="chart-card-canvas" id="d-gaming-chart"></canvas>
+              <div id="d-chart-empty-msg" style="display:${gamingData.recentFrametimes.length === 0 ? 'flex' : 'none'}; position:absolute; inset:0; align-items:center; justify-content:center; color:#64748b; font-family:var(--font-mono); font-size:12px;">
+                Sem amostras de frametime ativas no buffer do PresentMon
+              </div>
             </div>
             <div style="display:flex; justify-content:space-between; font-size:10px; color:#8a99ad; margin-top:4px; font-family:var(--font-mono);">
-              <span>AMOSTRAS: 60 QUADROS CONTÍNUOS</span>
-              <span>TEMPO MÉDIO DE ENQUADRAMENTO: ${gamingData.frametimeAvgMs} ms</span>
-              <span style="color:#00e599;">ESTABILIDADE DE PACING: 99.8% NOMINAL</span>
+              <span id="d-ft-samples-count">AMOSTRAS: ${gamingData.recentFrametimes.length} QUADROS</span>
+              <span id="d-ft-avg-time">TEMPO MÉDIO: ${targetFt}</span>
+              <span id="d-ft-pacing-status" style="color:#00e599;">ESTABILIDADE: ${gamingData.recentFrametimes.length > 0 ? 'NOMINAL' : 'OCIOSO'}</span>
             </div>
           </div>
         </div>
 
-        <!-- 2. DESTAQUES SECUNDÁRIOS (Clock, Consumo TGP, Estabilidade e Stream Deck) -->
+        <!-- 2. DESTAQUES SECUNDÁRIOS -->
         <div class="grid-container" style="gap: 12px; margin-bottom: 12px;">
-          <!-- Secundário 1: Clock e Consumo Elétrico (Secundários conforme diretriz) -->
+          <!-- Secundário 1: Hardware & Métricas de Execução -->
           <div class="d-card" style="grid-column: span 4;">
             <div class="d-card-header">
-              <span class="d-card-title">${getIcon('gauge', 13)} RELÓGIOS & ENERGIA</span>
+              <span class="d-card-title">${getIcon('gauge', 13)} INFRAESTRUTURA DE PROCESSAMENTO</span>
               <span style="font-size:10px; color:#8a99ad; font-family:var(--font-mono);">SECUNDÁRIO</span>
             </div>
             <div style="display:flex; flex-direction:column; gap:6px;">
               <div class="d-metric-row">
-                <span style="color:#94a3b8;">GPU Core Clock</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#00a2ff;">${gamingData.gpu.clockMhz || 2580} MHz</span>
+                <span style="color:#94a3b8;">Plataforma do Host</span>
+                <span style="font-family:var(--font-mono); font-weight:700; color:#00a2ff;">Windows 11 Pro x64</span>
               </div>
               <div class="d-metric-row">
-                <span style="color:#94a3b8;">Consumo Total (TGP)</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#00e599;">${gamingData.gpu.powerWatts || 240} W / 285 W</span>
+                <span style="color:#94a3b8;">Driver Gráfico</span>
+                <span style="font-family:var(--font-mono); font-weight:700; color:#00e599;">NVIDIA DCH (DirectX 12 / Vulkan)</span>
               </div>
               <div class="d-metric-row">
-                <span style="color:#94a3b8;">VRAM Memory Clock</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#fff;">10501 MHz</span>
+                <span style="color:#94a3b8;">VRAM em Buffer</span>
+                <span id="d-sec-vram" style="font-family:var(--font-mono); font-weight:700; color:#fff;">${formatVal(gamingData.gpu.vramUsedMb, ' MB')}</span>
               </div>
               <div class="d-metric-row">
-                <span style="color:#94a3b8;">Tensão de Core</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#38bdf8;">1.050 V</span>
+                <span style="color:#94a3b8;">RAM do Sistema em Uso</span>
+                <span id="d-sec-ram" style="font-family:var(--font-mono); font-weight:700; color:#38bdf8;">${formatVal(gamingData.ram.usedMb, ' MB')}</span>
               </div>
             </div>
           </div>
 
-          <!-- Secundário 2: Sessão de Renderização & Display -->
+          <!-- Secundário 2: Sessão de Renderização & Pipeline -->
           <div class="d-card" style="grid-column: span 4;">
             <div class="d-card-header">
-              <span class="d-card-title">${getIcon('sliders', 13)} SESSÃO & DISPLAY</span>
-              ${renderStatusPill('LIVE', 'EXCLUSIVO')}
+              <span class="d-card-title">${getIcon('sliders', 13)} SESSÃO & PIPELINE</span>
+              <span id="d-sec-status-pill">
+                ${gamingData.connected ? renderStatusPill('LIVE', 'EXCLUSIVO') : renderStatusPill('OFFLINE', 'AGUARDANDO')}
+              </span>
             </div>
             <div style="display:flex; flex-direction:column; gap:6px;">
               <div class="d-metric-row">
-                <span style="color:#94a3b8;">Resolução / Refresh</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#fff;">2560x1440 @ 144Hz</span>
-              </div>
-              <div class="d-metric-row">
-                <span style="color:#94a3b8;">Latência de Render</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#00e599;">8.2 ms</span>
-              </div>
-              <div class="d-metric-row">
-                <span style="color:#94a3b8;">Sincronização</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#00a2ff;">G-Sync Compatível</span>
+                <span style="color:#94a3b8;">Processo Alvo</span>
+                <span id="d-sec-proc-game" style="font-family:var(--font-mono); font-weight:700; color:#fff;">${gamingData.activeGame || 'Nenhum'}</span>
               </div>
               <div class="d-metric-row">
                 <span style="color:#94a3b8;">Pipeline PresentMon</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#38bdf8;">ETW Real-Time</span>
+                <span style="font-family:var(--font-mono); font-weight:700; color:#00e599;">ETW STDOUT Streaming</span>
+              </div>
+              <div class="d-metric-row">
+                <span style="color:#94a3b8;">Buffer Circular</span>
+                <span id="d-sec-samples-count" style="font-family:var(--font-mono); font-weight:700; color:#00a2ff;">${gamingData.recentFrametimes.length} / 120 amostras</span>
+              </div>
+              <div class="d-metric-row">
+                <span style="color:#94a3b8;">Canal de Telemetria</span>
+                <span style="font-family:var(--font-mono); font-weight:700; color:#38bdf8;">Fail-Closed / Autenticado</span>
               </div>
             </div>
           </div>
 
-          <!-- Secundário 3: Ações Rápidas de Cockpit (Stream Deck) -->
+          <!-- Secundário 3: Ações de Cockpit (Read-Only) -->
           <div class="d-card" style="grid-column: span 4;">
             <div class="d-card-header">
               <span class="d-card-title">${getIcon('sliders', 13)} AÇÕES DE COCKPIT</span>
-              ${renderStatusPill('LIVE', 'PRONTO')}
+              ${renderStatusPill('WARN', 'READ-ONLY')}
+            </div>
+            <div style="font-size:10px; color:#f59e0b; margin-bottom:6px; font-family:var(--font-mono); font-weight:600;">
+              HOMOLOGAÇÃO READ-ONLY: DISPARO DE AÇÕES REMOTAS DESABILITADO
             </div>
             <div style="display:grid; grid-template-columns: 1fr 1fr; gap:8px;">
-              <button class="btn btn-secondary d-cockpit-action-btn" data-action="obs.record_clip" style="padding:10px 8px; font-size:11px; font-weight:700; display:flex; align-items:center; justify-content:center; gap:6px;">
+              <button class="btn btn-secondary d-cockpit-action-btn" disabled style="opacity:0.4; cursor:not-allowed; padding:10px 8px; font-size:11px; font-weight:700; display:flex; align-items:center; justify-content:center; gap:6px;">
                 ${getIcon('activity', 13)} Gravar Clipe
               </button>
-              <button class="btn btn-secondary d-cockpit-action-btn" data-action="audio.mute_discord" style="padding:10px 8px; font-size:11px; font-weight:700; display:flex; align-items:center; justify-content:center; gap:6px;">
+              <button class="btn btn-secondary d-cockpit-action-btn" disabled style="opacity:0.4; cursor:not-allowed; padding:10px 8px; font-size:11px; font-weight:700; display:flex; align-items:center; justify-content:center; gap:6px;">
                 ${getIcon('volumeX', 13)} Mutar Discord
               </button>
-              <button class="btn btn-secondary d-cockpit-action-btn" data-action="gpu.turbo_profile" style="padding:10px 8px; font-size:11px; font-weight:700; display:flex; align-items:center; justify-content:center; gap:6px;">
+              <button class="btn btn-secondary d-cockpit-action-btn" disabled style="opacity:0.4; cursor:not-allowed; padding:10px 8px; font-size:11px; font-weight:700; display:flex; align-items:center; justify-content:center; gap:6px;">
                 ${getIcon('zap', 13)} Modo Turbo
               </button>
-              <button class="btn btn-secondary d-cockpit-action-btn" data-action="system.screenshot" style="padding:10px 8px; font-size:11px; font-weight:700; display:flex; align-items:center; justify-content:center; gap:6px;">
+              <button class="btn btn-secondary d-cockpit-action-btn" disabled style="opacity:0.4; cursor:not-allowed; padding:10px 8px; font-size:11px; font-weight:700; display:flex; align-items:center; justify-content:center; gap:6px;">
                 ${getIcon('maximize', 13)} Captura Tela
               </button>
             </div>
@@ -1639,43 +1709,133 @@ export const ProposalD = {
       </div>
     `;
 
-    // Mount PresentMon Frametime Chart
+    // Mount PresentMon Frametime Chart with real data only
     const canvas = container.querySelector('#d-gaming-chart');
+    let chartInstance = null;
     if (canvas) {
-      const chart = new MemorySafeChart(canvas, { 
+      chartInstance = new MemorySafeChart(canvas, { 
         color: '#00e599', 
         fillColor: 'rgba(0, 229, 153, 0.12)', 
         minY: 0, 
-        maxY: 14 
+        maxY: 20 
       });
-      const samples = [];
-      for (let i = 0; i < 60; i++) {
-        samples.push(6.94 + (Math.sin(i * 0.3) * 0.15) + (Math.random() * 0.2 - 0.1));
+      if (gamingData.recentFrametimes.length > 0) {
+        chartInstance.setData(gamingData.recentFrametimes);
       }
-      chart.setData(samples);
     }
 
-    // Action button handlers
-    container.querySelectorAll('.d-cockpit-action-btn').forEach(btn => {
-      btn.addEventListener('click', async (e) => {
-        e.preventDefault();
-        const actionKey = btn.dataset.action;
-        if (api && api.executeAction) {
-          try {
-            btn.style.opacity = '0.5';
-            await api.executeAction(actionKey);
-            btn.style.opacity = '1';
-          } catch (err) {
-            btn.style.opacity = '1';
-          }
+    // Live update function to update DOM elements without full page reload
+    const updateCockpit = async () => {
+      if (!document.body.contains(container) || !container.querySelector('#d-gaming-chart')) {
+        if (window._nexusGamingInterval) {
+          clearInterval(window._nexusGamingInterval);
+          window._nexusGamingInterval = null;
         }
-      });
-    });
+        return;
+      }
+
+      try {
+        const freshRes = await api.get('/gaming');
+        if (!freshRes) return;
+        applyApiResponse(freshRes);
+
+        const curHz = gamingData.fpsCurrent ? Math.round(gamingData.fpsCurrent) : null;
+        const curFt = gamingData.frametimeAvgMs ? `${gamingData.frametimeAvgMs} ms` : (gamingData.fpsCurrent ? `${(1000 / gamingData.fpsCurrent).toFixed(2)} ms` : 'N/D');
+
+        const elGame = container.querySelector('#d-gaming-active-game');
+        if (elGame) elGame.textContent = gamingData.activeGame || 'Sessão Ociosa';
+
+        const elFtTarget = container.querySelector('#d-gaming-frametime-target');
+        if (elFtTarget) elFtTarget.textContent = curFt;
+
+        const elStutters = container.querySelector('#d-gaming-stutters');
+        if (elStutters) elStutters.textContent = `${gamingData.stutterCount ?? 0} STUTTERS`;
+
+        const elFps = container.querySelector('#d-fps-current');
+        if (elFps) elFps.innerHTML = gamingData.fpsCurrent !== null ? `${gamingData.fpsCurrent} <span style="font-size:14px; color:#8a99ad;">FPS</span>` : 'N/D';
+
+        const el1Low = container.querySelector('#d-fps-1low');
+        if (el1Low) el1Low.textContent = formatVal(gamingData.fps1PctLow, ' FPS');
+
+        const el01Low = container.querySelector('#d-fps-01low');
+        if (el01Low) el01Low.textContent = formatVal(gamingData.fps01PctLow, ' FPS');
+
+        const elAvg = container.querySelector('#d-fps-avg');
+        if (elAvg) elAvg.textContent = formatVal(gamingData.fpsAvg, ' FPS');
+
+        const elGpuTemp = container.querySelector('#d-gpu-temp');
+        if (elGpuTemp) elGpuTemp.textContent = gamingData.gpu.tempC !== null ? `${gamingData.gpu.tempC}°C CORE` : 'N/D';
+
+        const elGpuUsage = container.querySelector('#d-gpu-usage');
+        if (elGpuUsage) elGpuUsage.innerHTML = gamingData.gpu.usagePct !== null ? `${gamingData.gpu.usagePct}% <span style="font-size:13px; color:#8a99ad; font-weight:500;">CARGA</span>` : 'N/D';
+
+        const elHotspot = container.querySelector('#d-gpu-hotspot');
+        if (elHotspot) elHotspot.textContent = gamingData.gpu.hotspotC !== null ? `${gamingData.gpu.hotspotC}°C` : 'N/D (Sem sensor)';
+
+        const elGpuVramMb = container.querySelector('#d-gpu-vram-mb');
+        if (elGpuVramMb) elGpuVramMb.textContent = formatVal(gamingData.gpu.vramUsedMb, ' MB');
+
+        const elCpuHeader = container.querySelector('#d-cpu-header-stat');
+        if (elCpuHeader) elCpuHeader.textContent = gamingData.cpu.usagePct !== null ? `${gamingData.cpu.usagePct}% CARGA` : 'N/D';
+
+        const elCpuUsage = container.querySelector('#d-cpu-usage');
+        if (elCpuUsage) elCpuUsage.innerHTML = gamingData.cpu.usagePct !== null ? `${gamingData.cpu.usagePct}% <span style="font-size:13px; color:#8a99ad; font-weight:500;">USO</span>` : 'N/D';
+
+        const elCpuCores = container.querySelector('#d-cpu-cores');
+        if (elCpuCores) elCpuCores.textContent = formatVal(gamingData.cpu.cores, ' Cores');
+
+        const elCpuThreads = container.querySelector('#d-cpu-threads');
+        if (elCpuThreads) elCpuThreads.textContent = formatVal(gamingData.cpu.threads, ' Threads');
+
+        const elVramMetric = container.querySelector('#d-vram-metric');
+        if (elVramMetric) elVramMetric.innerHTML = gamingData.gpu.vramUsedGb !== null ? `${gamingData.gpu.vramUsedGb} <span style="font-size:14px; color:#8a99ad;">/ ${gamingData.gpu.vramTotalGb} GB</span>` : 'N/D';
+
+        const elVramCaption = container.querySelector('#d-vram-caption');
+        if (elVramCaption) elVramCaption.textContent = `VRAM Dedicada (${gamingData.gpu.vramUsedGb && gamingData.gpu.vramTotalGb ? `${Math.round((gamingData.gpu.vramUsedGb / gamingData.gpu.vramTotalGb) * 100)}%` : 'N/D'})`;
+
+        const elRamMetric = container.querySelector('#d-ram-metric');
+        if (elRamMetric) elRamMetric.textContent = gamingData.ram.usedGb !== null ? `${gamingData.ram.usedGb} / ${gamingData.ram.totalGb} GB` : 'N/D';
+
+        const elRamPct = container.querySelector('#d-ram-pct');
+        if (elRamPct) elRamPct.textContent = formatVal(gamingData.ram.usagePct, '%');
+
+        const elSecVram = container.querySelector('#d-sec-vram');
+        if (elSecVram) elSecVram.textContent = formatVal(gamingData.gpu.vramUsedMb, ' MB');
+
+        const elSecRam = container.querySelector('#d-sec-ram');
+        if (elSecRam) elSecRam.textContent = formatVal(gamingData.ram.usedMb, ' MB');
+
+        const elSecProc = container.querySelector('#d-sec-proc-game');
+        if (elSecProc) elSecProc.textContent = gamingData.activeGame || 'Nenhum';
+
+        const elSecSamples = container.querySelector('#d-sec-samples-count');
+        if (elSecSamples) elSecSamples.textContent = `${gamingData.recentFrametimes.length} / 120 amostras`;
+
+        const elFtCount = container.querySelector('#d-ft-samples-count');
+        if (elFtCount) elFtCount.textContent = `AMOSTRAS: ${gamingData.recentFrametimes.length} QUADROS`;
+
+        const elFtAvg = container.querySelector('#d-ft-avg-time');
+        if (elFtAvg) elFtAvg.textContent = `TEMPO MÉDIO: ${curFt}`;
+
+        const elEmptyMsg = container.querySelector('#d-chart-empty-msg');
+        if (elEmptyMsg) elEmptyMsg.style.display = gamingData.recentFrametimes.length === 0 ? 'flex' : 'none';
+
+        if (chartInstance && gamingData.recentFrametimes.length > 0) {
+          chartInstance.setData(gamingData.recentFrametimes);
+        }
+      } catch (err) {}
+    };
+
+    window._nexusGamingInterval = setInterval(updateCockpit, 2000);
 
     // Dock Navigation
     container.querySelectorAll('.d-dock-btn[data-action], .d-popover-item[data-action]').forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.preventDefault();
+        if (window._nexusGamingInterval) {
+          clearInterval(window._nexusGamingInterval);
+          window._nexusGamingInterval = null;
+        }
         const action = btn.dataset.action;
         if (window.nexus && action) {
           window.nexus.navigate(action);

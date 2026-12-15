@@ -104,6 +104,11 @@ async function run() {
     running = false;
     if (timer) clearTimeout(timer);
     console.log('\n[Windows Agent] Interrompendo coleta de telemetria com segurança...');
+    try {
+      if (agent && typeof agent.stopPresentMon === 'function') {
+        agent.stopPresentMon();
+      }
+    } catch {}
     process.exit(0);
   };
 

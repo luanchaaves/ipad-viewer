@@ -96,8 +96,8 @@ test('Windows Agent — Rejects Stale PresentMon CSV Older Than 5s', async () =>
   const path = await import('node:path');
   const os = await import('node:os');
 
-  const agent = new WindowsAgent();
-  const staleFile = path.resolve(os.tmpdir(), 'nexus_presentmon.csv');
+  const staleFile = path.resolve(os.tmpdir(), 'nexus_presentmon_stale_test.csv');
+  const agent = new WindowsAgent({ csvPath: staleFile });
   const sampleCsv = `Application,ProcessID,msBetweenPresents\nAssettoCorsa.exe,9988,10.0`;
 
   try {
@@ -112,6 +112,40 @@ test('Windows Agent — Rejects Stale PresentMon CSV Older Than 5s', async () =>
   } finally {
     try { fs.unlinkSync(staleFile); } catch {}
   }
+});
+
+test('Windows Agent — PresentMon STDOUT Incremental Streaming & Ring Buffer', () => {
+  const agent = new WindowsAgent();
+  
+  // Simulate header
+  agent._handlePresentMonStdout('Application,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,Dropped,TimeInSeconds,msBetweenPresents\r\n');
+  assert.equal(agent._pmHeaderIndices.ftIdx, 8);
+
+  // Simulate chunked streaming with fragmented lines
+  agent._handlePresentMonStdout('cs2.exe,18116,0x1234,DXGI,0,0,0,1.000,6.9\r\ncs2.exe,18116,0x1234,DXGI,0,0,0,1.007,7.');
+  assert.equal(agent.recentFrametimes.length, 1);
+  assert.equal(agent.recentFrametimes[0], 6.9);
+
+  // Send rest of fragmented line + another line
+  agent._handlePresentMonStdout('1\r\ncs2.exe,18116,0x1234,DXGI,0,0,0,1.014,6.8\r\n');
+  assert.equal(agent.recentFrametimes.length, 3);
+  assert.equal(agent.recentFrametimes[1], 7.1);
+  assert.equal(agent.recentFrametimes[2], 6.8);
+
+  // Ensure ring buffer caps at 120 samples
+  for (let i = 0; i < 150; i++) {
+    agent._handlePresentMonStdout(`cs2.exe,18116,0x1234,DXGI,0,0,0,${i}.0,6.95\r\n`);
+  }
+  assert.equal(agent.recentFrametimes.length, 120);
+
+  // Validate stats calculation
+  agent.currentGame = 'Counter-Strike 2';
+  const metrics = agent.capturePresentMonMetrics();
+  assert.ok(metrics);
+  assert.equal(metrics.activeGame, 'Counter-Strike 2');
+  assert.equal(metrics.source, 'presentmon_live_stdout');
+  assert.ok(metrics.fpsAvg > 0);
+  assert.equal(metrics.sampleCount, 120);
 });
 
 test('Windows Agent — Concurrent Heartbeat Overlap Prevention', async () => {

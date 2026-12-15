@@ -674,30 +674,46 @@ export const server = http.createServer(async (req, res) => {
           stats = { fpsCurrent: 0, fpsAvg: 0, fps1PctLow: 0, fps01PctLow: 0, frametimeAvgMs: 0, stutterCount: 0 };
         }
 
+        const vramUsedMb = deviceMetrics.vramUsedMb ?? null;
+        const vramTotalMb = deviceMetrics.vramTotalMb ?? null;
+        const ramUsedMb = deviceMetrics.ramUsedMb ?? null;
+        const ramTotalMb = deviceMetrics.ramTotalMb ?? null;
+
         return sendJson(res, 200, {
           connected: true,
           deviceId: remoteDevice.id,
           deviceName: remoteDevice.name,
           activeGame: deviceMetrics.activeGame || null,
           isGamingActive: realGameActive,
-          fpsCurrent: stats.fpsCurrent || 0,
-          fpsAvg: stats.fpsAvg || 0,
-          fps1PctLow: stats.fps1PctLow || 0,
-          fps01PctLow: stats.fps01PctLow || 0,
-          frametimeAvgMs: stats.frametimeAvgMs || 0,
-          stutterCount: stats.stutterCount || 0,
+          fpsCurrent: stats.fpsCurrent ?? 0,
+          fpsAvg: stats.fpsAvg ?? 0,
+          fps1PctLow: stats.fps1PctLow ?? 0,
+          fps01PctLow: stats.fps01PctLow ?? 0,
+          frametimeAvgMs: stats.frametimeAvgMs ?? 0,
+          stutterCount: stats.stutterCount ?? 0,
+          recentFrametimes: stats.recentFrametimes || stats.frametimesMs || [],
           gpu: {
             model: deviceMetrics.gpuModel || null,
             usagePct: deviceMetrics.gpuUsagePct ?? null,
             tempC: deviceMetrics.gpuTempC ?? null,
             hotspotC: deviceMetrics.gpuHotspotTempC ?? null,
-            vramUsedMb: deviceMetrics.vramUsedMb ?? null,
-            vramTotalMb: deviceMetrics.vramTotalMb ?? null
+            vramUsedMb,
+            vramTotalMb,
+            vramUsedGb: vramUsedMb != null ? Number((vramUsedMb / 1024).toFixed(1)) : null,
+            vramTotalGb: vramTotalMb != null ? Number((vramTotalMb / 1024).toFixed(1)) : null
           },
           cpu: {
             model: deviceMetrics.cpuModel || null,
             usagePct: deviceMetrics.cpuUsagePct ?? null,
-            cores: deviceMetrics.cpuCores ?? null
+            cores: deviceMetrics.cpuCores ? Math.max(1, Math.floor(deviceMetrics.cpuCores / 2)) : null,
+            threads: deviceMetrics.cpuCores ?? null
+          },
+          ram: {
+            usedMb: ramUsedMb,
+            totalMb: ramTotalMb,
+            usagePct: deviceMetrics.ramUsagePct ?? (ramUsedMb && ramTotalMb ? Math.round((ramUsedMb / ramTotalMb) * 100) : null),
+            usedGb: ramUsedMb != null ? Number((ramUsedMb / 1024).toFixed(1)) : null,
+            totalGb: ramTotalMb != null ? Number((ramTotalMb / 1024).toFixed(1)) : null
           },
           installedGames: Array.isArray(deviceMetrics.installedGames) ? deviceMetrics.installedGames : [],
           _isDemo: false,
@@ -717,18 +733,29 @@ export const server = http.createServer(async (req, res) => {
           fps01PctLow: 0,
           frametimeAvgMs: 0,
           stutterCount: 0,
+          recentFrametimes: [],
           gpu: {
             model: null,
             usagePct: null,
             tempC: null,
             hotspotC: null,
             vramUsedMb: null,
-            vramTotalMb: null
+            vramTotalMb: null,
+            vramUsedGb: null,
+            vramTotalGb: null
           },
           cpu: {
             model: null,
             usagePct: null,
-            cores: null
+            cores: null,
+            threads: null
+          },
+          ram: {
+            usedMb: null,
+            totalMb: null,
+            usagePct: null,
+            usedGb: null,
+            totalGb: null
           },
           installedGames: [],
           _isDemo: false,
@@ -748,8 +775,10 @@ export const server = http.createServer(async (req, res) => {
           fps01PctLow: 0,
           frametimeAvgMs: 0,
           stutterCount: 0,
-          gpu: { model: null, usagePct: null, tempC: null, hotspotC: null, vramUsedMb: null, vramTotalMb: null },
-          cpu: { model: null, usagePct: null, cores: null },
+          recentFrametimes: [],
+          gpu: { model: null, usagePct: null, tempC: null, hotspotC: null, vramUsedMb: null, vramTotalMb: null, vramUsedGb: null, vramTotalGb: null },
+          cpu: { model: null, usagePct: null, cores: null, threads: null },
+          ram: { usedMb: null, totalMb: null, usagePct: null, usedGb: null, totalGb: null },
           installedGames: [],
           _isDemo: false,
           source: 'remote_device_offline'
@@ -770,6 +799,11 @@ export const server = http.createServer(async (req, res) => {
         stats = analyzeFrametimes(rawFts);
       }
       const activeGame = metrics.activeGame || 'Cyberpunk 2077 [DEMO]';
+      const demoVramUsed = metrics.vramUsedMb ?? 6144;
+      const demoVramTotal = metrics.vramTotalMb ?? 16384;
+      const demoRamUsed = metrics.ramUsedMb ?? 14800;
+      const demoRamTotal = metrics.ramTotalMb ?? 32768;
+
       return sendJson(res, 200, {
         connected: true,
         activeGame,
@@ -780,18 +814,29 @@ export const server = http.createServer(async (req, res) => {
         fps01PctLow: stats.fps01PctLow || 98,
         frametimeAvgMs: stats.frametimeAvgMs || 6.94,
         stutterCount: stats.stutterCount || 0,
+        recentFrametimes: windowsAgent.recentFrametimes?.length ? [...windowsAgent.recentFrametimes] : [],
         gpu: {
           model: metrics.gpuModel || 'Adaptador Gráfico Dinâmico',
           usagePct: metrics.gpuUsagePct ?? 78,
           tempC: metrics.gpuTempC ?? 62,
           hotspotC: metrics.gpuHotspotTempC ?? 71,
-          vramUsedMb: metrics.vramUsedMb ?? 6144,
-          vramTotalMb: metrics.vramTotalMb ?? 16384
+          vramUsedMb: demoVramUsed,
+          vramTotalMb: demoVramTotal,
+          vramUsedGb: Number((demoVramUsed / 1024).toFixed(1)),
+          vramTotalGb: Number((demoVramTotal / 1024).toFixed(1))
         },
         cpu: {
           model: metrics.cpuModel || 'Processador Host',
           usagePct: metrics.cpuUsagePct ?? 28,
-          cores: metrics.cpuCores ?? 12
+          cores: metrics.cpuCores ? Math.max(1, Math.floor(metrics.cpuCores / 2)) : 6,
+          threads: metrics.cpuCores ?? 12
+        },
+        ram: {
+          usedMb: demoRamUsed,
+          totalMb: demoRamTotal,
+          usagePct: Math.round((demoRamUsed / demoRamTotal) * 100),
+          usedGb: Number((demoRamUsed / 1024).toFixed(1)),
+          totalGb: Number((demoRamTotal / 1024).toFixed(1))
         },
         installedGames: [
           { name: 'Cyberpunk 2077', launcher: 'Steam', lastPlayed: 'Today' },

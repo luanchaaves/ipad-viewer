@@ -2,7 +2,7 @@ import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
-import { execSync } from 'node:child_process';
+import { execSync, spawn } from 'node:child_process';
 import { analyzeFrametimes, parsePresentMonCsv } from '../../../packages/gaming-engine/src/index.js';
 
 /**
@@ -11,12 +11,15 @@ import { analyzeFrametimes, parsePresentMonCsv } from '../../../packages/gaming-
  * When real sensors or PresentMon are unavailable, returns null instead of fabricated values.
  */
 export class WindowsAgent {
-  constructor({ nexusUrl = 'http://localhost:3000', deviceId = 'pc-gamer-win11', apiKey = null } = {}) {
+  constructor({ nexusUrl = 'http://localhost:3000', deviceId = 'pc-gamer-win11', apiKey = null, csvPath = null, presentMonPath = null } = {}) {
     this.nexusUrl = nexusUrl;
     this.deviceId = deviceId;
     this.apiKey = apiKey;
+    this.csvPath = csvPath || path.resolve(os.tmpdir(), 'nexus_presentmon.csv');
+    this.presentMonPath = presentMonPath || process.env.PRESENTMON_PATH || null;
     this.foregroundApp = null;
     this.currentGame = null;
+    this.currentGameExe = null;
     this.recentFrametimes = [];
     this.cachedGpu = null;
     this.lastCpuTicks = this._getCpuTicks();
@@ -26,6 +29,10 @@ export class WindowsAgent {
     this._server = null;
     this._serverPort = null;
     this._isHeartbeating = false;
+    this.presentMonProc = null;
+    this.presentMonTargetExe = null;
+    this._pmStdoutBuffer = '';
+    this._pmHeaderIndices = null;
   }
 
   _getCpuTicks() {
@@ -134,6 +141,165 @@ export class WindowsAgent {
   }
 
   /**
+   * Resolve PresentMon Binary Path
+   */
+  getPresentMonPath() {
+    if (this.presentMonPath && fs.existsSync(this.presentMonPath)) {
+      return this.presentMonPath;
+    }
+    const candidates = [
+      process.env.PRESENTMON_PATH,
+      'C:\\Tools\\PresentMon\\PresentMon.exe',
+      'C:\\Program Files\\PresentMon\\PresentMon.exe'
+    ].filter(Boolean);
+
+    for (const c of candidates) {
+      if (fs.existsSync(c)) {
+        this.presentMonPath = c;
+        return c;
+      }
+    }
+
+    if (os.platform() === 'win32') {
+      try {
+        const out = execSync('where PresentMon.exe', { encoding: 'utf8', timeout: 1000, stdio: ['pipe', 'pipe', 'ignore'] }).trim();
+        const first = out.split(/\r?\n/)[0]?.trim();
+        if (first && fs.existsSync(first)) {
+          this.presentMonPath = first;
+          return first;
+        }
+      } catch {}
+    }
+
+    return null;
+  }
+
+  /**
+   * Start Live PresentMon Child Process Stream
+   */
+  startPresentMon(gameExe) {
+    if (os.platform() !== 'win32' || !gameExe) return false;
+
+    // If already tracking this game, keep existing process
+    if (this.presentMonProc && this.presentMonTargetExe === gameExe) {
+      return true;
+    }
+
+    // Stop any existing process before starting a new target
+    this.stopPresentMon();
+
+    const pmBin = this.getPresentMonPath();
+    if (!pmBin) {
+      return false;
+    }
+
+    try {
+      this._pmStdoutBuffer = '';
+      this._pmHeaderIndices = null;
+      this.recentFrametimes = [];
+
+      const args = [
+        '--process_name', gameExe,
+        '--output_stdout',
+        '--v1_metrics',
+        '--no_console_stats'
+      ];
+
+      const proc = spawn(pmBin, args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true
+      });
+
+      this.presentMonProc = proc;
+      this.presentMonTargetExe = gameExe;
+
+      proc.stdout.on('data', (chunk) => {
+        this._handlePresentMonStdout(chunk.toString('utf8'));
+      });
+
+      proc.on('error', () => {
+        if (this.presentMonProc === proc) {
+          this.presentMonProc = null;
+          this.presentMonTargetExe = null;
+        }
+      });
+
+      proc.on('exit', () => {
+        if (this.presentMonProc === proc) {
+          this.presentMonProc = null;
+          this.presentMonTargetExe = null;
+        }
+      });
+
+      return true;
+    } catch {
+      this.presentMonProc = null;
+      this.presentMonTargetExe = null;
+      return false;
+    }
+  }
+
+  /**
+   * Stop Live PresentMon Process
+   */
+  stopPresentMon() {
+    if (this.presentMonProc) {
+      try {
+        const pid = this.presentMonProc.pid;
+        this.presentMonProc.kill('SIGTERM');
+        if (os.platform() === 'win32' && pid) {
+          try {
+            execSync(`taskkill /F /PID ${pid}`, { stdio: 'ignore', timeout: 1000 });
+          } catch {}
+        }
+      } catch {}
+      this.presentMonProc = null;
+      this.presentMonTargetExe = null;
+    }
+    this._pmStdoutBuffer = '';
+    this._pmHeaderIndices = null;
+  }
+
+  /**
+   * Handle Incremental PresentMon STDOUT Chunks
+   */
+  _handlePresentMonStdout(chunk) {
+    this._pmStdoutBuffer += chunk;
+    const lines = this._pmStdoutBuffer.split(/\r?\n/);
+    this._pmStdoutBuffer = lines.pop() || '';
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+
+      if (trimmed.toLowerCase().includes('application') && (trimmed.toLowerCase().includes('msbetweenpresents') || trimmed.toLowerCase().includes('frametime') || trimmed.toLowerCase().includes('processid'))) {
+        const headers = trimmed.split(',').map(h => h.trim().toLowerCase());
+        this._pmHeaderIndices = {
+          appIdx: headers.findIndex(h => h.includes('application') || h.includes('process')),
+          ftIdx: headers.findIndex(h => h.includes('msbetweenpresents') || h.includes('msbetweendisplaychange') || h.includes('frametime') || h.includes('dt'))
+        };
+        continue;
+      }
+
+      if (trimmed.startsWith('//') || trimmed.startsWith('warning:') || trimmed.startsWith('error:')) {
+        continue;
+      }
+
+      const cols = trimmed.split(',').map(c => c.trim());
+      const ftIdx = (this._pmHeaderIndices && this._pmHeaderIndices.ftIdx !== -1) ? this._pmHeaderIndices.ftIdx : 8;
+      if (cols.length > ftIdx) {
+        const ft = parseFloat(cols[ftIdx]);
+        if (!isNaN(ft) && ft > 0 && ft < 1000) {
+          this.recentFrametimes.push(ft);
+          if (this.recentFrametimes.length > 120) {
+            this.recentFrametimes.shift();
+          }
+        }
+      }
+    }
+  }
+
+  /**
    * Query Running Processes for Known Game Executables
    */
   detectActiveGame() {
@@ -153,14 +319,16 @@ export class WindowsAgent {
           const baseName = g.proc.replace(/\.exe$/i, '').toLowerCase();
           if (stdout.includes(baseName)) {
             this.currentGame = g.name;
+            this.currentGameExe = g.proc;
             return g.name;
           }
         }
       } catch {}
     }
 
-    // In non-Windows or when no game process matches:
-    return this.currentGame;
+    this.currentGame = null;
+    this.currentGameExe = null;
+    return null;
   }
 
   /**
@@ -169,27 +337,52 @@ export class WindowsAgent {
    * Returns null if PresentMon is not running or unavailable.
    */
   capturePresentMonMetrics() {
-    if (os.platform() === 'win32') {
-      try {
-        const checkCmd = 'powershell -NoProfile -Command "Get-Process -Name *PresentMon* -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id"';
-        const pid = execSync(checkCmd, { timeout: 1500, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
-        if (pid) {
-          const tempFile = path.resolve(os.tmpdir(), 'nexus_presentmon.csv');
-          if (fs.existsSync(tempFile)) {
-            const stats = fs.statSync(tempFile);
-            const ageMs = Date.now() - stats.mtimeMs;
-            // Reject stale CSV (must be modified within the last 5000ms by an active capture)
-            if (ageMs <= 5000) {
-              const csv = fs.readFileSync(tempFile, 'utf8');
-              return this.ingestPresentMonCsv(csv);
-            }
-          }
-        }
-      } catch {}
+    if (os.platform() !== 'win32') {
+      this.recentFrametimes = [];
+      return null;
     }
 
-    // Reject stale data and invalidate cache when PresentMon is inactive or CSV is stale
-    this.recentFrametimes = [];
+    // Lifecycle: If a game is active, ensure PresentMon is streaming
+    if (this.currentGameExe) {
+      if (!this.presentMonProc || this.presentMonTargetExe !== this.currentGameExe) {
+        this.startPresentMon(this.currentGameExe);
+      }
+    } else if (!this.currentGame) {
+      if (this.presentMonProc) {
+        this.stopPresentMon();
+      }
+      this.recentFrametimes = [];
+      return null;
+    }
+
+    // 1. Live stream samples from PresentMon STDOUT
+    if (this.recentFrametimes && this.recentFrametimes.length > 0) {
+      const stats = analyzeFrametimes(this.recentFrametimes);
+      return {
+        activeGame: this.currentGame,
+        ...stats,
+        sampleCount: this.recentFrametimes.length,
+        recentFrametimes: [...this.recentFrametimes],
+        source: 'presentmon_live_stdout',
+        timestamp: new Date().toISOString()
+      };
+    }
+
+    // 2. Safe fallback for external non-locked CSV (e.g. offline testing or separate logger)
+    try {
+      const targetFile = this.csvPath;
+      if (fs.existsSync(targetFile)) {
+        const stats = fs.statSync(targetFile);
+        const ageMs = Date.now() - stats.mtimeMs;
+        // Reject stale CSV (must be modified within the last 5000ms by an active capture)
+        if (ageMs <= 5000) {
+          const csv = fs.readFileSync(targetFile, 'utf8');
+          return this.ingestPresentMonCsv(csv);
+        }
+      }
+    } catch {}
+
+    // Invalidate and return null when no valid samples are available
     return null;
   }
 
@@ -244,6 +437,8 @@ export class WindowsAgent {
     return {
       activeGame: this.currentGame,
       ...parsed.stats,
+      sampleCount: parsed.sampleCount,
+      recentFrametimes: [...parsed.frametimesMs],
       source: 'presentmon_etw_csv',
       timestamp: new Date().toISOString()
     };
@@ -257,6 +452,8 @@ export class WindowsAgent {
     return {
       activeGame: this.currentGame,
       ...stats,
+      sampleCount: frametimesMs.length,
+      recentFrametimes: [...frametimesMs],
       source: 'frametime_ingestion',
       timestamp: new Date().toISOString()
     };
