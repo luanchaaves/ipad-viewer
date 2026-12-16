@@ -8,7 +8,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PWA_ROOT = path.resolve(__dirname, '../../web-pwa');
 
 // Engines & Security
-import { ROLES, validateActionPayload, validateAiEvent, NEXUS_MODES, getNexusMode, INTEGRATION_STATUS } from '../../../packages/contracts/src/index.js';
+import { ROLES, validateActionPayload, validateAiEvent, NEXUS_MODES, getNexusMode, INTEGRATION_STATUS, TELEMETRY_SOURCES } from '../../../packages/contracts/src/index.js';
 import { signToken, verifyToken, hasRole, createAuditEntry, RateLimiter, SECURITY_HEADERS, sanitizeLog, verifyPassword, hashPassword } from '../../../packages/security/src/index.js';
 import { calculateHealthScore, HealthCheckScheduler } from '../../../packages/monitoring-engine/src/index.js';
 import { analyzeFrametimes } from '../../../packages/gaming-engine/src/index.js';
@@ -29,6 +29,7 @@ import { WindowsAgent } from '../../../agents/windows/src/index.js';
 import { ObsWebSocketClient } from '../../../integrations/obs/src/index.js';
 
 const PORT = process.env.PORT || 3000;
+const HOST = process.env.HOST || '127.0.0.1';
 const mode = getNexusMode();
 const isMock = mode === NEXUS_MODES.DEMO || mode === NEXUS_MODES.TEST;
 
@@ -48,13 +49,18 @@ const proxmox = new ProxmoxAdapter({
   isMock,
   nodes: proxmoxNodes.length > 0 ? proxmoxNodes : undefined,
   host: process.env.PROXMOX_HOST,
-  token: process.env.PROXMOX_TOKEN
+  token: process.env.PROXMOX_TOKEN,
+  tokenId: process.env.PROXMOX_TOKEN_ID,
+  tokenSecret: process.env.PROXMOX_TOKEN_SECRET,
+  allowInsecureTls: process.env.PROXMOX_INSECURE_TLS === 'true' || process.env.NEXUS_TLS_REJECT_UNAUTHORIZED === 'false'
 });
 const unifi = new UniFiAdapter({
   isMock,
-  controllerUrl: process.env.UNIFI_CONTROLLER_URL,
+  controllerUrl: process.env.UNIFI_CONTROLLER_URL || process.env.UNIFI_HOST,
   username: process.env.UNIFI_USER,
-  password: process.env.UNIFI_PASSWORD
+  password: process.env.UNIFI_PASSWORD,
+  site: process.env.UNIFI_SITE || 'default',
+  allowInsecureTls: process.env.UNIFI_INSECURE_TLS === 'true' || process.env.NEXUS_TLS_REJECT_UNAUTHORIZED === 'false'
 });
 const github = new GitHubAdapter({
   isMock,
@@ -425,6 +431,7 @@ export const server = http.createServer(async (req, res) => {
         criticalIncidentsCount: activeIncidents.filter(i => i.severity === 'P1_CRITICAL').length,
         aiAgentsActive: aiStats.activeAgents,
         lastBackup,
+        telemetrySource: isMock ? TELEMETRY_SOURCES.DEMO : (nodes.every(n => n.source === TELEMETRY_SOURCES.LIVE_API) ? TELEMETRY_SOURCES.LIVE_API : TELEMETRY_SOURCES.LIVE_PROBE),
         currentTime: new Date().toISOString()
       });
     }
@@ -457,6 +464,11 @@ export const server = http.createServer(async (req, res) => {
         drifts,
         findings: findings.data || null,
         backups: backups.data || [],
+        telemetrySources: {
+          pveV1: nodes.find(n => n.node === 'pve-v1')?.source || TELEMETRY_SOURCES.UNAVAILABLE,
+          pve01: nodes.find(n => n.node === 'pve-01')?.source || TELEMETRY_SOURCES.UNAVAILABLE,
+          baseline: TELEMETRY_SOURCES.HISTORICAL
+        },
         futureNode: {
           name: 'nexus-core (Proxmox 03)',
           status: 'PENDING_HARDWARE_PSU',
@@ -467,7 +479,8 @@ export const server = http.createServer(async (req, res) => {
             ram: '16GB DDR4',
             storage: '512GB NVMe SSD',
             plannedPort: 'US-16-150W Port 6'
-          }
+          },
+          source: TELEMETRY_SOURCES.HISTORICAL
         }
       });
     }
@@ -486,7 +499,8 @@ export const server = http.createServer(async (req, res) => {
           devices: [],
           segments: [],
           metrics: null,
-          error: 'UniFi Controller unconfigured in production environment'
+          error: 'UniFi Controller unconfigured in production environment',
+          telemetrySource: TELEMETRY_SOURCES.UNAVAILABLE
         });
       }
 
@@ -501,7 +515,8 @@ export const server = http.createServer(async (req, res) => {
         topology,
         devices,
         segments,
-        metrics
+        metrics,
+        telemetrySource: metrics.source || (isMock ? TELEMETRY_SOURCES.DEMO : TELEMETRY_SOURCES.LIVE_PROBE)
       });
     }
 
@@ -1534,7 +1549,7 @@ export const server = http.createServer(async (req, res) => {
 
 // Auto-start server if executed directly
 if (process.env.NODE_ENV !== 'test') {
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`[NEXUS Core API] Listening on http://0.0.0.0:${PORT}`);
+  server.listen(PORT, HOST, () => {
+    console.log(`[NEXUS Core API] Listening on http://${HOST}:${PORT}`);
   });
 }

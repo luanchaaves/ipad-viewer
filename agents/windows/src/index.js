@@ -766,6 +766,9 @@ export class WindowsAgent {
   stopServer() {
     return new Promise((resolve) => {
       if (this._server) {
+        if (typeof this._server.closeAllConnections === 'function') {
+          this._server.closeAllConnections();
+        }
         this._server.close(() => {
           this._server = null;
           this._serverPort = null;

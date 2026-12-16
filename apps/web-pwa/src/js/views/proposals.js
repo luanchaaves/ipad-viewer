@@ -1016,11 +1016,12 @@ export const ProposalD = {
         const m = netRes.value.metrics || {};
         networkInfo = {
           throughput: m.throughput || (netRes.value.throughputGbps !== undefined ? `${netRes.value.throughputGbps} Gbps` : '1.0 Gbps'),
-          latency: m.internetLatencyMs !== undefined ? `${m.internetLatencyMs} ms` : (netRes.value.latencyMs !== undefined ? `${netRes.value.latencyMs} ms` : 'N/D'),
-          clients: m.apClients ?? netRes.value.clientsCount ?? 18,
+          latency: m.internetLatencyMs != null ? `${m.internetLatencyMs} ms` : (netRes.value.latencyMs != null ? `${netRes.value.latencyMs} ms` : 'N/D'),
+          clients: m.apClients != null ? m.apClients : (netRes.value.clientsCount != null ? netRes.value.clientsCount : 'N/D'),
           gateway: m.gatewayModel || 'USG-3P',
-          poeWatts: m.switchPoEUsageWatts !== undefined ? `${m.switchPoEUsageWatts}W` : '38.4W',
+          poeWatts: m.switchPoEUsageWatts != null ? `${m.switchPoEUsageWatts}W` : 'N/D',
           segmentsCount: netRes.value.segments?.length || 5,
+          source: netRes.value.telemetrySource || m.source || 'LIVE_PROBE',
           _isDemo: Boolean(netRes.value._isDemo)
         };
       }
@@ -1097,8 +1098,8 @@ export const ProposalD = {
             <div class="d-metric-caption">Nós Proxmox Independentes</div>
             <div style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">
               ${(infraNodes.length > 0 ? infraNodes : [
-                { node: 'pve-v1', ip: 'LAN', cpu: 0.14, mem: 14604926976, status: 'online' },
-                { node: 'pve-01', ip: 'LAN', cpu: 0.18, mem: 8589934592, status: 'online' }
+                { node: 'pve-v1', ip: 'LAN', cpu: null, mem: null, status: 'online' },
+                { node: 'pve-01', ip: 'LAN', cpu: null, mem: null, status: 'online' }
               ]).map(n => {
                 const cpuStr = n.cpu !== null && n.cpu !== undefined ? `CPU ${Math.round(n.cpu * 100)}%` : 'CPU N/D';
                 const memGb = n.mem ? `${(n.mem / (1024 * 1024 * 1024)).toFixed(1)} GB` : 'RAM N/D';
@@ -1140,10 +1141,10 @@ export const ProposalD = {
           <div class="d-card">
             <div class="d-card-header">
               <span class="d-card-title">${getIcon('wifi', 14)} REDE UNIFI</span>
-              ${networkInfo._isDemo ? renderStatusPill('DEMO', 'SDN SIMULADA') : renderStatusPill('LIVE', 'GATEWAY ATIVO')}
+              ${networkInfo._isDemo ? renderStatusPill('DEMO', 'SDN SIMULADA') : (networkInfo.source === 'LIVE_API' ? renderStatusPill('LIVE', 'GATEWAY ATIVO') : renderStatusPill('LIVE', 'TCP PROBE'))}
             </div>
             <div class="d-big-metric">${networkInfo.throughput}</div>
-            <div class="d-metric-caption">Gateway ${networkInfo.gateway || 'USG-3P'} • ${networkInfo.clients} Clientes</div>
+            <div class="d-metric-caption">Gateway ${networkInfo.gateway || 'USG-3P'} • ${networkInfo.clients !== 'N/D' ? `${networkInfo.clients} Clientes` : 'Clientes N/D'}</div>
             <div style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">
               <div class="d-metric-row">
                 <span style="color:#94a3b8;">Latência WAN</span>
@@ -1151,15 +1152,11 @@ export const ProposalD = {
               </div>
               <div class="d-metric-row">
                 <span style="color:#94a3b8;">Switches & APs</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#fff;">US-16 (${networkInfo.poeWatts || '38.4W'}) • U7-LR</span>
+                <span style="font-family:var(--font-mono); font-weight:700; color:#fff;">US-16 (${networkInfo.poeWatts || 'N/D'}) • U7-LR</span>
               </div>
               <div class="d-metric-row">
                 <span style="color:#94a3b8;">VLANs Isoladas</span>
                 <span style="font-family:var(--font-mono); font-weight:700; color:#00e599;">${networkInfo.segmentsCount || 5} Segmentos</span>
-              </div>
-            </div>
-          </div>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#00e599;">4 Segmentos</span>
               </div>
             </div>
           </div>

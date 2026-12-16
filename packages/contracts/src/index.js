@@ -53,6 +53,15 @@ export const HEALTH_STATUS = {
   MAINTENANCE: 'MAINTENANCE'
 };
 
+// Telemetry Provenance & Operational Sources
+export const TELEMETRY_SOURCES = {
+  LIVE_API: 'LIVE_API',         // Authenticated live hypervisor / SDN controller query
+  LIVE_PROBE: 'LIVE_PROBE',     // Non-authenticated live TCP/HTTP reachability & latency
+  HISTORICAL: 'HISTORICAL',     // Verified static baseline / audit documentation
+  DEMO: 'DEMO',                 // Isolated synthetic simulation fixture
+  UNAVAILABLE: 'UNAVAILABLE'    // Unreachable / unconfigured / timed out
+};
+
 // Incident Severities
 export const INCIDENT_SEVERITY = {
   P1_CRITICAL: 'P1_CRITICAL',

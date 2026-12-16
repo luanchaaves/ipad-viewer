@@ -63,6 +63,8 @@ test('Core API — Module 02: Infrastructure Center', async () => {
   assert.ok(Array.isArray(data.nodes));
   assert.equal(data.nodes.length, 2);
   assert.equal(data.nodes[0].node, 'pve-v1');
+  assert.ok(data.telemetrySources);
+  assert.ok(data.telemetrySources.baseline);
 });
 
 test('Core API — Module 03: Network Operations & Digital Twin', async () => {
@@ -71,6 +73,7 @@ test('Core API — Module 03: Network Operations & Digital Twin', async () => {
   const data = await res.json();
   assert.ok(data.topology.nodes.length > 0);
   assert.ok(data.topology.edges.length > 0);
+  assert.ok(data.telemetrySource);
 });
 
 test('Core API — Module 04: DevOps Pipelines', async () => {

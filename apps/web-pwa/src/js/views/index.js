@@ -154,33 +154,27 @@ export const Views = {
       const v1Node = nodesData.find(n => n.node === 'pve-v1') || {
         node: 'pve-v1',
         status: 'online',
-        cpu: 0.14,
-        mem: 14604926976,
-        maxmem: 16133980160,
+        cpu: null,
+        mem: null,
+        maxmem: null,
         hardware: { model: 'Positivo Master C6300', cpuModel: 'Intel Core i5-10400T CPU @ 2.00GHz (6C/12T)' },
-        workloads: [
-          { vmid: 101, name: 'roboledpartner.com.br', status: 'running', mem: 13100000000 },
-          { vmid: 103, name: 'ubuntu (UniFi Controller)', status: 'running', mem: 1288490188 }
-        ]
+        workloads: []
       };
 
       const pve01Node = nodesData.find(n => n.node === 'pve-01') || {
         node: 'pve-01',
         status: 'online',
-        cpu: 0.18,
-        mem: 8589934592,
-        maxmem: 17179869184,
+        cpu: null,
+        mem: null,
+        maxmem: null,
         hardware: { model: 'Homelab SFF Host', cpuModel: 'Intel Core i5-4570 @ 3.20GHz (4C/4T)' },
-        workloads: [
-          { vmid: 101, name: 'erp-estetica (Bruno Wash)', status: 'running', mem: 5120000000 },
-          { vmid: 100, name: 'lab-pessoal', status: 'running', mem: 3435973836 }
-        ]
+        workloads: []
       };
 
-      const v1CpuPct = v1Node.cpu !== null ? Math.round(v1Node.cpu * 100) : 'N/D';
-      const v1MemPct = v1Node.mem && v1Node.maxmem ? ((v1Node.mem / v1Node.maxmem) * 100).toFixed(1) : 'N/D';
-      const pve01CpuPct = pve01Node.cpu !== null ? Math.round(pve01Node.cpu * 100) : 'N/D';
-      const pve01MemPct = pve01Node.mem && pve01Node.maxmem ? ((pve01Node.mem / pve01Node.maxmem) * 100).toFixed(1) : 'N/D';
+      const v1CpuPct = v1Node.cpu !== null && v1Node.cpu !== undefined ? `${Math.round(v1Node.cpu * 100)}%` : 'N/D';
+      const v1MemPct = v1Node.mem && v1Node.maxmem ? `${((v1Node.mem / v1Node.maxmem) * 100).toFixed(1)}%` : 'N/D';
+      const pve01CpuPct = pve01Node.cpu !== null && pve01Node.cpu !== undefined ? `${Math.round(pve01Node.cpu * 100)}%` : 'N/D';
+      const pve01MemPct = pve01Node.mem && pve01Node.maxmem ? `${((pve01Node.mem / pve01Node.maxmem) * 100).toFixed(1)}%` : 'N/D';
 
       container.innerHTML = `
         <div class="grid-container">
@@ -279,9 +273,9 @@ export const Views = {
     title: 'NOC & Digital Twin',
     render: async (container, api) => {
       let netMetrics = {
-        wanLatency: '8.1 ms',
-        poeWatts: '38.4 W',
-        clients: 18,
+        wanLatency: 'N/D',
+        poeWatts: 'N/D',
+        clients: 'N/D',
         gatewayModel: 'USG-3P',
         apModel: 'U7-LR'
       };
@@ -289,9 +283,9 @@ export const Views = {
         try {
           const res = await api.get('/network');
           if (res && res.metrics) {
-            netMetrics.wanLatency = `${res.metrics.internetLatencyMs || 8.1} ms`;
-            netMetrics.poeWatts = `${res.metrics.switchPoEUsageWatts || 38.4} W`;
-            netMetrics.clients = res.metrics.apClients ?? 18;
+            netMetrics.wanLatency = res.metrics.internetLatencyMs != null ? `${res.metrics.internetLatencyMs} ms` : 'N/D';
+            netMetrics.poeWatts = res.metrics.switchPoEUsageWatts != null ? `${res.metrics.switchPoEUsageWatts} W` : 'N/D';
+            netMetrics.clients = res.metrics.apClients != null ? res.metrics.apClients : 'N/D';
           }
         } catch {}
       }
