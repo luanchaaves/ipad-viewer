@@ -171,6 +171,7 @@ const envBackupConfig = {
 let activeObsConfig = { ...envObsConfig };
 let activeBackupConfig = { ...envBackupConfig };
 let lastIntegrationSyncAt = null;
+let networkSnapshotCache = { payload: null, fetchedAt: 0 };
 const dynamicAppTargetIds = new Set();
 
 const ALLOWED_RESTIC_PREFIXES = ['sftp:', 's3:', 'rest:', 'b2:', 'rclone:', '/mnt/'];
@@ -384,6 +385,7 @@ export function syncDynamicIntegrationsToConnectors() {
     }
   }
 
+  networkSnapshotCache = { payload: null, fetchedAt: 0 };
   lastIntegrationSyncAt = new Date().toISOString();
 }
 
@@ -1393,7 +1395,7 @@ export const server = http.createServer(async (req, res) => {
     if ((pathname === '/api/v1/network' || pathname === '/api/v1/topology') && method === 'GET') {
       if (!requireAuth(ROLES.VIEWER)) return;
 
-      if (isProduction && (!process.env.UNIFI_HOST && !process.env.UNIFI_CONTROLLER_URL && unifi.isMock)) {
+      if (isProduction && (!unifi.controllerUrl && unifi.isMock)) {
         return sendJson(res, 200, {
           status: 'DISCONNECTED',
           configured: false,
@@ -1406,20 +1408,33 @@ export const server = http.createServer(async (req, res) => {
         });
       }
 
-      const topology = await unifi.getTopologyGraph();
-      const devices = await unifi.getDevices();
-      const segments = await unifi.getNetworkSegments();
-      const metrics = await unifi.getMetrics();
+      const nowMs = Date.now();
+      if (!isMock && networkSnapshotCache.payload && (nowMs - networkSnapshotCache.fetchedAt) < 10000) {
+        return sendJson(res, 200, networkSnapshotCache.payload);
+      }
 
-      return sendJson(res, 200, {
+      const [topology, devices, segments, metrics] = await Promise.all([
+        unifi.getTopologyGraph(),
+        unifi.getDevices(),
+        unifi.getNetworkSegments(),
+        unifi.getMetrics()
+      ]);
+
+      const payload = {
         status: 'CONNECTED',
-        configured: true,
+        configured: Boolean(unifi.controllerUrl && unifi.username && unifi.password) || isMock,
         topology,
         devices,
         segments,
         metrics,
         telemetrySource: metrics.source || (isMock ? TELEMETRY_SOURCES.DEMO : TELEMETRY_SOURCES.LIVE_PROBE)
-      });
+      };
+
+      if (!isMock) {
+        networkSnapshotCache = { payload, fetchedAt: Date.now() };
+      }
+
+      return sendJson(res, 200, payload);
     }
 
     // ---------------------------------------------------------
@@ -1428,7 +1443,7 @@ export const server = http.createServer(async (req, res) => {
     if (pathname === '/api/v1/devops' && method === 'GET') {
       if (!requireAuth(ROLES.VIEWER)) return;
 
-      if (isProduction && (!process.env.GITHUB_TOKEN || github.isMock)) {
+      if (isProduction && (!github.token || github.isMock)) {
         return sendJson(res, 200, {
           status: 'DISCONNECTED',
           configured: false,
