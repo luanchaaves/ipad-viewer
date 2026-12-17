@@ -522,6 +522,26 @@ html, body {
   border-color: rgba(248, 90, 121, 0.32);
 }
 
+/* Inputs & Selects (iPadOS 16 touch-safe 44px min-height) */
+.aura-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--aura-border-strong);
+  background: rgba(9, 12, 22, 0.72);
+  color: var(--aura-pearl);
+  font-family: var(--font-family);
+  font-size: 13px;
+  outline: none;
+  transition: border-color var(--dur-state) ease, box-shadow var(--dur-state) ease;
+}
+.aura-input:focus {
+  border-color: var(--aura-glacier);
+  box-shadow: 0 0 0 3px rgba(67, 201, 239, 0.16);
+}
+.aura-input::placeholder { color: var(--aura-subtle); }
+
 /* Tables (Clean Editorial) */
 .aura-table {
   width: 100%;

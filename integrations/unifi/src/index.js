@@ -131,6 +131,32 @@ export class UniFiAdapter {
   }
 
   /**
+   * Dynamically update UniFi Controller config from Integration Studio / PostgreSQL
+   * without restarting the API container.
+   */
+  updateConfig({
+    controllerUrl = undefined,
+    username = undefined,
+    password = undefined,
+    site = undefined,
+    pinnedFingerprint = undefined
+  } = {}) {
+    if (controllerUrl !== undefined) {
+      this.controllerUrl = controllerUrl ? String(controllerUrl).replace(/\/+$/, '') : null;
+    }
+    if (username !== undefined) this.username = username || null;
+    if (password !== undefined) this.password = password || null;
+    if (site !== undefined) this.site = site || 'default';
+    if (pinnedFingerprint !== undefined) this.pinnedFingerprint = pinnedFingerprint || null;
+
+    // Reset session so next call authenticates cleanly with updated credentials/endpoint
+    this.authCookie = null;
+    this.sessionExpiresAt = 0;
+    this.authStatus = 'DISCONNECTED';
+    this.lastAuthError = null;
+  }
+
+  /**
    * Extract session cookie from set-cookie headers
    */
   _extractCookie(resHeaders) {

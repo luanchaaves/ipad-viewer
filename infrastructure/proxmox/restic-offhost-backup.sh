@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# NEXUS INFINITY — Encrypted Off-Host Backup via Restic (Ready-to-Activate)
-# Replicates PostgreSQL verified dumps + protected config/PKI off the 240 GB SSD
-# to any owner-authorized NAS (SFTP/SMB/REST), S3-compatible bucket, or B2 target.
-#
-# Required env (in /opt/nexus/config/restic.env, chmod 600):
-#   RESTIC_REPOSITORY="sftp:backup@<nas-host>:/backups/nexus"  # or s3:...
-#   RESTIC_PASSWORD_FILE="/opt/nexus/config/restic.password"   # chmod 600
-# Usage:
-#   bash /opt/nexus/app/infrastructure/proxmox/restic-offhost-backup.sh
+# NEXUS INFINITY — Hardened Encrypted Off-Host Backup via Restic
+# Safety guarantees:
+#   1. Validates explicit RESTIC_AUTHORIZED_DEST=true & authorized repository URI scheme
+#   2. Runs `restic cat config` and strictly distinguishes:
+#        - missing repository (only initializes if RESTIC_ALLOW_INIT=true)
+#        - authentication / network / permission errors (ABORTS immediately; NEVER auto-inits!)
+#   3. Executes `restic forget --prune` ONLY AFTER BOTH `restic backup` AND `restic check` pass
 # ==============================================================================
 set -euo pipefail
 
@@ -23,14 +21,50 @@ source "${RESTIC_ENV}"
 : "${RESTIC_REPOSITORY:?RESTIC_REPOSITORY must be set in ${RESTIC_ENV}}"
 : "${RESTIC_PASSWORD_FILE:?RESTIC_PASSWORD_FILE must be set in ${RESTIC_ENV}}"
 
+if [ "${RESTIC_AUTHORIZED_DEST:-false}" != "true" ]; then
+  echo "[FATAL] RESTIC_AUTHORIZED_DEST must be explicitly set to 'true' in ${RESTIC_ENV} before running backup or prune." >&2
+  exit 4
+fi
+
+# Verify repository URI matches an authorized scheme (never arbitrary/malformed destination)
+case "${RESTIC_REPOSITORY}" in
+  sftp:*|s3:*|rest:*|b2:*|rclone:*|/mnt/*)
+    ;;
+  *)
+    echo "[FATAL] Unauthorized or unrecognized RESTIC_REPOSITORY scheme: ${RESTIC_REPOSITORY}" >&2
+    exit 5
+    ;;
+esac
+
+if [ ! -f "${RESTIC_PASSWORD_FILE}" ]; then
+  echo "[FATAL] RESTIC_PASSWORD_FILE does not exist: ${RESTIC_PASSWORD_FILE}" >&2
+  exit 6
+fi
+
 if ! command -v restic >/dev/null 2>&1; then
   echo "[ERROR] restic binary not installed. Run: sudo apt-get install -y restic" >&2
   exit 1
 fi
 
-# Initialize repository once if needed
-if ! restic snapshots >/dev/null 2>&1; then
-  restic init
+# Strictly differentiate missing repository from auth/network/permission failures
+set +e
+CAT_OUT="$(restic cat config 2>&1)"
+CAT_RC=$?
+set -e
+
+if [ "${CAT_RC}" -ne 0 ]; then
+  if echo "${CAT_OUT}" | grep -Eqi "Is there a repository at the following location|repository does not exist|config file.*does not exist"; then
+    if [ "${RESTIC_ALLOW_INIT:-false}" = "true" ]; then
+      echo "[INIT] Confirmed repository does not exist and RESTIC_ALLOW_INIT=true. Initializing repository..."
+      restic init
+    else
+      echo "[FATAL] Repository does not exist at ${RESTIC_REPOSITORY}. Set RESTIC_ALLOW_INIT=true once to initialize intentionally." >&2
+      exit 3
+    fi
+  else
+    echo "[FATAL] Repository check failed (auth, connectivity, or permission error — refusing auto-init & prune): ${CAT_OUT}" >&2
+    exit 1
+  fi
 fi
 
 # Backup latest verified PostgreSQL dump + NEXUS config & Private CA PKI
@@ -40,7 +74,9 @@ restic backup \
   /opt/nexus/config/.env \
   /opt/nexus/config/certs
 
-# Retain 7 daily, 4 weekly, 3 monthly encrypted off-host snapshots
-restic forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 3
+# Verify integrity BEFORE executing any destructive prune
 restic check --read-data-subset=5%
-echo "[OK] Encrypted off-host backup & integrity check completed."
+
+# Only prune after confirmed authorized destination + successful backup + successful check
+restic forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 3
+echo "[OK] Encrypted off-host backup, verification, and retention pruning completed."

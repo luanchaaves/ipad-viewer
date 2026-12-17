@@ -1046,16 +1046,39 @@ export class IntegrationRepository {
     });
   }
 
-  async recordTestResultAsync(id, status) {
+  async recordTestResultAsync(id, status, diagnostic = null) {
     const now = new Date().toISOString();
+    const existing = (this.storage.data.integrations || []).find(i => i.id === id);
+    const nextConfig = { ...(existing?.config || {}) };
+
+    if (diagnostic && typeof diagnostic === 'object') {
+      const safeDiag = {
+        timestamp: now,
+        status,
+        latencyMs: diagnostic.latencyMs ?? null,
+        httpCode: diagnostic.httpCode ?? null,
+        authVerified: diagnostic.authVerified ?? null,
+        readOnlyVerified: diagnostic.readOnlyVerified ?? null,
+        tlsVerified: diagnostic.tlsVerified ?? null,
+        details: diagnostic.details ? String(diagnostic.details).slice(0, 240) : null,
+        error: diagnostic.error ? String(diagnostic.error).slice(0, 240) : null
+      };
+      nextConfig.lastDiagnostic = safeDiag;
+      if (!diagnostic.success) {
+        const prevHistory = Array.isArray(nextConfig.failureHistory) ? nextConfig.failureHistory : [];
+        nextConfig.failureHistory = [safeDiag, ...prevHistory].slice(0, 10);
+      }
+    }
+
     return this.storage.commitMutation({
-      sql: 'UPDATE nexus_integrations SET last_tested_at = $1, last_status = $2, updated_at = $1 WHERE id = $3;',
-      params: [now, status, id],
+      sql: 'UPDATE nexus_integrations SET last_tested_at = $1, last_status = $2, config = $3, updated_at = $1 WHERE id = $4;',
+      params: [now, status, JSON.stringify(nextConfig), id],
       applyMemory: () => {
         const rec = (this.storage.data.integrations || []).find(i => i.id === id);
         if (rec) {
           rec.lastTestedAt = now;
           rec.lastStatus = status;
+          rec.config = nextConfig;
           rec.updatedAt = now;
           return this._sanitize(rec);
         }

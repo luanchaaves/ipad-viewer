@@ -1354,4 +1354,149 @@ test('Production Mode — Open SSE Closes Immediately on Logout Revocation, CSRF
   }
 });
 
+test('Integration Studio — ADMIN RBAC, Write-Only Secrets, SSRF Guard, Live Hot-Reload & Failure History', async () => {
+  // 1. KIOSK session must be blocked (HTTP 403) from Integration Studio admin routes
+  const kioskLogin = await fetch(`${baseUrl}/api/v1/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kioskPin: process.env.NEXUS_KIOSK_PIN || '8899' })
+  });
+  assert.equal(kioskLogin.status, 200);
+  const kioskCookie = (kioskLogin.headers.get('set-cookie') || '').split(';')[0];
+
+  assert.equal((await fetch(`${baseUrl}/api/v1/integrations/studio`, { headers: { Cookie: kioskCookie } })).status, 403);
+  assert.equal((await fetch(`${baseUrl}/api/v1/integrations/probe-tls`, {
+    method: 'POST',
+    headers: { Cookie: kioskCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'PROXMOX', endpoint: 'https://10.0.0.1:8006' })
+  })).status, 403);
+
+  // 2. ADMIN login
+  const adminLogin = await fetch(`${baseUrl}/api/v1/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username: process.env.NEXUS_ADMIN_USERNAME || 'nexus-admin',
+      password: process.env.NEXUS_ADMIN_PASSWORD || 'AuditSecureAdminPassword2026!'
+    })
+  });
+  assert.equal(adminLogin.status, 200);
+  const adminCookie = (adminLogin.headers.get('set-cookie') || '').split(';')[0];
+
+  // 3. GET /api/v1/integrations/studio returns all 7 categories & single-source architecture metadata
+  const studioRes = await fetch(`${baseUrl}/api/v1/integrations/studio`, { headers: { Cookie: adminCookie } });
+  assert.equal(studioRes.status, 200);
+  const studioJson = await studioRes.json();
+  assert.equal(studioJson.architecture.precedence, 'POSTGRES_DYNAMIC_OVERRIDES_ENV_BOOTSTRAP');
+  assert.equal(studioJson.architecture.hotReload, true);
+  assert.equal(studioJson.architecture.secretExposure, 'WRITE_ONLY_NEVER_RETURNED');
+  assert.equal(studioJson.categories.length, 7);
+
+  // 4. SSRF guard rejects cloud metadata & loopback on /probe-tls and POST /integrations
+  const ssrfTls = await fetch(`${baseUrl}/api/v1/integrations/probe-tls`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'PROXMOX', endpoint: 'https://169.254.169.254/latest/meta-data' })
+  });
+  assert.equal(ssrfTls.status, 400, 'SSRF metadata endpoint must be rejected on probe-tls');
+
+  const ssrfLoopback = await fetch(`${baseUrl}/api/v1/integrations`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'PROXMOX', name: 'Bad Loopback', endpoint: 'https://127.0.0.1:8006' })
+  });
+  assert.equal(ssrfLoopback.status, 400, 'SSRF loopback endpoint must be rejected');
+
+  const badBackupUri = await fetch(`${baseUrl}/api/v1/integrations`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'BACKUP', name: 'Bad Shell', endpoint: 'sftp:u@h:/dir;rm -rf /' })
+  });
+  assert.equal(badBackupUri.status, 400, 'Shell metacharacters in backup URI must be rejected');
+
+  // 5. Save dynamic PROXMOX integration with write-only secret -> NEVER returned even to ADMIN
+  const secretValue = 'super-secret-pve-token-xyz-999';
+  const createRes = await fetch(`${baseUrl}/api/v1/integrations`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      id: 'int-studio-pve-test',
+      type: 'PROXMOX',
+      name: 'Proxmox Test Node',
+      endpoint: 'https://10.255.255.1:8006',
+      secret: secretValue,
+      config: { alias: 'pve-studio-test', tokenId: 'nexus-monitor@pve!studio-token' }
+    })
+  });
+  assert.equal(createRes.status, 201);
+  const createJson = await createRes.json();
+  assert.equal(createJson.hotReloaded, true);
+  assert.equal(createJson.integration.hasSecret, true);
+  assert.equal(createJson.integration.secret, undefined, 'Plaintext secret must NEVER be returned on save');
+  assert.ok(!JSON.stringify(createJson).includes(secretValue), 'Secret value must not appear anywhere in response');
+
+  // 6. Verify studio GET shows hot-reloaded POSTGRES_DYNAMIC node without exposing secret
+  const studioAfterSave = await (await fetch(`${baseUrl}/api/v1/integrations/studio`, { headers: { Cookie: adminCookie } })).json();
+  assert.ok(!JSON.stringify(studioAfterSave).includes(secretValue), 'Secret value must NEVER appear in studio GET');
+  const liveNode = studioAfterSave.effectiveState.proxmox.find(n => n.alias === 'pve-studio-test');
+  assert.ok(liveNode, 'Hot-reloaded Proxmox node must immediately appear in effectiveState without restart');
+  assert.equal(liveNode.configSource, 'POSTGRES_DYNAMIC');
+  assert.equal(liveNode.hasSecret, true);
+
+  // 7. Update non-secret field (omitting secret) -> existing encrypted secret MUST be preserved
+  const updateRes = await fetch(`${baseUrl}/api/v1/integrations`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      id: 'int-studio-pve-test',
+      type: 'PROXMOX',
+      name: 'Proxmox Test Node Renamed',
+      endpoint: 'https://10.255.255.1:8006',
+      config: { alias: 'pve-studio-test', tokenId: 'nexus-monitor@pve!studio-token' }
+    })
+  });
+  assert.equal(updateRes.status, 201);
+  const storedInternal = db.integrations.findById('int-studio-pve-test', { includeSecrets: true });
+  assert.equal(storedInternal.secret, secretValue, 'Omitting secret on update must preserve existing AES-256-GCM secret');
+
+  // 8. Save & test BACKUP integration -> unauthorized dest fails & records failureHistory
+  const backupCreate = await fetch(`${baseUrl}/api/v1/integrations`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      id: 'int-studio-backup-test',
+      type: 'BACKUP',
+      name: 'Off-Host NAS Backup',
+      endpoint: 'sftp:backup@nas.example:/backups/nexus',
+      secret: 'restic-passphrase-test',
+      config: { authorizedDest: false, retentionDaily: 7 }
+    })
+  });
+  assert.equal(backupCreate.status, 201);
+
+  const backupTestFail = await (await fetch(`${baseUrl}/api/v1/integrations/int-studio-backup-test/test`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie }
+  })).json();
+  assert.equal(backupTestFail.success, false);
+  assert.equal(backupTestFail.status, 'DEST_NOT_AUTHORIZED');
+  assert.ok(Array.isArray(backupTestFail.integration.config.failureHistory) && backupTestFail.integration.config.failureHistory.length >= 1, 'Failed test must persist failureHistory');
+
+  // 9. Reconnect endpoint works and returns hot-reload confirmation
+  const reconnRes = await fetch(`${baseUrl}/api/v1/integrations/int-studio-pve-test/reconnect`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie }
+  });
+  assert.equal(reconnRes.status, 200);
+  const reconnJson = await reconnRes.json();
+  assert.equal(reconnJson.reconnected, true);
+
+  // 10. Clean up dynamic test records and verify live hot-reload removal
+  await fetch(`${baseUrl}/api/v1/integrations/int-studio-pve-test`, { method: 'DELETE', headers: { Cookie: adminCookie } });
+  await fetch(`${baseUrl}/api/v1/integrations/int-studio-backup-test`, { method: 'DELETE', headers: { Cookie: adminCookie } });
+  const studioAfterDel = await (await fetch(`${baseUrl}/api/v1/integrations/studio`, { headers: { Cookie: adminCookie } })).json();
+  assert.equal(studioAfterDel.effectiveState.proxmox.find(n => n.alias === 'pve-studio-test'), undefined, 'Deleted Proxmox override must hot-unload immediately');
+});
+
+
 

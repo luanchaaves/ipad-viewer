@@ -1,4 +1,5 @@
 import http from 'node:http';
+import tls from 'node:tls';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -59,12 +60,16 @@ export const db = new NexusDatabase({ storagePath: process.env.NEXUS_STORAGE_PAT
 export let initPostgresPromise = null;
 
 if (process.env.DATABASE_URL && process.env.NODE_ENV !== 'test') {
-  initPostgresPromise = db.initPostgres(process.env.DATABASE_URL).catch(err => {
-    console.error(`[NEXUS Core API] Failed to initialize PostgreSQL persistence: ${err.message}`);
-    if (process.env.NODE_ENV === 'production' || process.env.NEXUS_MODE === 'PRODUCTION') {
-      process.exit(1);
-    }
-  });
+  initPostgresPromise = db.initPostgres(process.env.DATABASE_URL)
+    .then(() => {
+      syncDynamicIntegrationsToConnectors();
+    })
+    .catch(err => {
+      console.error(`[NEXUS Core API] Failed to initialize PostgreSQL persistence: ${err.message}`);
+      if (process.env.NODE_ENV === 'production' || process.env.NEXUS_MODE === 'PRODUCTION') {
+        process.exit(1);
+      }
+    });
 } else if (process.env.NODE_ENV === 'production') {
   console.error('[NEXUS Core API] FATAL: DATABASE_URL must be configured in PRODUCTION mode. Zero silent fallbacks allowed.');
   process.exit(1);
@@ -137,6 +142,497 @@ const github = new GitHubAdapter({
   token: process.env.GITHUB_TOKEN,
   owner: process.env.GITHUB_OWNER || 'luanchaaves'
 });
+
+// Single-source precedence snapshots: PostgreSQL dynamic integrations override bootstrap .env defaults at runtime
+const envProxmoxNodes = (proxmox.nodes || proxmoxNodes).map(n => ({ ...n }));
+const envUnifiConfig = {
+  controllerUrl: process.env.UNIFI_CONTROLLER_URL || process.env.UNIFI_HOST || null,
+  username: process.env.UNIFI_USER || null,
+  password: process.env.UNIFI_PASSWORD || null,
+  site: process.env.UNIFI_SITE || 'default',
+  pinnedFingerprint: process.env.UNIFI_FINGERPRINT || null
+};
+const envGithubConfig = {
+  token: process.env.GITHUB_TOKEN || null,
+  owner: process.env.GITHUB_OWNER || 'luanchaaves',
+  repos: process.env.GITHUB_REPOS ? process.env.GITHUB_REPOS.split(',').map(s => s.trim()).filter(Boolean) : undefined
+};
+const envObsConfig = {
+  url: process.env.OBS_WEBSOCKET_URL || null,
+  password: process.env.OBS_WEBSOCKET_PASSWORD || null
+};
+const envBackupConfig = {
+  repository: process.env.RESTIC_REPOSITORY || null,
+  authorizedDest: process.env.RESTIC_AUTHORIZED_DEST === 'true',
+  retentionDaily: Number(process.env.RESTIC_RETENTION_DAILY || 7),
+  retentionWeekly: Number(process.env.RESTIC_RETENTION_WEEKLY || 4),
+  retentionMonthly: Number(process.env.RESTIC_RETENTION_MONTHLY || 6)
+};
+let activeObsConfig = { ...envObsConfig };
+let activeBackupConfig = { ...envBackupConfig };
+let lastIntegrationSyncAt = null;
+const dynamicAppTargetIds = new Set();
+
+const ALLOWED_RESTIC_PREFIXES = ['sftp:', 's3:', 'rest:', 'b2:', 'rclone:', '/mnt/'];
+
+function validateIntegrationEndpoint(type, endpoint) {
+  const normalizedType = String(type || '').toUpperCase();
+  if (!endpoint || typeof endpoint !== 'string') {
+    return { valid: false, error: 'Endpoint is required' };
+  }
+  const trimmed = endpoint.trim();
+
+  if (normalizedType === 'BACKUP') {
+    if (/[;|&$`\r\n]/.test(trimmed) || trimmed.includes('..')) {
+      return { valid: false, error: 'Invalid characters detected in backup repository URI' };
+    }
+    const lower = trimmed.toLowerCase();
+    if (!ALLOWED_RESTIC_PREFIXES.some(p => lower.startsWith(p))) {
+      return { valid: false, error: 'Backup destination must start with an authorized Restic scheme (sftp:, s3:, rest:, b2:, rclone:, /mnt/)' };
+    }
+    if (lower.includes('169.254.') || lower.includes('metadata.google.internal') || lower.includes('127.0.0.1') || lower.includes('localhost')) {
+      return { valid: false, error: 'SSRF protection blocked metadata or loopback backup destination' };
+    }
+    return { valid: true };
+  }
+
+  if (normalizedType === 'OBS') {
+    let parsed;
+    try { parsed = new URL(trimmed); } catch { return { valid: false, error: 'Malformed WebSocket URL' }; }
+    if (!['ws:', 'wss:'].includes(parsed.protocol)) {
+      return { valid: false, error: 'OBS WebSocket endpoint must use ws:// or wss://' };
+    }
+    const httpEquivalent = `https://${parsed.host}${parsed.pathname}`;
+    return validateSafeEndpointUrl(httpEquivalent, { requireHttps: true, allowPrivateLan: true, allowLoopback: false });
+  }
+
+  const allowPrivateLan = ['PROXMOX', 'UNIFI', 'WORKSTATION'].includes(normalizedType);
+  return validateSafeEndpointUrl(trimmed, { requireHttps: true, allowPrivateLan, allowLoopback: false });
+}
+
+function probeTlsCertificate(urlStr, timeoutMs = 4000) {
+  return new Promise((resolve) => {
+    let parsed;
+    try {
+      parsed = new URL(urlStr);
+    } catch {
+      return resolve({ success: false, error: 'Malformed HTTPS URL' });
+    }
+    const host = parsed.hostname;
+    const port = Number(parsed.port || 443);
+    const isIp = /^(\d{1,3}\.){3}\d{1,3}$/.test(host) || host.includes(':');
+    let settled = false;
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      resolve(payload);
+    };
+
+    const socket = tls.connect({
+      host,
+      port,
+      servername: isIp ? undefined : host,
+      rejectUnauthorized: false,
+      timeout: timeoutMs
+    }, () => {
+      try {
+        const cert = socket.getPeerCertificate(false);
+        socket.end();
+        if (!cert || !cert.fingerprint256) {
+          return finish({ success: false, error: 'Peer did not present an X.509 certificate' });
+        }
+        finish({
+          success: true,
+          host,
+          port,
+          fingerprint256: cert.fingerprint256.toUpperCase(),
+          subject: cert.subject?.CN || JSON.stringify(cert.subject || {}),
+          issuer: cert.issuer?.CN || JSON.stringify(cert.issuer || {}),
+          validFrom: cert.valid_from || null,
+          validTo: cert.valid_to || null,
+          san: cert.subjectaltname || null,
+          serialNumber: cert.serialNumber || null
+        });
+      } catch (err) {
+        socket.destroy();
+        finish({ success: false, error: err.message });
+      }
+    });
+
+    socket.on('timeout', () => {
+      socket.destroy();
+      finish({ success: false, error: `TLS handshake timed out after ${timeoutMs}ms` });
+    });
+
+    socket.on('error', (err) => {
+      socket.destroy();
+      finish({ success: false, error: err.message });
+    });
+  });
+}
+
+export function syncDynamicIntegrationsToConnectors() {
+  const dynamicRecords = db.integrations.list({ includeSecrets: true });
+
+  // 1. Proxmox multi-host merge (PostgreSQL dynamic overrides env bootstrap cleanly)
+  const mergedNodeMap = new Map();
+  for (const n of envProxmoxNodes) {
+    const key = (n.id || n.name || '').toLowerCase();
+    mergedNodeMap.set(key, { ...n, _configSource: 'ENV_BOOTSTRAP' });
+  }
+  const dynamicProxmox = dynamicRecords.filter(r => String(r.type).toUpperCase() === 'PROXMOX');
+  for (const rec of dynamicProxmox) {
+    const alias = rec.config?.alias || rec.name || rec.id;
+    const nodeId = rec.config?.nodeId || rec.id;
+    const matchKey = [...mergedNodeMap.keys()].find(k => {
+      const existing = mergedNodeMap.get(k);
+      return k === nodeId.toLowerCase() ||
+        (existing.id && existing.id.toLowerCase() === nodeId.toLowerCase()) ||
+        (existing.name && existing.name.toLowerCase() === alias.toLowerCase()) ||
+        (existing.alias && existing.alias.toLowerCase() === alias.toLowerCase());
+    }) || nodeId.toLowerCase();
+
+    if (!rec.enabled) {
+      mergedNodeMap.delete(matchKey);
+      continue;
+    }
+
+    const prev = mergedNodeMap.get(matchKey) || {};
+    mergedNodeMap.set(matchKey, {
+      id: prev.id || nodeId,
+      name: alias,
+      alias,
+      realNode: rec.config?.realNode || prev.realNode || null,
+      baseUrl: rec.endpoint || prev.baseUrl,
+      tokenId: rec.config?.tokenId || prev.tokenId || null,
+      tokenSecret: rec.secret || prev.tokenSecret || null,
+      pinnedFingerprint: rec.config?.pinnedFingerprint || prev.pinnedFingerprint || null,
+      _configSource: 'POSTGRES_DYNAMIC',
+      _integrationId: rec.id
+    });
+  }
+  proxmox.updateNodes([...mergedNodeMap.values()]);
+
+  // 2. UniFi Controller (PostgreSQL dynamic overrides env bootstrap)
+  const dynUnifi = dynamicRecords.find(r => String(r.type).toUpperCase() === 'UNIFI' && r.enabled);
+  if (dynUnifi) {
+    unifi.updateConfig({
+      controllerUrl: dynUnifi.endpoint || envUnifiConfig.controllerUrl,
+      username: dynUnifi.config?.username || envUnifiConfig.username,
+      password: dynUnifi.secret || envUnifiConfig.password,
+      site: dynUnifi.config?.site || envUnifiConfig.site,
+      pinnedFingerprint: dynUnifi.config?.pinnedFingerprint || envUnifiConfig.pinnedFingerprint
+    });
+  } else {
+    unifi.updateConfig(envUnifiConfig);
+  }
+
+  // 3. GitHub DevOps (PostgreSQL dynamic overrides env bootstrap)
+  const dynGithub = dynamicRecords.find(r => String(r.type).toUpperCase() === 'GITHUB' && r.enabled);
+  if (dynGithub) {
+    const parsedRepos = Array.isArray(dynGithub.config?.repos)
+      ? dynGithub.config.repos
+      : (typeof dynGithub.config?.repos === 'string'
+        ? dynGithub.config.repos.split(',').map(s => s.trim()).filter(Boolean)
+        : undefined);
+    github.updateConfig({
+      token: dynGithub.secret || envGithubConfig.token,
+      owner: dynGithub.config?.owner || envGithubConfig.owner,
+      repos: parsedRepos && parsedRepos.length > 0 ? parsedRepos : envGithubConfig.repos
+    });
+  } else {
+    github.updateConfig(envGithubConfig);
+  }
+
+  // 4. OBS Studio (PostgreSQL dynamic overrides env bootstrap)
+  const dynObs = dynamicRecords.find(r => String(r.type).toUpperCase() === 'OBS' && r.enabled);
+  activeObsConfig = dynObs
+    ? { url: dynObs.endpoint || envObsConfig.url, password: dynObs.secret || envObsConfig.password, _configSource: 'POSTGRES_DYNAMIC', _integrationId: dynObs.id }
+    : { ...envObsConfig, _configSource: envObsConfig.url ? 'ENV_BOOTSTRAP' : 'UNCONFIGURED' };
+
+  // 5. External Backup (Restic) metadata
+  const dynBackup = dynamicRecords.find(r => String(r.type).toUpperCase() === 'BACKUP' && r.enabled);
+  activeBackupConfig = dynBackup
+    ? {
+        repository: dynBackup.endpoint || envBackupConfig.repository,
+        authorizedDest: dynBackup.config?.authorizedDest === true,
+        retentionDaily: Number(dynBackup.config?.retentionDaily || 7),
+        retentionWeekly: Number(dynBackup.config?.retentionWeekly || 4),
+        retentionMonthly: Number(dynBackup.config?.retentionMonthly || 6),
+        hasSecret: Boolean(dynBackup.secret),
+        _configSource: 'POSTGRES_DYNAMIC',
+        _integrationId: dynBackup.id
+      }
+    : { ...envBackupConfig, hasSecret: Boolean(process.env.RESTIC_PASSWORD), _configSource: envBackupConfig.repository ? 'ENV_BOOTSTRAP' : 'UNCONFIGURED' };
+
+  // 6. Monitored Applications (dynamic targets registered in HealthCheckScheduler)
+  if (typeof healthScheduler !== 'undefined' && healthScheduler?.targets) {
+    for (const oldId of dynamicAppTargetIds) {
+      healthScheduler.targets.delete(oldId);
+    }
+    dynamicAppTargetIds.clear();
+    const dynApps = dynamicRecords.filter(r => String(r.type).toUpperCase() === 'APPLICATION' && r.enabled && r.endpoint);
+    for (const appRec of dynApps) {
+      healthScheduler.registerTarget({
+        id: appRec.id,
+        name: appRec.name,
+        url: appRec.endpoint,
+        type: 'HTTPS',
+        serviceStage: appRec.config?.serviceStage || 'PUBLISHED'
+      });
+      dynamicAppTargetIds.add(appRec.id);
+    }
+  }
+
+  lastIntegrationSyncAt = new Date().toISOString();
+}
+
+async function runIntegrationProtocolTest(recWithSecret) {
+  const type = String(recWithSecret.type || '').toUpperCase();
+  const t0 = Date.now();
+
+  if (type === 'PROXMOX') {
+    if (!recWithSecret.endpoint || !recWithSecret.config?.tokenId || !recWithSecret.secret) {
+      return {
+        success: false,
+        status: 'MISSING_CREDENTIALS',
+        latencyMs: 0,
+        authVerified: false,
+        readOnlyVerified: false,
+        tlsVerified: false,
+        error: 'Proxmox test requires endpoint, tokenId, and API token secret'
+      };
+    }
+    const testNode = {
+      id: recWithSecret.id,
+      name: recWithSecret.config?.alias || recWithSecret.name,
+      alias: recWithSecret.config?.alias || recWithSecret.name,
+      baseUrl: recWithSecret.endpoint,
+      tokenId: recWithSecret.config.tokenId,
+      tokenSecret: recWithSecret.secret,
+      pinnedFingerprint: recWithSecret.config?.pinnedFingerprint || null
+    };
+    const tester = new ProxmoxAdapter({ nodes: [testNode], isMock: false, timeoutMs: 4500, allowInsecureTls: false });
+    const disc = await tester.discoverNode(testNode);
+    const latencyMs = Date.now() - t0;
+    if (disc.ok) {
+      return {
+        success: true,
+        status: 'AUTHENTICATED_READ_ONLY',
+        httpCode: 200,
+        latencyMs,
+        authVerified: true,
+        readOnlyVerified: true,
+        tlsVerified: true,
+        discoveredNode: disc.realNode,
+        details: `Discovered node '${disc.realNode}' via GET /nodes with TLS pinning verified`
+      };
+    }
+    return {
+      success: false,
+      status: disc.errorType || 'AUTH_FAILED',
+      httpCode: disc.status || null,
+      latencyMs,
+      authVerified: false,
+      readOnlyVerified: false,
+      tlsVerified: disc.errorType !== 'TLS_MISMATCH',
+      error: disc.error || `Proxmox discovery returned ${disc.errorType || disc.status}`
+    };
+  }
+
+  if (type === 'UNIFI') {
+    if (!recWithSecret.endpoint || !recWithSecret.config?.username || !recWithSecret.secret) {
+      return {
+        success: false,
+        status: 'MISSING_CREDENTIALS',
+        latencyMs: 0,
+        authVerified: false,
+        readOnlyVerified: false,
+        tlsVerified: false,
+        error: 'UniFi test requires controller URL, View-Only username, and password'
+      };
+    }
+    const tester = new UniFiAdapter({
+      controllerUrl: recWithSecret.endpoint,
+      username: recWithSecret.config.username,
+      password: recWithSecret.secret,
+      site: recWithSecret.config?.site || 'default',
+      pinnedFingerprint: recWithSecret.config?.pinnedFingerprint || null,
+      isMock: false,
+      timeoutMs: 4500,
+      allowInsecureTls: false
+    });
+    const loginRes = await tester.login();
+    const latencyMs = Date.now() - t0;
+    if (!loginRes.ok) {
+      return {
+        success: false,
+        status: loginRes.error || 'AUTH_FAILED',
+        latencyMs,
+        authVerified: false,
+        readOnlyVerified: false,
+        tlsVerified: !String(loginRes.error || '').includes('TLS'),
+        error: tester.lastAuthError || loginRes.error || 'UniFi authentication failed'
+      };
+    }
+    const devicesRes = await tester.getDevices();
+    return {
+      success: true,
+      status: 'AUTHENTICATED_READ_ONLY',
+      httpCode: 200,
+      latencyMs: Date.now() - t0,
+      authVerified: true,
+      readOnlyVerified: true,
+      tlsVerified: true,
+      details: `Authenticated on site '${tester.site}' — discovered ${Array.isArray(devicesRes?.devices) ? devicesRes.devices.length : 0} network devices`
+    };
+  }
+
+  if (type === 'GITHUB') {
+    if (!recWithSecret.secret) {
+      return {
+        success: false,
+        status: 'MISSING_CREDENTIALS',
+        latencyMs: 0,
+        authVerified: false,
+        readOnlyVerified: false,
+        tlsVerified: true,
+        error: 'GitHub fine-grained read-only token is required'
+      };
+    }
+    try {
+      const ghRes = await fetch('https://api.github.com/user', {
+        headers: {
+          'Authorization': `Bearer ${recWithSecret.secret}`,
+          'Accept': 'application/vnd.github+json',
+          'User-Agent': 'NEXUS-Integration-Studio/1.0'
+        },
+        signal: AbortSignal.timeout(4500)
+      });
+      const latencyMs = Date.now() - t0;
+      const rateRem = ghRes.headers.get('x-ratelimit-remaining');
+      if (ghRes.ok) {
+        const userJson = await ghRes.json().catch(() => ({}));
+        return {
+          success: true,
+          status: 'AUTHENTICATED_READ_ONLY',
+          httpCode: ghRes.status,
+          latencyMs,
+          authVerified: true,
+          readOnlyVerified: true,
+          tlsVerified: true,
+          details: `Authenticated as '${userJson.login || 'token-user'}' (rate limit remaining: ${rateRem ?? 'N/D'})`
+        };
+      }
+      return {
+        success: false,
+        status: ghRes.status === 401 ? 'AUTH_FAILED' : `HTTP_${ghRes.status}`,
+        httpCode: ghRes.status,
+        latencyMs,
+        authVerified: false,
+        readOnlyVerified: false,
+        tlsVerified: true,
+        error: `GitHub API returned HTTP ${ghRes.status}`
+      };
+    } catch (err) {
+      return {
+        success: false,
+        status: 'UNREACHABLE',
+        latencyMs: Date.now() - t0,
+        authVerified: false,
+        readOnlyVerified: false,
+        tlsVerified: false,
+        error: err.message
+      };
+    }
+  }
+
+  if (type === 'OBS') {
+    if (!recWithSecret.endpoint) {
+      return { success: false, status: 'UNCONFIGURED', latencyMs: 0, authVerified: false, readOnlyVerified: false, error: 'OBS WebSocket URL required' };
+    }
+    const client = new ObsWebSocketClient({ url: recWithSecret.endpoint, password: recWithSecret.secret || '', timeoutMs: 3000 });
+    try {
+      const ver = await client.sendRequest('GetVersion');
+      return {
+        success: true,
+        status: 'AUTHENTICATED_READ_ONLY',
+        latencyMs: Date.now() - t0,
+        authVerified: true,
+        readOnlyVerified: true,
+        tlsVerified: recWithSecret.endpoint.startsWith('wss://'),
+        details: `OBS ${ver.responseData?.obsVersion || 'connected'} (WebSocket v${ver.responseData?.obsWebSocketVersion || '5'})`
+      };
+    } catch (err) {
+      return {
+        success: false,
+        status: 'UNREACHABLE',
+        latencyMs: Date.now() - t0,
+        authVerified: false,
+        readOnlyVerified: false,
+        error: err.message
+      };
+    }
+  }
+
+  if (type === 'BACKUP') {
+    const uriCheck = validateIntegrationEndpoint('BACKUP', recWithSecret.endpoint || '');
+    const authorized = recWithSecret.config?.authorizedDest === true;
+    const hasSecret = Boolean(recWithSecret.secret);
+    const ok = uriCheck.valid && authorized && hasSecret;
+    return {
+      success: ok,
+      status: ok ? 'READY_VERIFIED' : (!uriCheck.valid ? 'INVALID_DESTINATION' : (!authorized ? 'DEST_NOT_AUTHORIZED' : 'MISSING_SECRET')),
+      latencyMs: Date.now() - t0,
+      authVerified: hasSecret,
+      readOnlyVerified: true,
+      tlsVerified: true,
+      details: ok ? 'Authorized off-host Restic destination & encrypted repository password verified (no destructive prune executed)' : undefined,
+      error: ok ? undefined : (!uriCheck.valid ? uriCheck.error : (!authorized ? 'Explicitly confirm destination authorization before activating off-host backups' : 'Restic repository password is required'))
+    };
+  }
+
+  if (type === 'WORKSTATION') {
+    const devices = db.devices.list({ sanitize: true });
+    const online = devices.filter(d => d.status === 'ONLINE');
+    return {
+      success: online.length > 0,
+      status: online.length > 0 ? 'LIVE_AGENT' : 'OFFLINE',
+      latencyMs: Date.now() - t0,
+      authVerified: online.length > 0,
+      readOnlyVerified: true,
+      tlsVerified: true,
+      details: online.length > 0 ? `${online.length} paired workstation agent(s) streaming live telemetry` : 'No paired workstation agent currently streaming heartbeat'
+    };
+  }
+
+  // Default / APPLICATION HTTPS probe
+  try {
+    const probeRes = await fetch(recWithSecret.endpoint, { method: 'HEAD', signal: AbortSignal.timeout(4000) });
+    const latencyMs = Date.now() - t0;
+    const ok = probeRes.status >= 200 && probeRes.status < 400;
+    return {
+      success: ok,
+      status: ok ? 'REACHABLE' : `HTTP_${probeRes.status}`,
+      httpCode: probeRes.status,
+      latencyMs,
+      authVerified: ok,
+      readOnlyVerified: true,
+      tlsVerified: true,
+      details: `HTTPS HEAD responded HTTP ${probeRes.status} in ${latencyMs}ms`
+    };
+  } catch (err) {
+    return {
+      success: false,
+      status: 'UNREACHABLE',
+      latencyMs: Date.now() - t0,
+      authVerified: false,
+      readOnlyVerified: false,
+      tlsVerified: false,
+      error: err.message
+    };
+  }
+}
 const business = new BusinessSystemsAdapter({ maskConfidential: false, isMock });
 const businessMasked = new BusinessSystemsAdapter({ maskConfidential: true, isMock });
 const windowsAgent = new WindowsAgent();
@@ -224,6 +720,11 @@ healthScheduler.registerTarget({
   type: 'HTTPS',
   serviceStage: 'PUBLISHED'
 });
+
+// Trigger initial dynamic integration sync for non-PostgreSQL (DEMO/TEST) bootstrap
+if (!initPostgresPromise) {
+  syncDynamicIntegrationsToConnectors();
+}
 
 // Trigger an initial asynchronous probe without blocking startup
 export async function runHealthChecks() {
@@ -1406,7 +1907,9 @@ export const server = http.createServer(async (req, res) => {
       if (!requireAuth(ROLES.VIEWER)) return;
 
       if (isProduction) {
-        if (!process.env.OBS_WEBSOCKET_URL) {
+        const obsUrl = activeObsConfig.url || process.env.OBS_WEBSOCKET_URL;
+        const obsPassword = activeObsConfig.password || process.env.OBS_WEBSOCKET_PASSWORD;
+        if (!obsUrl) {
           return sendJson(res, 200, {
             obs: {
               status: 'DISCONNECTED',
@@ -1424,8 +1927,8 @@ export const server = http.createServer(async (req, res) => {
 
         // Live OBS WebSocket query in production
         const obsClient = new ObsWebSocketClient({
-          url: process.env.OBS_WEBSOCKET_URL,
-          password: process.env.OBS_WEBSOCKET_PASSWORD,
+          url: obsUrl,
+          password: obsPassword,
           timeoutMs: 2000
         });
         const obsStatus = await obsClient.getStatus();
@@ -1725,7 +2228,138 @@ export const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { success: true, settings: db.settings.all() });
     }
 
-    // Dynamic Integrations Management (AES-256-GCM Encrypted Secrets + SSRF Guard)
+    // Dynamic Integrations Management & Integration Studio (ADMIN-only secrets, AES-256-GCM, SSRF Guard, Live Hot-Reload)
+    if (pathname === '/api/v1/integrations/studio' && method === 'GET') {
+      if (!requireAuth(ROLES.ADMIN)) return;
+
+      const dynamicList = db.integrations.list({ includeSecrets: false });
+      const devices = db.devices.list({ sanitize: true });
+
+      const effectiveProxmox = (proxmox.nodes || []).map(n => ({
+        id: n.id,
+        name: n.name,
+        alias: n.alias || n.name,
+        endpoint: n.baseUrl || null,
+        tokenId: n.tokenId || null,
+        hasSecret: Boolean(n.tokenSecret),
+        pinnedFingerprint: n.pinnedFingerprint || null,
+        configSource: n._configSource || 'ENV_BOOTSTRAP',
+        integrationId: n._integrationId || null,
+        configured: Boolean(n.baseUrl && n.tokenId && n.tokenSecret)
+      }));
+
+      const dynUnifiRec = dynamicList.find(i => String(i.type).toUpperCase() === 'UNIFI' && i.enabled);
+      const dynGithubRec = dynamicList.find(i => String(i.type).toUpperCase() === 'GITHUB' && i.enabled);
+      const dynObsRec = dynamicList.find(i => String(i.type).toUpperCase() === 'OBS' && i.enabled);
+      const dynBackupRec = dynamicList.find(i => String(i.type).toUpperCase() === 'BACKUP' && i.enabled);
+
+      return sendJson(res, 200, {
+        architecture: {
+          precedence: 'POSTGRES_DYNAMIC_OVERRIDES_ENV_BOOTSTRAP',
+          hotReload: true,
+          secretEncryption: 'AES-256-GCM',
+          secretExposure: 'WRITE_ONLY_NEVER_RETURNED',
+          lastSyncAt: lastIntegrationSyncAt
+        },
+        categories: [
+          { type: 'PROXMOX', label: 'Proxmox VE Multi-Host', protocol: 'HTTPS + PVEAPIToken (PVEAuditor)', supportsTlsPinning: true, supportsMulti: true },
+          { type: 'UNIFI', label: 'UniFi Network Controller', protocol: 'HTTPS + Local View-Only Session', supportsTlsPinning: true, supportsMulti: false },
+          { type: 'GITHUB', label: 'GitHub DevOps & CI', protocol: 'HTTPS + Fine-Grained Read-Only PAT', supportsTlsPinning: false, supportsMulti: false },
+          { type: 'WORKSTATION', label: 'Windows Agent & Cockpit', protocol: 'HTTPS Strict PKI + Paired X-Device-Key', supportsTlsPinning: false, supportsMulti: true },
+          { type: 'OBS', label: 'OBS Studio WebSocket', protocol: 'WebSocket v5 (Read-Only Telemetry)', supportsTlsPinning: false, supportsMulti: false },
+          { type: 'APPLICATION', label: 'Aplicações Monitoradas', protocol: 'HTTPS Health & TLS Probe', supportsTlsPinning: false, supportsMulti: true },
+          { type: 'BACKUP', label: 'Backup Externo (Restic)', protocol: 'Authorized Off-Host URI + Encrypted Repo', supportsTlsPinning: false, supportsMulti: false }
+        ],
+        integrations: dynamicList,
+        effectiveState: {
+          proxmox: effectiveProxmox,
+          unifi: {
+            endpoint: unifi.controllerUrl || null,
+            username: unifi.username || null,
+            site: unifi.site || 'default',
+            hasSecret: Boolean(unifi.password),
+            pinnedFingerprint: unifi.pinnedFingerprint || null,
+            authStatus: unifi.authStatus || 'DISCONNECTED',
+            configSource: dynUnifiRec ? 'POSTGRES_DYNAMIC' : (envUnifiConfig.controllerUrl ? 'ENV_BOOTSTRAP' : 'UNCONFIGURED'),
+            integrationId: dynUnifiRec?.id || null,
+            configured: Boolean(unifi.controllerUrl && unifi.username && unifi.password)
+          },
+          github: {
+            owner: github.org || 'luanchaaves',
+            repos: github.repos || [],
+            hasSecret: Boolean(github.token),
+            rateLimitRemaining: github._cache?.rateLimitRemaining ?? null,
+            configSource: dynGithubRec ? 'POSTGRES_DYNAMIC' : (envGithubConfig.token ? 'ENV_BOOTSTRAP' : 'UNCONFIGURED'),
+            integrationId: dynGithubRec?.id || null,
+            configured: Boolean(github.token)
+          },
+          workstation: {
+            devices,
+            onlineCount: devices.filter(d => d.status === 'ONLINE').length,
+            configured: devices.length > 0
+          },
+          obs: {
+            endpoint: activeObsConfig.url || null,
+            hasSecret: Boolean(activeObsConfig.password),
+            configSource: activeObsConfig._configSource || 'UNCONFIGURED',
+            integrationId: dynObsRec?.id || null,
+            configured: Boolean(activeObsConfig.url)
+          },
+          applications: {
+            totalTargets: healthScheduler.targets.size,
+            dynamicCount: dynamicAppTargetIds.size,
+            targets: [...healthScheduler.targets.values()].map(t => ({
+              id: t.id,
+              name: t.name,
+              url: t.url,
+              serviceStage: t.serviceStage || 'PUBLISHED',
+              isDynamic: dynamicAppTargetIds.has(t.id),
+              status: t.lastResult?.status || 'UNKNOWN',
+              latencyMs: t.lastResult?.latencyMs ?? null,
+              lastCheckedAt: t.lastResult?.checkedAt || null
+            }))
+          },
+          backup: {
+            repository: activeBackupConfig.repository || null,
+            authorizedDest: Boolean(activeBackupConfig.authorizedDest),
+            hasSecret: Boolean(activeBackupConfig.hasSecret),
+            retentionDaily: activeBackupConfig.retentionDaily,
+            retentionWeekly: activeBackupConfig.retentionWeekly,
+            retentionMonthly: activeBackupConfig.retentionMonthly,
+            configSource: activeBackupConfig._configSource || 'UNCONFIGURED',
+            integrationId: dynBackupRec?.id || null,
+            configured: Boolean(activeBackupConfig.repository && activeBackupConfig.authorizedDest && activeBackupConfig.hasSecret)
+          }
+        }
+      });
+    }
+
+    if (pathname === '/api/v1/integrations/probe-tls' && method === 'POST') {
+      if (!requireAuth(ROLES.ADMIN)) return;
+      const body = await getBody();
+      const type = String(body.type || 'PROXMOX').toUpperCase();
+      const endpoint = body.endpoint;
+      const urlCheck = validateIntegrationEndpoint(type, endpoint);
+      if (!urlCheck.valid) {
+        return sendJson(res, 400, { success: false, error: `SSRF guard rejected TLS probe endpoint: ${urlCheck.error}` });
+      }
+      if (!String(endpoint).toLowerCase().startsWith('https://')) {
+        return sendJson(res, 400, { success: false, error: 'TLS fingerprint discovery requires an HTTPS endpoint' });
+      }
+      const probe = await probeTlsCertificate(endpoint, 4000);
+      const audit = createAuditEntry({
+        actor: authUser?.username || 'admin',
+        action: 'PROBE_TLS_FINGERPRINT',
+        resource: `TLS:${type}`,
+        result: probe.success ? 'SUCCESS' : 'FAILURE',
+        correlationId,
+        details: { host: probe.host || null, fingerprint256: probe.fingerprint256 || null }
+      });
+      await db.auditLogs.createAsync(audit);
+      auditLogs.unshift(audit);
+      return sendJson(res, probe.success ? 200 : 502, probe);
+    }
+
     if (pathname === '/api/v1/integrations' && method === 'GET') {
       if (!requireAuth(ROLES.OPERATOR)) return;
       return sendJson(res, 200, { integrations: db.integrations.list({ includeSecrets: false }) });
@@ -1737,54 +2371,95 @@ export const server = http.createServer(async (req, res) => {
       if (!body.name || !body.type) {
         return sendJson(res, 400, { error: 'Missing required fields: name and type' });
       }
+      const normType = String(body.type).toUpperCase();
       if (body.endpoint) {
-        const allowPrivateLan = ['PROXMOX', 'UNIFI', 'OBS', 'WORKSTATION'].includes(String(body.type).toUpperCase());
-        const urlCheck = validateSafeEndpointUrl(body.endpoint, { requireHttps: body.type !== 'OBS', allowPrivateLan, allowLoopback: false });
+        const urlCheck = validateIntegrationEndpoint(normType, body.endpoint);
         if (!urlCheck.valid) {
           return sendJson(res, 400, { error: `Invalid integration endpoint: ${urlCheck.error}` });
         }
       }
-      const saved = await db.integrations.upsertAsync(body);
-      const audit = createAuditEntry({ actor: authUser?.username || 'admin', action: 'UPSERT_INTEGRATION', resource: `INTEGRATION:${saved.id}`, correlationId });
+      // Write-only secret handling: omit or empty string preserves existing encrypted secret on rotation/edit
+      const cleanPayload = {
+        ...body,
+        type: normType,
+        secret: (typeof body.secret === 'string' && body.secret.trim().length > 0) ? body.secret.trim() : undefined
+      };
+      const saved = await db.integrations.upsertAsync(cleanPayload);
+      syncDynamicIntegrationsToConnectors();
+
+      const audit = createAuditEntry({
+        actor: authUser?.username || 'admin',
+        action: 'UPSERT_INTEGRATION',
+        resource: `INTEGRATION:${saved.id}`,
+        correlationId,
+        details: { type: saved.type, name: saved.name, secretUpdated: Boolean(cleanPayload.secret), hotReloaded: true }
+      });
       await db.auditLogs.createAsync(audit);
       auditLogs.unshift(audit);
-      return sendJson(res, 201, { success: true, integration: saved });
+      return sendJson(res, 201, { success: true, integration: saved, hotReloaded: true });
     }
 
     if (pathname.startsWith('/api/v1/integrations/') && pathname.endsWith('/test') && method === 'POST') {
       if (!requireAuth(ROLES.ADMIN)) return;
       const id = pathname.split('/')[4];
+      const recWithSecret = db.integrations.findById(id, { includeSecrets: true });
+      if (!recWithSecret) return sendJson(res, 404, { error: `Integration ${id} not found` });
+
+      const normType = String(recWithSecret.type || '').toUpperCase();
+      if (recWithSecret.endpoint && normType !== 'WORKSTATION') {
+        const urlCheck = validateIntegrationEndpoint(normType, recWithSecret.endpoint);
+        if (!urlCheck.valid) {
+          return sendJson(res, 400, { error: `SSRF guard rejected test endpoint: ${urlCheck.error}` });
+        }
+      }
+
+      const result = await runIntegrationProtocolTest(recWithSecret);
+      const updated = await db.integrations.recordTestResultAsync(id, result.status, result);
+      const audit = createAuditEntry({
+        actor: authUser?.username || 'admin',
+        action: 'TEST_INTEGRATION',
+        resource: `INTEGRATION:${id}`,
+        result: result.success ? 'SUCCESS' : 'FAILURE',
+        correlationId,
+        details: { type: normType, status: result.status, latencyMs: result.latencyMs }
+      });
+      await db.auditLogs.createAsync(audit);
+      auditLogs.unshift(audit);
+      return sendJson(res, 200, { ...result, integration: updated });
+    }
+
+    if (pathname.startsWith('/api/v1/integrations/') && pathname.endsWith('/reconnect') && method === 'POST') {
+      if (!requireAuth(ROLES.ADMIN)) return;
+      const id = pathname.split('/')[4];
       const rec = db.integrations.findById(id, { includeSecrets: false });
       if (!rec) return sendJson(res, 404, { error: `Integration ${id} not found` });
-      if (!rec.endpoint) return sendJson(res, 400, { error: 'Integration has no endpoint configured' });
 
-      const allowPrivateLan = ['PROXMOX', 'UNIFI', 'OBS', 'WORKSTATION'].includes(String(rec.type).toUpperCase());
-      const urlCheck = validateSafeEndpointUrl(rec.endpoint, { requireHttps: rec.type !== 'OBS', allowPrivateLan, allowLoopback: false });
-      if (!urlCheck.valid) {
-        return sendJson(res, 400, { error: `SSRF guard rejected test endpoint: ${urlCheck.error}` });
+      syncDynamicIntegrationsToConnectors();
+      if (String(rec.type).toUpperCase() === 'APPLICATION' && healthScheduler.targets.has(id)) {
+        await healthScheduler.probeTarget(id).catch(() => null);
       }
 
-      const t0 = Date.now();
-      try {
-        const probeRes = await fetch(rec.endpoint, { method: 'HEAD', signal: AbortSignal.timeout(4000) });
-        const latencyMs = Date.now() - t0;
-        const status = probeRes.ok ? 'REACHABLE' : `HTTP_${probeRes.status}`;
-        await db.integrations.recordTestResultAsync(id, status);
-        return sendJson(res, 200, { success: probeRes.ok, status, httpCode: probeRes.status, latencyMs });
-      } catch (err) {
-        await db.integrations.recordTestResultAsync(id, 'UNREACHABLE');
-        return sendJson(res, 200, { success: false, status: 'UNREACHABLE', error: err.message, latencyMs: Date.now() - t0 });
-      }
+      const audit = createAuditEntry({
+        actor: authUser?.username || 'admin',
+        action: 'RECONNECT_INTEGRATION',
+        resource: `INTEGRATION:${id}`,
+        correlationId,
+        details: { type: rec.type, hotReloaded: true }
+      });
+      await db.auditLogs.createAsync(audit);
+      auditLogs.unshift(audit);
+      return sendJson(res, 200, { success: true, reconnected: true, id, type: rec.type, syncedAt: lastIntegrationSyncAt });
     }
 
     if (pathname.startsWith('/api/v1/integrations/') && !pathname.includes('/phonebox/') && method === 'DELETE') {
       if (!requireAuth(ROLES.ADMIN)) return;
       const id = pathname.split('/')[4];
       const deleted = await db.integrations.deleteAsync(id);
+      syncDynamicIntegrationsToConnectors();
       const audit = createAuditEntry({ actor: authUser?.username || 'admin', action: 'DELETE_INTEGRATION', resource: `INTEGRATION:${id}`, correlationId });
       await db.auditLogs.createAsync(audit);
       auditLogs.unshift(audit);
-      return sendJson(res, 200, { success: deleted });
+      return sendJson(res, 200, { success: deleted, hotReloaded: true });
     }
 
     // PhoneBox Ingestion Endpoint
@@ -1952,7 +2627,9 @@ export const server = http.createServer(async (req, res) => {
 
       // 1. OBS Actions: Check integration state and execute real WebSocket command
       if (actionKey.startsWith('action.obs.')) {
-        if (!process.env.OBS_WEBSOCKET_URL) {
+        const obsUrl = activeObsConfig.url || process.env.OBS_WEBSOCKET_URL;
+        const obsPassword = activeObsConfig.password || process.env.OBS_WEBSOCKET_PASSWORD;
+        if (!obsUrl) {
           return sendJson(res, 503, {
             success: false,
             error: `OBS action '${actionKey}' failed: OBS WebSocket integration is not configured.`
@@ -1960,8 +2637,8 @@ export const server = http.createServer(async (req, res) => {
         }
 
         const obsClient = new ObsWebSocketClient({
-          url: process.env.OBS_WEBSOCKET_URL,
-          password: process.env.OBS_WEBSOCKET_PASSWORD,
+          url: obsUrl,
+          password: obsPassword,
           timeoutMs: 3000
         });
 

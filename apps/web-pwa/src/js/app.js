@@ -58,6 +58,17 @@ class NexusAuraApp {
         }
         return res.json();
       },
+      del: async (endpoint) => {
+        const res = await fetch(`/api/v1${endpoint}`, {
+          method: 'DELETE',
+          credentials: 'same-origin'
+        });
+        if (res.status === 401) {
+          this.handleSessionExpired();
+          throw new Error('HTTP 401');
+        }
+        return res.json();
+      },
       executeAction: async (actionKey, params = {}) => {
         const res = await fetch('/api/v1/actions/execute', {
           method: 'POST',

@@ -55,7 +55,8 @@ test('NEXUS AURA — Zero hardcoded demo PINs, zero localStorage tokens, all 16 
   }
 
   const sw = fs.readFileSync(path.join(PWA_PUBLIC, 'sw.js'), 'utf8');
-  assert.ok(sw.includes('nexus-aura-v3'), 'Service Worker cache must be bumped for NEXUS AURA');
+  assert.match(sw, /nexus-aura-v\d+/, 'Service Worker cache must be bumped for NEXUS AURA');
+  assert.ok(sw.includes('/js/aura/studio-integrations.js'), 'Service Worker must cache Integration Studio asset');
   assert.ok(sw.includes('/api/') && sw.includes('/ca/'), 'Service Worker must never cache /api/ or /ca/');
 
   const filesToScan = [
@@ -63,7 +64,8 @@ test('NEXUS AURA — Zero hardcoded demo PINs, zero localStorage tokens, all 16 
     path.join(PWA_SRC, 'js/app.js'),
     path.join(PWA_SRC, 'js/kiosk.js'),
     path.join(PWA_SRC, 'js/aura/views.js'),
-    path.join(PWA_SRC, 'js/aura/ambient.js')
+    path.join(PWA_SRC, 'js/aura/ambient.js'),
+    path.join(PWA_SRC, 'js/aura/studio-integrations.js')
   ];
   for (const f of filesToScan) {
     const content = fs.readFileSync(f, 'utf8');

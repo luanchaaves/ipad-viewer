@@ -28,6 +28,13 @@ export class GitHubAdapter {
     this._cache = { pipelines: null, fetchedAt: 0, rateLimitRemaining: null, rateLimitReset: null };
   }
 
+  updateConfig({ token, owner, repos } = {}) {
+    if (token !== undefined) this.token = token || null;
+    if (owner !== undefined) this.org = owner || this.org;
+    if (Array.isArray(repos) && repos.length > 0) this.repos = repos;
+    this._cache = { pipelines: null, fetchedAt: 0, rateLimitRemaining: null, rateLimitReset: null };
+  }
+
   _headers() {
     const h = {
       'Accept': 'application/vnd.github+json',

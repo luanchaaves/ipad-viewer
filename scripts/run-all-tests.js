@@ -15,6 +15,7 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const testSuites = [
   { name: 'Security & Cryptography Unit Tests', file: 'tests/unit/security.test.js' },
   { name: 'PKI, X.509 CDP & Binary DER CRL Regression Tests', file: 'tests/unit/pki.test.js' },
+  { name: 'Hardened Restic Off-Host Backup Safety Tests', file: 'tests/unit/restic.test.js' },
   { name: 'NEXUS AURA Design System & UI Integrity Tests', file: 'tests/unit/aura_ui.test.js' },
   { name: 'Negative Auth & Brute Force Rate Limiting Tests', file: 'tests/unit/auth-negative.test.js' },
   { name: 'Persistence & Repository Unit Tests', file: 'tests/unit/persistence.test.js' },

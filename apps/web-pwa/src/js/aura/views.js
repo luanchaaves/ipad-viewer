@@ -5,6 +5,7 @@
  */
 import { icon } from './icons.js';
 import { PALETTE } from './charts.js';
+import { renderIntegrationStudio } from './studio-integrations.js';
 
 function esc(v) {
   return String(v ?? '').replace(/[&<>"']/g, c => ({
@@ -1157,7 +1158,7 @@ export const AuraViews = {
   },
 
   settings: {
-    title: 'Configurações & Sistema',
+    title: 'Configurações & Integration Studio',
     render: async (stage, { api, kiosk, app }) => {
       const [readyRes, infRes, netRes, devRes, meRes] = await Promise.allSettled([
         api.get('/ready'), api.get('/infrastructure'), api.get('/network'), api.get('/devices'), api.get('/auth/me')
@@ -1169,62 +1170,87 @@ export const AuraViews = {
       const me = meRes.status === 'fulfilled' ? meRes.value?.user : null;
       const pgOk = Boolean(ready?.postgresReady ?? ready?.ready);
 
-      stage.innerHTML = `
-        <div class="aura-grid aura-view-enter">
-          <div class="aura-card hero-accent span-12">
-            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
-              <div>
-                <div style="font-size:18px; font-weight:700;">NEXUS AURA · Signature Edition</div>
-                <div class="aura-sub">Sessão: ${esc(me?.username || 'N/D')} (${esc(me?.role || 'N/D')}) · Modo: ${esc(ready?.mode || 'PRODUCTION')}</div>
+      let activeSubTab = me?.role === 'ADMIN' ? 'integrations' : 'system';
+
+      const paintSettings = async () => {
+        stage.innerHTML = `
+          <div class="aura-grid aura-view-enter">
+            <div class="aura-card hero-accent span-12">
+              <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+                <div>
+                  <div style="font-size:18px; font-weight:700;">NEXUS AURA · Signature Edition</div>
+                  <div class="aura-sub">Sessão: ${esc(me?.username || 'N/D')} (${esc(me?.role || 'N/D')}) · Modo: ${esc(ready?.mode || 'PRODUCTION')}</div>
+                </div>
+                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                  <div class="aura-segmented" id="settings-sub-tabs">
+                    <button type="button" class="aura-seg-btn ${activeSubTab === 'integrations' ? 'active' : ''}" data-sub="integrations">Integration Studio</button>
+                    <button type="button" class="aura-seg-btn ${activeSubTab === 'system' ? 'active' : ''}" data-sub="system">Sistema & PKI</button>
+                  </div>
+                  <span class="aura-pill ${pgOk ? 'jade' : 'crimson'}">PostgreSQL 16 ${pgOk ? 'OK' : 'OFFLINE'}</span>
+                </div>
               </div>
-              <div style="display:flex; gap:8px;">
-                <span class="aura-pill ${pgOk ? 'jade' : 'crimson'}">PostgreSQL 16 ${pgOk ? 'OK' : 'OFFLINE'}</span>
-                <span class="aura-pill glacier">Perfil ${esc(app.perfProfile.toUpperCase())}</span>
+            </div>
+
+            ${activeSubTab === 'integrations' ? `<div id="integration-studio-mount" class="aura-grid span-12" style="padding:0;"></div>` : `
+              <div class="aura-card span-6">
+                <div class="aura-card-head"><span class="aura-card-title">${icon('server', 16)} Conectores Ativos</span></div>
+                <div class="aura-list">
+                  <div class="aura-list-row"><span>PostgreSQL 16</span><span class="aura-pill ${pgOk ? 'jade' : 'crimson'}">${pgOk ? 'CONNECTED' : 'DOWN'}</span></div>
+                  <div class="aura-list-row"><span>Proxmox VE (${nodes.length} nós)</span><span class="aura-pill glacier">${nodes.filter(n => n.source === 'LIVE_API').length} LIVE_API / ${nodes.filter(n => n.source === 'LIVE_PROBE').length} PROBE</span></div>
+                  <div class="aura-list-row"><span>UniFi SDN</span>${sourcePill(net?.telemetrySource)}</div>
+                  <div class="aura-list-row"><span>Windows Agent</span><span class="aura-pill ${devices.some(d => d.status === 'ONLINE') ? 'jade' : 'amber'}">${devices.filter(d => d.status === 'ONLINE').length}/${devices.length} ONLINE</span></div>
+                </div>
               </div>
-            </div>
-          </div>
 
-          <div class="aura-card span-6">
-            <div class="aura-card-head"><span class="aura-card-title">${icon('server', 16)} Conectores Ativos</span></div>
-            <div class="aura-list">
-              <div class="aura-list-row"><span>PostgreSQL 16</span><span class="aura-pill ${pgOk ? 'jade' : 'crimson'}">${pgOk ? 'CONNECTED' : 'DOWN'}</span></div>
-              <div class="aura-list-row"><span>Proxmox VE (${nodes.length} nós)</span><span class="aura-pill glacier">${nodes.filter(n => n.source === 'LIVE_API').length} LIVE_API / ${nodes.filter(n => n.source === 'LIVE_PROBE').length} PROBE</span></div>
-              <div class="aura-list-row"><span>UniFi SDN</span>${sourcePill(net?.telemetrySource)}</div>
-              <div class="aura-list-row"><span>Windows Agent</span><span class="aura-pill ${devices.some(d => d.status === 'ONLINE') ? 'jade' : 'amber'}">${devices.filter(d => d.status === 'ONLINE').length}/${devices.length} ONLINE</span></div>
-            </div>
+              <div class="aura-card span-6">
+                <div class="aura-card-head"><span class="aura-card-title">${icon('shield', 16)} Sessão, PKI & Controles</span></div>
+                <div class="aura-list" style="margin-bottom:14px;">
+                  <div class="aura-list-row"><span>Certificado Root CA</span><a href="/ca/nexus-root-ca.crt" style="color:var(--aura-glacier); font-weight:600; text-decoration:none;">Baixar .crt</a></div>
+                  <div class="aura-list-row"><span>Lista de Revogação (DER)</span><a href="/ca/nexus-root-ca.crl" style="color:var(--aura-glacier); font-weight:600; text-decoration:none;">Baixar .crl</a></div>
+                </div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                  <button type="button" class="aura-btn primary" id="set-ready-btn">Testar /ready</button>
+                  <button type="button" class="aura-btn" id="set-rotate-btn">Renovar Sessão</button>
+                  <button type="button" class="aura-btn" id="set-night-btn">Modo Noturno</button>
+                  <button type="button" class="aura-btn danger" id="set-logout-btn">Encerrar Sessão</button>
+                </div>
+                <div id="set-fb" class="aura-sub" style="margin-top:10px; color:var(--aura-jade);"></div>
+              </div>
+            `}
           </div>
+        `;
 
-          <div class="aura-card span-6">
-            <div class="aura-card-head"><span class="aura-card-title">${icon('shield', 16)} Sessão, PKI & Controles</span></div>
-            <div class="aura-list" style="margin-bottom:14px;">
-              <div class="aura-list-row"><span>Certificado Root CA</span><a href="/ca/nexus-root-ca.crt" style="color:var(--aura-glacier); font-weight:600; text-decoration:none;">Baixar .crt</a></div>
-              <div class="aura-list-row"><span>Lista de Revogação (DER)</span><a href="/ca/nexus-root-ca.crl" style="color:var(--aura-glacier); font-weight:600; text-decoration:none;">Baixar .crl</a></div>
-            </div>
-            <div style="display:flex; gap:8px; flex-wrap:wrap;">
-              <button type="button" class="aura-btn primary" id="set-ready-btn">Testar /ready</button>
-              <button type="button" class="aura-btn" id="set-rotate-btn">Renovar Sessão</button>
-              <button type="button" class="aura-btn" id="set-night-btn">Modo Noturno</button>
-              <button type="button" class="aura-btn danger" id="set-logout-btn">Encerrar Sessão</button>
-            </div>
-            <div id="set-fb" class="aura-sub" style="margin-top:10px; color:var(--aura-jade);"></div>
-          </div>
-        </div>
-      `;
+        stage.querySelectorAll('#settings-sub-tabs .aura-seg-btn').forEach(btn => {
+          btn.addEventListener('click', () => {
+            activeSubTab = btn.dataset.sub;
+            paintSettings();
+          });
+        });
 
-      const fb = (msg) => { const el = stage.querySelector('#set-fb'); if (el) el.textContent = msg; };
-      stage.querySelector('#set-ready-btn')?.addEventListener('click', async () => {
-        const r = await api.get('/ready');
-        fb(`HTTP 200 — ready:${r.ready}, mode:${r.mode}`);
-      });
-      stage.querySelector('#set-rotate-btn')?.addEventListener('click', async () => {
-        const r = await api.post('/auth/refresh', {});
-        if (r?.refreshed) {
-          app.stream.connect();
-          fb(`Sessão rotacionada com sucesso.`);
+        if (activeSubTab === 'integrations') {
+          const mount = stage.querySelector('#integration-studio-mount');
+          if (mount) {
+            await renderIntegrationStudio(mount, { api, app, currentUser: me });
+          }
+        } else {
+          const fb = (msg) => { const el = stage.querySelector('#set-fb'); if (el) el.textContent = msg; };
+          stage.querySelector('#set-ready-btn')?.addEventListener('click', async () => {
+            const r = await api.get('/ready');
+            fb(`HTTP 200 — ready:${r.ready}, mode:${r.mode}`);
+          });
+          stage.querySelector('#set-rotate-btn')?.addEventListener('click', async () => {
+            const r = await api.post('/auth/refresh', {});
+            if (r?.refreshed) {
+              app.stream.connect();
+              fb(`Sessão rotacionada com sucesso.`);
+            }
+          });
+          stage.querySelector('#set-night-btn')?.addEventListener('click', () => kiosk?.toggleNightMode());
+          stage.querySelector('#set-logout-btn')?.addEventListener('click', () => app.logoutAndLock());
         }
-      });
-      stage.querySelector('#set-night-btn')?.addEventListener('click', () => kiosk?.toggleNightMode());
-      stage.querySelector('#set-logout-btn')?.addEventListener('click', () => app.logoutAndLock());
+      };
+
+      await paintSettings();
     }
   }
 };
