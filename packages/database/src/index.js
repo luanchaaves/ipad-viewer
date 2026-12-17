@@ -1501,19 +1501,6 @@ export class NexusDatabase {
       ''
     ];
 
-    lines.push('-- Clean existing rows prior to restoring snapshot');
-    lines.push('DELETE FROM nexus_time_series;');
-    lines.push('DELETE FROM nexus_automations;');
-    lines.push('DELETE FROM nexus_audit_logs;');
-    lines.push('DELETE FROM nexus_incidents;');
-    lines.push('DELETE FROM nexus_settings;');
-    lines.push('DELETE FROM nexus_dashboards;');
-    lines.push('DELETE FROM nexus_devices;');
-    lines.push('DELETE FROM nexus_sessions;');
-    lines.push('DELETE FROM nexus_users;');
-    lines.push('DELETE FROM nexus_meta;');
-    lines.push('');
-
     lines.push(`INSERT INTO nexus_meta (id, version, last_backup_at, updated_at) VALUES ('main', '1.2.0', ${escapeSql(timestamp)}, ${escapeSql(timestamp)}) ON CONFLICT (id) DO UPDATE SET updated_at = EXCLUDED.updated_at, last_backup_at = EXCLUDED.last_backup_at;`);
 
     const seenUsernames = new Set();
@@ -1521,6 +1508,7 @@ export class NexusDatabase {
       const lower = (u.username || '').toLowerCase();
       if (seenUsernames.has(lower)) continue;
       seenUsernames.add(lower);
+      lines.push(`DELETE FROM nexus_users WHERE username = ${escapeSql(u.username)} AND id != ${escapeSql(u.id)};`);
       lines.push(`INSERT INTO nexus_users (id, username, email, password_hash, role, kiosk_pin, created_at) VALUES (${escapeSql(u.id)}, ${escapeSql(u.username)}, ${escapeSql(u.email)}, ${escapeSql(u.passwordHash)}, ${escapeSql(u.role)}, ${escapeSql(u.kioskPin)}, ${escapeSql(u.createdAt || timestamp)}) ON CONFLICT (id) DO UPDATE SET username = EXCLUDED.username, email = EXCLUDED.email, password_hash = EXCLUDED.password_hash, role = EXCLUDED.role, kiosk_pin = EXCLUDED.kiosk_pin;`);
     }
 
@@ -1533,7 +1521,9 @@ export class NexusDatabase {
 
     for (const d of this.storage.data.devices || []) {
       const devName = d.deviceName || d.name || 'Unknown Device';
-      lines.push(`INSERT INTO nexus_devices (id, fingerprint, device_name, platform, status, api_key, last_metrics, last_heartbeat_at, created_at) VALUES (${escapeSql(d.id)}, ${escapeSql(d.fingerprint || d.id)}, ${escapeSql(devName)}, ${escapeSql(d.platform)}, ${escapeSql(d.status || 'PENDING')}, ${escapeSql(d.apiKey)}, ${jsonSql(d.lastMetrics || {})}, ${escapeSql(d.lastHeartbeatAt || d.lastSeenAt)}, ${escapeSql(d.createdAt || timestamp)}) ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, last_metrics = EXCLUDED.last_metrics, last_heartbeat_at = EXCLUDED.last_heartbeat_at;`);
+      const fp = d.fingerprint || d.id;
+      lines.push(`DELETE FROM nexus_devices WHERE fingerprint = ${escapeSql(fp)} AND id != ${escapeSql(d.id)};`);
+      lines.push(`INSERT INTO nexus_devices (id, fingerprint, device_name, platform, status, api_key, last_metrics, last_heartbeat_at, created_at) VALUES (${escapeSql(d.id)}, ${escapeSql(fp)}, ${escapeSql(devName)}, ${escapeSql(d.platform)}, ${escapeSql(d.status || 'PENDING')}, ${escapeSql(d.apiKey)}, ${jsonSql(d.lastMetrics || {})}, ${escapeSql(d.lastHeartbeatAt || d.lastSeenAt)}, ${escapeSql(d.createdAt || timestamp)}) ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, last_metrics = EXCLUDED.last_metrics, last_heartbeat_at = EXCLUDED.last_heartbeat_at;`);
     }
 
     for (const dash of this.storage.data.dashboards || []) {
