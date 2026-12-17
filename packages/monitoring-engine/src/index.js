@@ -257,4 +257,28 @@ export class HealthCheckScheduler {
   getAllResults() {
     return Array.from(this.targets.values());
   }
+
+  async probeAll() {
+    const ids = Array.from(this.targets.keys());
+    return Promise.all(ids.map(id => this.probeTarget(id).catch(() => null)));
+  }
+
+  start(intervalMs = 60000) {
+    this.stop();
+    // Run initial non-blocking probe cycle immediately so /api/v1/applications has live data at boot
+    this.probeAll().catch(() => {});
+    this._timer = setInterval(() => {
+      this.probeAll().catch(() => {});
+    }, intervalMs);
+    if (typeof this._timer.unref === 'function') {
+      this._timer.unref();
+    }
+  }
+
+  stop() {
+    if (this._timer) {
+      clearInterval(this._timer);
+      this._timer = null;
+    }
+  }
 }
