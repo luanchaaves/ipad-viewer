@@ -91,8 +91,8 @@ export function renderUltimateAiOffice(stage, data, { onNavigate, onRefresh }) {
 
       ${providers.length > 0 ? `
         <div class="aura-segmented" style="margin-bottom:14px; flex-wrap:wrap;">
-          <button type="button" data-ai-prov="ALL" class="${filterProvider === 'ALL' ? 'active' : ''}">Todos os Provedores (${agents.length})</button>
-          ${providers.map(p => `<button type="button" data-ai-prov="${esc(p.id)}" class="${filterProvider === p.id ? 'active' : ''}">${esc(p.name)} (${esc(p.provider)})</button>`).join('')}
+          <button type="button" data-ai-prov="ALL" class="aura-seg-btn ${filterProvider === 'ALL' ? 'active' : ''}">Todos os Provedores (${agents.length})</button>
+          ${providers.map(p => `<button type="button" data-ai-prov="${esc(p.id)}" class="aura-seg-btn ${filterProvider === p.id ? 'active' : ''}">${esc(p.name)} (${esc(p.provider)})</button>`).join('')}
         </div>
       ` : ''}
 

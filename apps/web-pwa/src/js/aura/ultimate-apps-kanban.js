@@ -29,7 +29,7 @@ export function renderApplicationDetail(stage, detail, { range, charts, onRangeC
           </div>
         </div>
         <div class="aura-segmented">
-          ${['15m', '1h', '24h', '7d', '30d'].map(r => `<button type="button" data-app-range="${r}" class="${range === r ? 'active' : ''}">${r}</button>`).join('')}
+          ${['15m', '1h', '24h', '7d', '30d'].map(r => `<button type="button" data-app-range="${r}" class="aura-seg-btn ${range === r ? 'active' : ''}">${r}</button>`).join('')}
         </div>
       </div>
     </div>
@@ -265,9 +265,9 @@ export function renderPersonalKanban(stage, data, { api, canWrite, onReload }) {
 
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
         <div class="aura-segmented">
-          <button type="button" data-kb-mode="board" class="${viewMode === 'board' ? 'active' : ''}">Quadro Kanban</button>
-          <button type="button" data-kb-mode="calendar" class="${viewMode === 'calendar' ? 'active' : ''}">Calendário</button>
-          <button type="button" data-kb-mode="notes" class="${viewMode === 'notes' ? 'active' : ''}">Anotações</button>
+          <button type="button" data-kb-mode="board" class="aura-seg-btn ${viewMode === 'board' ? 'active' : ''}">Quadro Kanban</button>
+          <button type="button" data-kb-mode="calendar" class="aura-seg-btn ${viewMode === 'calendar' ? 'active' : ''}">Calendário</button>
+          <button type="button" data-kb-mode="notes" class="aura-seg-btn ${viewMode === 'notes' ? 'active' : ''}">Anotações</button>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <input id="kb-search" class="aura-input" placeholder="Buscar cards..." value="${esc(searchQuery)}" style="width:180px; padding:6px 10px;">

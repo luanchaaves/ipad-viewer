@@ -1052,7 +1052,7 @@ export const AuraViews = {
                       ['PRODUCTION', `Produção (${ci.byCategory?.PRODUCTION ?? 0})`],
                       ['DEVELOPMENT', `Dev (${ci.byCategory?.DEVELOPMENT ?? 0})`],
                       ['DEPENDABOT', `Dependabot (${ci.byCategory?.DEPENDABOT ?? 0})`]
-                    ].map(([k, lbl]) => `<button type="button" data-dev-cat="${k}" class="${catFilter === k ? 'active' : ''}">${lbl}</button>`).join('')}
+                    ].map(([k, lbl]) => `<button type="button" data-dev-cat="${k}" class="aura-seg-btn ${catFilter === k ? 'active' : ''}">${lbl}</button>`).join('')}
                   </div>
                   <input id="dev-search" class="aura-input" placeholder="Filtrar repo/workflow..." value="${esc(searchRepo)}" style="width:180px; padding:6px 10px;">
                 </div>

@@ -78,7 +78,7 @@ export function renderUltimateControlDeck(stage, { deckData, controlState, disco
 
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
           <div class="aura-segmented">
-            ${pages.map((p, idx) => `<button type="button" data-deck-page="${idx}" class="${idx === activePageIdx ? 'active' : ''}">${esc(p.name)}</button>`).join('')}
+            ${pages.map((p, idx) => `<button type="button" data-deck-page="${idx}" class="aura-seg-btn ${idx === activePageIdx ? 'active' : ''}">${esc(p.name)}</button>`).join('')}
           </div>
           <div class="aura-sub">P0 Segurança: Bloqueio remoto suspenso preventivamente</div>
         </div>
@@ -248,7 +248,7 @@ export function renderUltimateControlDeck(stage, { deckData, controlState, disco
           ['media', `Now Playing (${sessions.length})`],
           ['capture', 'NVIDIA Capture'],
           ['discord', 'Discord Center']
-        ].map(([k, lbl]) => `<button type="button" data-ctrl-sec="${k}" class="${activeSection === k ? 'active' : ''}">${lbl}</button>`).join('')}
+        ].map(([k, lbl]) => `<button type="button" data-ctrl-sec="${k}" class="aura-seg-btn ${activeSection === k ? 'active' : ''}">${lbl}</button>`).join('')}
       </div>
 
       ${contentHtml}

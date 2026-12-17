@@ -304,7 +304,7 @@ export function renderUltimateNoc(stage, data, { charts, onRefresh }) {
           ['switch', `Switch (${sw?.portsTotal || 18} Portas)`],
           ['ap', 'Access Point (AC LR)'],
           ['vlans', `VLANs (${segments.length}) & Eventos`]
-        ].map(([k, lbl]) => `<button type="button" data-noc-tab="${k}" class="${activeTab === k ? 'active' : ''}">${lbl}</button>`).join('')}
+        ].map(([k, lbl]) => `<button type="button" data-noc-tab="${k}" class="aura-seg-btn ${activeTab === k ? 'active' : ''}">${lbl}</button>`).join('')}
       </div>
 
       ${bodyHtml}
