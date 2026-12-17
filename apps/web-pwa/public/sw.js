@@ -2,7 +2,7 @@
  * NEXUS AURA — Service Worker (iPadOS 16 Safari WebKit Safe)
  * Cache-invalidated on deploy; NEVER caches authenticated /api/* or /ca/* responses.
  */
-const CACHE_NAME = 'nexus-aura-v5';
+const CACHE_NAME = 'nexus-aura-v6';
 const SHELL_ASSETS = [
   '/',
   '/index.html',

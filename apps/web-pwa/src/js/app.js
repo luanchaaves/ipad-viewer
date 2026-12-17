@@ -90,6 +90,7 @@ class NexusAuraApp {
     this.ambient = new AmbientDisplayController({
       api: this.api,
       charts: this.charts,
+      living: this.living,
       onNavigate: (viewKey) => this.navigate(viewKey),
       onExit: () => this.refreshCurrentViewInPlace()
     });
@@ -479,6 +480,8 @@ class NexusAuraApp {
 
       // Flush ECharts mounts onto live connected DOM with exact pixel dimensions
       this.charts.flushPendingMounts();
+      // Attach GPU-composited counter-rotating orbital dots, hero backlights & living accents across ALL modules
+      this.living.decorateLivingStage(stage);
 
       // Mount ECharts directly onto the live visible DOM so dimensions are 100% accurate
       if (typeof view.afterMount === 'function') {

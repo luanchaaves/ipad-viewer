@@ -210,6 +210,136 @@ export class LivingInterfaceEngine {
   }
 
   /**
+   * Decorative counter-rotating SVG orbital ring builder (100% pointer-events-none & aria-hidden).
+   * Purely aesthetic — NEVER alters or represents real metric values.
+   */
+  _createOrbitalSvg({ uid, durCw = 12, durCcw = 9.5, outerColor = '#43C9EF', innerColor = '#8075F5', compact = false } = {}) {
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('viewBox', '0 0 120 120');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', compact ? 'aura-ambient-orb-crest aura-float-b' : 'aura-orbit-overlay');
+    svg.style.setProperty('--orbit-dur-cw', `${durCw}s`);
+    svg.style.setProperty('--orbit-dur-ccw', `${durCcw}s`);
+
+    const gOuter = `orb-g-out-${uid}`;
+    const gInner = `orb-g-in-${uid}`;
+    const rOut = compact ? 48 : 54;
+    const rIn = compact ? 33 : 45;
+    const dotOut = compact ? 3.2 : 2.6;
+    const dotIn = compact ? 2.4 : 2.1;
+
+    svg.innerHTML = `
+      <defs>
+        <linearGradient id="${gOuter}" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="${outerColor}" stop-opacity="0" />
+          <stop offset="68%" stop-color="${outerColor}" stop-opacity="0.45" />
+          <stop offset="100%" stop-color="${outerColor}" stop-opacity="0.98" />
+        </linearGradient>
+        <linearGradient id="${gInner}" x1="100%" y1="0%" x2="0%" y2="0%">
+          <stop offset="0%" stop-color="${innerColor}" stop-opacity="0" />
+          <stop offset="70%" stop-color="${innerColor}" stop-opacity="0.4" />
+          <stop offset="100%" stop-color="${innerColor}" stop-opacity="0.95" />
+        </linearGradient>
+      </defs>
+      <circle cx="60" cy="60" r="${rOut}" fill="none" stroke="${outerColor}" stroke-opacity="0.11" stroke-width="1" />
+      <circle cx="60" cy="60" r="${rIn}" fill="none" stroke="${innerColor}" stroke-opacity="0.09" stroke-width="1" />
+      <g class="aura-orbit-cw">
+        <path d="M ${60 - rOut * 0.866} ${60 - rOut * 0.5} A ${rOut} ${rOut} 0 0 1 60 ${60 - rOut}"
+              fill="none" stroke="url(#${gOuter})" stroke-width="${compact ? 2.2 : 1.9}" stroke-linecap="round" />
+        <circle cx="60" cy="${60 - rOut}" r="${dotOut * 2.5}" fill="${outerColor}" opacity="0.28" />
+        <circle cx="60" cy="${60 - rOut}" r="${dotOut}" fill="#F4F6FF" />
+      </g>
+      <g class="aura-orbit-ccw">
+        <path d="M ${60 + rIn * 0.82} ${60 + rIn * 0.57} A ${rIn} ${rIn} 0 0 1 60 ${60 + rIn}"
+              fill="none" stroke="url(#${gInner})" stroke-width="${compact ? 1.8 : 1.6}" stroke-linecap="round" />
+        <circle cx="60" cy="${60 + rIn}" r="${dotIn * 2.4}" fill="${innerColor}" opacity="0.26" />
+        <circle cx="60" cy="${60 + rIn}" r="${dotIn}" fill="${innerColor}" />
+      </g>
+    `;
+    return svg;
+  }
+
+  /**
+   * Automatically decorates any mounted module stage (ALL 17 modules + Ambient Display)
+   * with counter-rotating orbital dots around circular meters, subtle hero backlight halos,
+   * and decorative floating accents — immediately visible on load without waiting for idle.
+   */
+  decorateLivingStage(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+
+    const palettePairs = [
+      ['#43C9EF', '#8075F5'], // Glacier + Iris
+      ['#E87FC2', '#43C9EF'], // Orchid + Glacier
+      ['#45D4A4', '#8075F5'], // Jade + Iris
+      ['#8075F5', '#45D4A4']  // Iris + Jade
+    ];
+    const floatClasses = ['aura-float-a', 'aura-float-b', 'aura-float-c', 'aura-float-d'];
+    const uidBase = Math.floor(Math.random() * 100000);
+
+    // 1. Attach dual counter-rotating orbital rings to EVERY circular gauge & concentric ring meter
+    const circularTargets = root.querySelectorAll('.aura-gauge-box, #exec-fitness-rings, #ambient-rings-el');
+    circularTargets.forEach((el, idx) => {
+      if (el.querySelector(':scope > .aura-orbit-overlay')) return;
+      el.classList.add('aura-orbit-host');
+      const [outerColor, innerColor] = palettePairs[idx % palettePairs.length];
+      // Desynchronized 8.5s-17.5s cycles for organic, calm motion
+      const durCw = 10.5 + (idx % 4) * 2.1;
+      const durCcw = 8.4 + ((idx + 1) % 4) * 1.9;
+      const svg = this._createOrbitalSvg({ uid: `${uidBase}-g-${idx}`, durCw, durCcw, outerColor, innerColor, compact: false });
+      el.appendChild(svg);
+    });
+
+    // 2. Attach luminous backlight halo behind protagonist / hero cards across ALL modules
+    const heroCards = root.querySelectorAll('.aura-card.hero-accent');
+    heroCards.forEach((card, idx) => {
+      if (!card.querySelector(':scope > .aura-hero-backlight')) {
+        const glow = document.createElement('div');
+        glow.className = `aura-hero-backlight ${floatClasses[idx % floatClasses.length]}`;
+        glow.setAttribute('aria-hidden', 'true');
+        card.prepend(glow);
+      }
+      // For modules whose hero card has no large fitness rings, add a sleek non-interactive orbital crest
+      const hasGaugeInside = Boolean(card.querySelector('#exec-fitness-rings, .aura-gauge-box, #ambient-rings-el'));
+      if (!hasGaugeInside && !card.querySelector(':scope > .aura-ambient-orb-crest')) {
+        const [outerColor, innerColor] = palettePairs[idx % palettePairs.length];
+        const crest = this._createOrbitalSvg({
+          uid: `${uidBase}-h-${idx}`,
+          durCw: 11.2 + (idx % 3) * 2.0,
+          durCcw: 8.8 + (idx % 3) * 1.6,
+          outerColor,
+          innerColor,
+          compact: true
+        });
+        card.appendChild(crest);
+      }
+    });
+
+    // 3. For modules without a .hero-accent card (e.g., Applications, Deck, Automation, Incidents),
+    // add subtle backlight + orbital crest to the primary top card so ALL 17 modules feel alive!
+    if (heroCards.length === 0) {
+      const firstCard = root.querySelector('.aura-card');
+      if (firstCard && !firstCard.querySelector(':scope > .aura-hero-backlight')) {
+        const glow = document.createElement('div');
+        glow.className = 'aura-hero-backlight aura-float-a';
+        glow.setAttribute('aria-hidden', 'true');
+        firstCard.prepend(glow);
+      }
+      if (firstCard && !firstCard.querySelector(':scope > .aura-ambient-orb-crest') && !firstCard.querySelector('.aura-gauge-box')) {
+        const crest = this._createOrbitalSvg({
+          uid: `${uidBase}-f-0`,
+          durCw: 12.4,
+          durCcw: 9.2,
+          outerColor: '#43C9EF',
+          innerColor: '#8075F5',
+          compact: true
+        });
+        firstCard.appendChild(crest);
+      }
+    }
+  }
+
+  /**
    * Data Motion: Smooth short-lived numeric tween (380ms ease-out cubic, auto-terminates).
    * Preserves zero legitimately and displays 'N/D' cleanly for null/undefined.
    */

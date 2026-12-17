@@ -11,9 +11,10 @@ import { icon } from './icons.js';
 const PREF_KEY = 'nexus_aura_ambient_prefs';
 
 export class AmbientDisplayController {
-  constructor({ api, charts, onNavigate, onExit }) {
+  constructor({ api, charts, living, onNavigate, onExit }) {
     this.api = api;
     this.charts = charts;
+    this.living = living || null;
     this.onNavigate = onNavigate;
     this.onExit = onExit;
     this.active = false;
@@ -122,7 +123,13 @@ export class AmbientDisplayController {
 
   renderShell() {
     this.overlay.innerHTML = `
-      <div style="display:flex; align-items:center; justify-content:space-between;">
+      <div class="aura-atmosphere" aria-hidden="true" style="position:absolute;">
+        <div class="aura-halo aura-halo-violet"></div>
+        <div class="aura-halo aura-halo-cyan"></div>
+        <div class="aura-halo aura-halo-blue"></div>
+      </div>
+
+      <div style="position:relative; z-index:2; display:flex; align-items:center; justify-content:space-between;">
         <div style="display:flex; align-items:center; gap:12px;">
           <div class="aura-logo-mark">N</div>
           <div>
@@ -136,25 +143,28 @@ export class AmbientDisplayController {
         </div>
       </div>
 
-      <div style="display:grid; grid-template-columns: 7fr 5fr; gap:32px; align-items:center; margin: auto 0;">
+      <div style="position:relative; z-index:2; display:grid; grid-template-columns: 7fr 5fr; gap:32px; align-items:center; margin: auto 0;">
         <div>
           <div class="aura-ambient-clock" id="ambient-clock">--:--</div>
           <div style="font-size:20px; font-weight:500; color:var(--aura-muted); margin-top:10px;" id="ambient-date">--</div>
           <div style="margin-top:20px; display:flex; gap:10px; flex-wrap:wrap;" id="ambient-alert-bar"></div>
         </div>
         <div style="display:flex; align-items:center; justify-content:center;">
-          <div id="ambient-rings-el" style="width:220px; height:220px;"></div>
+          <div class="aura-float-a" style="position:relative; padding:12px;">
+            <div id="ambient-rings-el" style="width:228px; height:228px;"></div>
+          </div>
         </div>
       </div>
 
-      <div style="display:grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap:14px;" id="ambient-metrics-strip">
-        <div class="aura-card"><div class="aura-sub">Hypervisors</div><div class="aura-kpi-sm" style="margin-top:4px;">--</div></div>
-        <div class="aura-card"><div class="aura-sub">Aplicações</div><div class="aura-kpi-sm" style="margin-top:4px;">--</div></div>
-        <div class="aura-card"><div class="aura-sub">PC Gamer</div><div class="aura-kpi-sm" style="margin-top:4px;">--</div></div>
-        <div class="aura-card"><div class="aura-sub">Incidentes</div><div class="aura-kpi-sm" style="margin-top:4px;">--</div></div>
+      <div style="position:relative; z-index:2; display:grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap:14px;" id="ambient-metrics-strip">
+        <div class="aura-card aura-float-a"><div class="aura-sub">Hypervisors</div><div class="aura-kpi-sm" style="margin-top:4px;">--</div></div>
+        <div class="aura-card aura-float-b"><div class="aura-sub">Aplicações</div><div class="aura-kpi-sm" style="margin-top:4px;">--</div></div>
+        <div class="aura-card aura-float-c"><div class="aura-sub">PC Gamer</div><div class="aura-kpi-sm" style="margin-top:4px;">--</div></div>
+        <div class="aura-card aura-float-d"><div class="aura-sub">Incidentes</div><div class="aura-kpi-sm" style="margin-top:4px;">--</div></div>
       </div>
     `;
     this.overlay.querySelector('#btn-exit-ambient')?.addEventListener('click', () => this.close());
+    this.living?.decorateLivingStage(this.overlay);
   }
 
   updateClock() {
@@ -228,22 +238,22 @@ export class AmbientDisplayController {
         const gpuVal = gam?.connected && gam?.gpu?.tempC != null ? `${gam.gpu.tempC}°C` : 'N/D';
         const gpuSub = gam?.connected ? (gam.activeGame || 'Sessão Ociosa · RTX 4060') : 'Agente Offline';
         strip.innerHTML = `
-          <div class="aura-card">
+          <div class="aura-card aura-float-a">
             <div class="aura-sub">Hypervisors Proxmox</div>
             <div class="aura-kpi-sm" style="margin-top:4px; color:var(--aura-glacier);">${onlineNodes} / ${nodes.length}</div>
             <div class="aura-sub" style="margin-top:2px;">${liveApiNodes} LIVE_API</div>
           </div>
-          <div class="aura-card">
+          <div class="aura-card aura-float-b">
             <div class="aura-sub">Serviços Publicados</div>
             <div class="aura-kpi-sm" style="margin-top:4px; color:var(--aura-jade);">${healthyPub} / ${pubApps.length}</div>
             <div class="aura-sub" style="margin-top:2px;">HTTPS Monitorado</div>
           </div>
-          <div class="aura-card">
+          <div class="aura-card aura-float-c">
             <div class="aura-sub">PC Gamer · PC-LUAN</div>
             <div class="aura-kpi-sm" style="margin-top:4px; color:var(--aura-orchid);">${gpuVal}</div>
             <div class="aura-sub" style="margin-top:2px;">${gpuSub}</div>
           </div>
-          <div class="aura-card">
+          <div class="aura-card aura-float-d">
             <div class="aura-sub">Incidentes P1–P4</div>
             <div class="aura-kpi-sm" style="margin-top:4px; color:${openInc === 0 ? 'var(--aura-pearl)' : 'var(--aura-crimson)'};">${openInc}</div>
             <div class="aura-sub" style="margin-top:2px;">PostgreSQL 16 Ativo</div>
@@ -261,6 +271,7 @@ export class AmbientDisplayController {
           { label: 'Proxmox LIVE_API', value: hostPct, color: '#43C9EF' },
           { label: 'Índice Global', value: healthPct, color: '#8075F5' }
         ]));
+        this.living?.decorateLivingStage(this.overlay);
       }
     } catch {}
   }

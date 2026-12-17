@@ -39,6 +39,9 @@ test('NEXUS AURA — Official Design System palette tokens, tabular numerals, re
   assert.ok(css.includes('tabular-nums'), 'aura.css must enforce tabular numerals for live metrics');
   assert.ok(css.includes('prefers-reduced-motion'), 'aura.css must respect prefers-reduced-motion');
   assert.ok(css.includes('data-perf="eco"'), 'aura.css must support ECO performance profile');
+  assert.ok(css.includes('auraOrbitCW') && css.includes('auraOrbitCCW'), 'aura.css must define counter-rotating orbital keyframes');
+  assert.ok(css.includes('auraGlideViolet') && css.includes('auraGlideCyan') && css.includes('auraGlideBlue'), 'aura.css must define violet/cyan/blue gliding halos');
+  assert.ok(css.includes('auraFloatY'), 'aura.css must define desynchronized vertical floating keyframes');
   assert.ok(css.includes('@media (max-width: 900px)'), 'aura.css must include iPad Portrait 768x1024 breakpoint');
 });
 

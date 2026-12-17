@@ -115,29 +115,68 @@ body[data-perf="eco"] .aura-sheet {
 body[data-perf="eco"] {
   --dur-view: 120ms;
   --dur-sheet: 160ms;
+  --float-amp: 0px;
 }
-body[data-perf="eco"] .aura-atmosphere,
-body[data-motion="minimal"] .aura-atmosphere,
-body.aura-motion-paused .aura-atmosphere::before,
-body.aura-motion-paused .aura-atmosphere::after,
+body[data-perf="balanced"] {
+  --float-amp: 3.5px;
+  --halo-opacity: 0.88;
+  --orbit-opacity: 0.92;
+}
+body[data-perf="high"] {
+  --float-amp: 5px;
+  --halo-opacity: 1;
+  --orbit-opacity: 1;
+}
+body[data-perf="eco"] .aura-halo,
+body[data-perf="eco"] .aura-orbit-cw,
+body[data-perf="eco"] .aura-orbit-ccw,
+body[data-perf="eco"] .aura-float-a,
+body[data-perf="eco"] .aura-float-b,
+body[data-perf="eco"] .aura-float-c,
+body[data-perf="eco"] .aura-float-d,
+body[data-perf="eco"] .aura-hero-backlight,
 body[data-perf="eco"] .aura-logo-mark,
-body[data-motion="minimal"] .aura-logo-mark,
-body.aura-motion-paused .aura-logo-mark {
-  animation-play-state: paused !important;
+body[data-motion="minimal"] .aura-halo,
+body[data-motion="minimal"] .aura-orbit-cw,
+body[data-motion="minimal"] .aura-orbit-ccw,
+body[data-motion="minimal"] .aura-float-a,
+body[data-motion="minimal"] .aura-float-b,
+body[data-motion="minimal"] .aura-float-c,
+body[data-motion="minimal"] .aura-float-d,
+body[data-motion="minimal"] .aura-hero-backlight,
+body[data-motion="minimal"] .aura-logo-mark {
+  animation: none !important;
+}
+body[data-perf="eco"] .aura-orbit-overlay,
+body[data-perf="eco"] .aura-ambient-orb-crest,
+body[data-motion="minimal"] .aura-orbit-overlay,
+body[data-motion="minimal"] .aura-ambient-orb-crest {
+  opacity: 0 !important;
 }
 body[data-perf="eco"] .aura-atmosphere,
 body[data-motion="minimal"] .aura-atmosphere {
-  opacity: 0.35;
+  opacity: 0.3;
 }
-body[data-motion="calm"] .aura-atmosphere::before,
-body[data-motion="calm"] .aura-atmosphere::after {
-  animation-duration: 84s;
+body.aura-motion-paused .aura-halo,
+body.aura-motion-paused .aura-orbit-cw,
+body.aura-motion-paused .aura-orbit-ccw,
+body.aura-motion-paused .aura-float-a,
+body.aura-motion-paused .aura-float-b,
+body.aura-motion-paused .aura-float-c,
+body.aura-motion-paused .aura-float-d,
+body.aura-motion-paused .aura-hero-backlight,
+body.aura-motion-paused .aura-logo-mark {
+  animation-play-state: paused !important;
+}
+body[data-motion="calm"] .aura-halo {
+  animation-duration: 32s !important;
   opacity: 0.65;
 }
-body[data-perf="high"] .aura-atmosphere::before,
-body[data-perf="high"] .aura-atmosphere::after {
-  opacity: 1;
-}
+body[data-motion="calm"] .aura-orbit-cw  { animation-duration: 18s !important; }
+body[data-motion="calm"] .aura-orbit-ccw { animation-duration: 15s !important; }
+body[data-perf="high"] .aura-halo-violet { animation-duration: 12s; }
+body[data-perf="high"] .aura-halo-cyan   { animation-duration: 16s; }
+body[data-perf="high"] .aura-halo-blue   { animation-duration: 10s; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
@@ -145,6 +184,7 @@ body[data-perf="high"] .aura-atmosphere::after {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+  .aura-orbit-overlay, .aura-ambient-orb-crest { opacity: 0 !important; }
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
@@ -163,7 +203,7 @@ html, body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Living Interface Engine: Atmospheric Shell + Slow GPU-Composited Orbs (48s / 68s cycles) */
+/* Living Interface Engine: 3-Halo Gliding Atmosphere (Violet, Cyan, Electric Blue — 10s-25s) */
 .aura-shell {
   position: relative;
   display: flex;
@@ -182,42 +222,150 @@ html, body {
   pointer-events: none;
   z-index: 0;
   overflow: hidden;
+  opacity: var(--halo-opacity, 0.88);
   transition: opacity 700ms ease;
 }
-.aura-atmosphere::before,
-.aura-atmosphere::after {
-  content: '';
+
+.aura-halo {
   position: absolute;
   border-radius: 50%;
   pointer-events: none;
   will-change: transform, opacity;
 }
-.aura-atmosphere::before {
-  width: 68vw;
+
+.aura-halo-violet {
+  width: 62vw;
   height: 58vh;
-  top: -18vh;
-  left: -10vw;
-  background: radial-gradient(circle, rgba(128, 117, 245, 0.16) 0%, rgba(128, 117, 245, 0.04) 48%, transparent 72%);
-  animation: auraDriftA 52s ease-in-out infinite alternate;
-}
-.aura-atmosphere::after {
-  width: 64vw;
-  height: 56vh;
-  bottom: -16vh;
-  right: -12vw;
-  background: radial-gradient(circle, rgba(67, 201, 239, 0.14) 0%, rgba(69, 212, 164, 0.04) 46%, transparent 72%);
-  animation: auraDriftB 68s ease-in-out infinite alternate;
+  top: -14vh;
+  left: -8vw;
+  background: radial-gradient(circle, rgba(128, 117, 245, 0.28) 0%, rgba(128, 117, 245, 0.09) 46%, transparent 72%);
+  animation: auraGlideViolet 16s ease-in-out infinite alternate;
 }
 
-@keyframes auraDriftA {
-  0%   { transform: translate3d(0, 0, 0) scale(1); opacity: 0.78; }
-  50%  { transform: translate3d(7vw, 4vh, 0) scale(1.08); opacity: 1; }
-  100% { transform: translate3d(3vw, 8vh, 0) scale(0.96); opacity: 0.84; }
+.aura-halo-cyan {
+  width: 58vw;
+  height: 56vh;
+  bottom: -14vh;
+  right: -8vw;
+  background: radial-gradient(circle, rgba(67, 201, 239, 0.25) 0%, rgba(69, 212, 164, 0.07) 48%, transparent 72%);
+  animation: auraGlideCyan 21s ease-in-out infinite alternate;
 }
-@keyframes auraDriftB {
-  0%   { transform: translate3d(0, 0, 0) scale(1); opacity: 0.74; }
-  50%  { transform: translate3d(-6vw, -5vh, 0) scale(1.07); opacity: 0.96; }
-  100% { transform: translate3d(-2vw, -9vh, 0) scale(0.95); opacity: 0.8; }
+
+.aura-halo-blue {
+  width: 52vw;
+  height: 50vh;
+  top: 24vh;
+  left: 30vw;
+  background: radial-gradient(circle, rgba(59, 130, 246, 0.22) 0%, rgba(128, 117, 245, 0.06) 50%, transparent 74%);
+  animation: auraGlideBlue 13s ease-in-out infinite alternate;
+}
+
+@keyframes auraGlideViolet {
+  0%   { transform: translate3d(-4vw, -3vh, 0) scale(0.96); opacity: 0.78; }
+  50%  { transform: translate3d(18vw, 10vh, 0) scale(1.12); opacity: 1; }
+  100% { transform: translate3d(8vw, 22vh, 0) scale(1.02); opacity: 0.85; }
+}
+
+@keyframes auraGlideCyan {
+  0%   { transform: translate3d(4vw, 3vh, 0) scale(1.02); opacity: 0.76; }
+  50%  { transform: translate3d(-18vw, -12vh, 0) scale(1.14); opacity: 1; }
+  100% { transform: translate3d(-8vw, -22vh, 0) scale(0.95); opacity: 0.84; }
+}
+
+@keyframes auraGlideBlue {
+  0%   { transform: translate3d(-14vw, 6vh, 0) scale(0.92); opacity: 0.68; }
+  50%  { transform: translate3d(14vw, -10vh, 0) scale(1.12); opacity: 0.96; }
+  100% { transform: translate3d(-6vw, -14vh, 0) scale(1.0); opacity: 0.75; }
+}
+
+/* ============================================================================
+   ORBITAL MOTION & FLOATING DECORATIVE ACCENTS (GPU-Composited SVG + CSS)
+   ============================================================================ */
+.aura-orbit-host {
+  position: relative;
+}
+
+.aura-orbit-overlay {
+  position: absolute;
+  inset: -6px;
+  width: calc(100% + 12px);
+  height: calc(100% + 12px);
+  pointer-events: none;
+  z-index: 3;
+  opacity: var(--orbit-opacity, 0.92);
+  overflow: visible;
+}
+
+.aura-orbit-cw {
+  transform-origin: 50% 50%;
+  transform-box: view-box;
+  animation: auraOrbitCW var(--orbit-dur-cw, 11s) linear infinite;
+  will-change: transform;
+}
+
+.aura-orbit-ccw {
+  transform-origin: 50% 50%;
+  transform-box: view-box;
+  animation: auraOrbitCCW var(--orbit-dur-ccw, 9s) linear infinite;
+  will-change: transform;
+}
+
+@keyframes auraOrbitCW {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(360deg); }
+}
+
+@keyframes auraOrbitCCW {
+  from { transform: rotate(360deg); }
+  to   { transform: rotate(0deg); }
+}
+
+/* Subtle Hero Orbital Crest (gives ALL 17 modules immediate living orbital motion) */
+.aura-ambient-orb-crest {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  width: 38px;
+  height: 38px;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0.85;
+}
+
+/* Backlight Luminous Halo Behind Protagonist & Hero Widgets */
+.aura-hero-backlight {
+  position: absolute;
+  width: 320px;
+  height: 160px;
+  right: -40px;
+  top: -30px;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(circle, rgba(128, 117, 245, 0.24) 0%, rgba(67, 201, 239, 0.14) 48%, transparent 72%);
+  animation: auraBacklightDrift 14s ease-in-out infinite alternate;
+  will-change: transform, opacity;
+}
+.aura-card > *:not(.aura-hero-backlight):not(.aura-ambient-orb-crest) {
+  position: relative;
+  z-index: 1;
+}
+
+@keyframes auraBacklightDrift {
+  0%   { transform: translate3d(0, 0, 0) scale(0.95); opacity: 0.72; }
+  50%  { transform: translate3d(-48px, 16px, 0) scale(1.12); opacity: 1; }
+  100% { transform: translate3d(-18px, -10px, 0) scale(1.0); opacity: 0.82; }
+}
+
+/* Desynchronized Gentle Vertical Levitation (3-5px, 5s-9s — decorative elements ONLY) */
+.aura-float-a { animation: auraFloatY 5.8s ease-in-out infinite alternate; will-change: transform; }
+.aura-float-b { animation: auraFloatY 7.2s ease-in-out -2.1s infinite alternate; will-change: transform; }
+.aura-float-c { animation: auraFloatY 8.6s ease-in-out -4.3s infinite alternate; will-change: transform; }
+.aura-float-d { animation: auraFloatY 6.5s ease-in-out -1.3s infinite alternate; will-change: transform; }
+
+@keyframes auraFloatY {
+  0%   { transform: translate3d(0, calc(var(--float-amp, 3.5px) * -1), 0); }
+  100% { transform: translate3d(0, var(--float-amp, 3.5px), 0); }
 }
 
 .aura-topbar, .aura-stage {
@@ -465,7 +613,7 @@ html, body {
 .span-3  { grid-column: span 3; }
 
 .aura-card {
-  background: var(--aura-surface-1);
+  background: rgba(17, 22, 38, 0.78);
   border: 1px solid var(--aura-border);
   border-radius: var(--aura-radius-lg);
   padding: var(--pad-card);
@@ -479,12 +627,14 @@ html, body {
 }
 
 .aura-card.elevated {
-  background: linear-gradient(160deg, var(--aura-surface-2) 0%, var(--aura-surface-1) 100%);
+  background: linear-gradient(160deg, rgba(23, 30, 51, 0.82) 0%, rgba(17, 22, 38, 0.76) 100%);
+  box-shadow: 0 12px 34px rgba(4, 7, 16, 0.36), inset 0 1px 0 rgba(244, 246, 255, 0.05);
 }
 
 .aura-card.hero-accent {
-  background: linear-gradient(135deg, rgba(128, 117, 245, 0.16) 0%, rgba(67, 201, 239, 0.08) 55%, var(--aura-surface-1) 100%);
-  border-color: rgba(128, 117, 245, 0.22);
+  background: linear-gradient(135deg, rgba(128, 117, 245, 0.21) 0%, rgba(67, 201, 239, 0.12) 52%, rgba(17, 22, 38, 0.76) 100%);
+  border-color: rgba(128, 117, 245, 0.26);
+  box-shadow: 0 14px 38px rgba(4, 7, 16, 0.4), 0 0 28px rgba(128, 117, 245, 0.10);
 }
 
 .aura-card.interactive {

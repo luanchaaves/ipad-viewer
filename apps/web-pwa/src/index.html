@@ -18,8 +18,12 @@
 </head>
 <body data-perf="balanced" data-motion="living">
   <div class="aura-shell" id="nexus-app">
-    <!-- Living Interface Engine: GPU-composited slow atmospheric layer (paused when hidden/eco/reduced-motion) -->
-    <div class="aura-atmosphere" aria-hidden="true"></div>
+    <!-- Living Interface Engine: GPU-composited 3-halo gliding atmosphere (paused when hidden/eco/reduced-motion) -->
+    <div class="aura-atmosphere" aria-hidden="true">
+      <div class="aura-halo aura-halo-violet"></div>
+      <div class="aura-halo aura-halo-cyan"></div>
+      <div class="aura-halo aura-halo-blue"></div>
+    </div>
 
     <!-- Minimal Calm Top Bar (No Duplicate Clock, Zero Emojis) -->
     <header class="aura-topbar">
