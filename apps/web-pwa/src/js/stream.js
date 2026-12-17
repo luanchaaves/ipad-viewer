@@ -1,6 +1,7 @@
 /**
  * NEXUS Resilient Server-Sent Events (SSE) Client
- * Handles live telemetry with exponential backoff and watchdog timer to avoid WebKit tab stalls.
+ * Authenticates via HttpOnly same-origin session cookie (zero tokens in URLs/logs),
+ * verifies HTTP 401 session expiration cleanly, and maintains heartbeat watchdog for iPadOS 16 WebKit.
  */
 export class StreamClient {
   constructor(endpoint = '/api/v1/stream') {
@@ -10,39 +11,68 @@ export class StreamClient {
     this.reconnectAttempts = 0;
     this.maxReconnectDelay = 15000;
     this.watchdogTimer = null;
-    this.heartbeatIntervalMs = 30000;
+    this.reconnectTimer = null;
+    this.heartbeatIntervalMs = 20000;
     this.isConnected = false;
+    this.stopped = false;
     this.onStatusChange = null;
+    this.onAuthRequired = null;
   }
 
   connect() {
+    this.stopped = false;
+    this._clearTimers();
     if (this.eventSource) {
-      this.disconnect();
+      try { this.eventSource.close(); } catch {}
+      this.eventSource = null;
     }
 
     try {
-      this.eventSource = new EventSource(this.endpoint);
+      this.eventSource = new EventSource(this.endpoint, { withCredentials: true });
 
       this.eventSource.onopen = () => {
         this.isConnected = true;
         this.reconnectAttempts = 0;
         this.resetWatchdog();
-        if (this.onStatusChange) this.onStatusChange(true);
+        if (this.onStatusChange) this.onStatusChange(true, 'LIVE');
       };
 
-      this.eventSource.onerror = () => {
+      this.eventSource.onerror = async () => {
         this.isConnected = false;
-        if (this.onStatusChange) this.onStatusChange(false);
+        this._clearTimers();
+        if (this.eventSource) {
+          try { this.eventSource.close(); } catch {}
+          this.eventSource = null;
+        }
+        if (this.stopped) return;
+
+        // Distinguish HTTP 401 session expiration from transient network drops
+        try {
+          const authCheck = await fetch('/api/v1/auth/me', { credentials: 'same-origin' });
+          if (authCheck.status === 401) {
+            this.stopped = true;
+            if (this.onStatusChange) this.onStatusChange(false, 'AUTH');
+            if (this.onAuthRequired) this.onAuthRequired();
+            return;
+          }
+        } catch {
+          // Network unreachable — fall through to controlled exponential backoff
+        }
+
+        if (this.onStatusChange) this.onStatusChange(false, 'RECONN...');
         this.scheduleReconnect();
       };
 
-      // Built-in standard SSE events
       this.eventSource.addEventListener('connected', (e) => {
+        this.isConnected = true;
+        this.reconnectAttempts = 0;
         this.resetWatchdog();
+        if (this.onStatusChange) this.onStatusChange(true, 'LIVE');
         this.dispatch('connected', JSON.parse(e.data));
       });
 
       this.eventSource.addEventListener('heartbeat', (e) => {
+        this.isConnected = true;
         this.resetWatchdog();
         this.dispatch('heartbeat', JSON.parse(e.data));
       });
@@ -63,33 +93,42 @@ export class StreamClient {
       this.eventSource.addEventListener('ai_event', (e) => {
         this.dispatch('ai_event', JSON.parse(e.data));
       });
-
     } catch (err) {
       console.warn('[StreamClient] Connection init error:', err);
       this.scheduleReconnect();
     }
   }
 
+  _clearTimers() {
+    if (this.watchdogTimer) {
+      clearTimeout(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
   resetWatchdog() {
     if (this.watchdogTimer) clearTimeout(this.watchdogTimer);
-    // If no message arrives within 45s, assume silent WebKit drop and force reconnect
     this.watchdogTimer = setTimeout(() => {
-      console.warn('[StreamClient] Watchdog timeout - resetting connection');
-      this.connect();
-    }, this.heartbeatIntervalMs + 15000);
+      if (!this.stopped) {
+        console.warn('[StreamClient] Watchdog timeout — resetting SSE connection');
+        this.connect();
+      }
+    }, this.heartbeatIntervalMs + 25000);
   }
 
   scheduleReconnect() {
-    if (this.eventSource) {
-      try { this.eventSource.close(); } catch { /* noop */ }
-      this.eventSource = null;
-    }
+    if (this.stopped) return;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
 
     const delay = Math.min(1000 * Math.pow(1.5, this.reconnectAttempts), this.maxReconnectDelay);
     this.reconnectAttempts++;
 
-    setTimeout(() => {
-      this.connect();
+    this.reconnectTimer = setTimeout(() => {
+      if (!this.stopped) this.connect();
     }, delay);
   }
 
@@ -119,13 +158,14 @@ export class StreamClient {
     }
   }
 
-  disconnect() {
-    if (this.watchdogTimer) clearTimeout(this.watchdogTimer);
+  disconnect(statusLabel = 'OFFLINE') {
+    this.stopped = true;
+    this._clearTimers();
     if (this.eventSource) {
-      this.eventSource.close();
+      try { this.eventSource.close(); } catch {}
       this.eventSource = null;
     }
     this.isConnected = false;
-    if (this.onStatusChange) this.onStatusChange(false);
+    if (this.onStatusChange) this.onStatusChange(false, statusLabel);
   }
 }

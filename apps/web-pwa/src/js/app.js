@@ -10,36 +10,55 @@ class NexusApp {
     const designParam = urlParams.get('proposal') || urlParams.get('design')?.replace(/^proposal-?/, '') || 'd';
     this.activeProposal = ['a', 'b', 'c', 'd'].includes(designParam.toLowerCase()) ? designParam.toLowerCase() : 'd';
     this.currentViewKey = urlParams.get('view') || 'executive';
+    this.currentUser = null;
+    this.refreshTimer = null;
 
-    this.token = localStorage.getItem('nexus_auth_token') || localStorage.getItem('nexus_token') || null;
-    const streamUrl = this.token ? `/api/v1/stream?token=${encodeURIComponent(this.token)}` : '/api/v1/stream';
-    this.stream = new StreamClient(streamUrl);
+    // Clear any legacy localStorage tokens so sessions rely strictly on HttpOnly cookies
+    try {
+      localStorage.removeItem('nexus_auth_token');
+      localStorage.removeItem('nexus_token');
+    } catch {}
+
+    this.stream = new StreamClient('/api/v1/stream');
     this.kiosk = new KioskManager({
-      pin: '1337',
       onLockChange: (locked) => this.handleLockState(locked),
-      onMaskChange: (masked) => this.handleMaskState(masked)
+      onMaskChange: (masked) => this.handleMaskState(masked),
+      onAuthenticated: (user) => this.handleAuthenticated(user)
     });
 
     this.api = {
       get: async (endpoint) => {
-        const headers = {};
-        if (this.token) {
-          headers['Authorization'] = `Bearer ${this.token}`;
+        const res = await fetch(`/api/v1${endpoint}`, { credentials: 'same-origin' });
+        if (res.status === 401) {
+          this.handleSessionExpired();
+          throw new Error('HTTP 401');
         }
-        const res = await fetch(`/api/v1${endpoint}`, { headers });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
       },
-      executeAction: async (actionKey, params = {}) => {
-        const headers = { 'Content-Type': 'application/json' };
-        if (this.token) {
-          headers['Authorization'] = `Bearer ${this.token}`;
+      post: async (endpoint, payload = {}) => {
+        const res = await fetch(`/api/v1${endpoint}`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (res.status === 401) {
+          this.handleSessionExpired();
+          throw new Error('HTTP 401');
         }
+        return res.json();
+      },
+      executeAction: async (actionKey, params = {}) => {
         const res = await fetch('/api/v1/actions/execute', {
           method: 'POST',
-          headers,
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ actionKey, params })
         });
+        if (res.status === 401) {
+          this.handleSessionExpired();
+        }
         return res.json();
       }
     };
@@ -51,49 +70,123 @@ class NexusApp {
     this.setupProposalControls();
     this.setupTopBarControls();
     this.setupServiceWorker();
-
-    // Auto-authenticate kiosk if no token stored yet
-    if (!this.token) {
-      try {
-        const authRes = await fetch('/api/v1/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ kioskPin: '1337' })
-        });
-        if (authRes.ok) {
-          const authData = await authRes.json();
-          if (authData.token) {
-            this.token = authData.token;
-            localStorage.setItem('nexus_auth_token', this.token);
-            this.stream.endpoint = `/api/v1/stream?token=${encodeURIComponent(this.token)}`;
-          }
-        }
-      } catch (err) {
-        console.warn('[NexusApp] Auto-kiosk login deferred:', err.message);
-      }
-    }
-    
-    // Initialize Kiosk locks
     this.kiosk.init();
 
-    // Setup live stream
-    this.stream.onStatusChange = (connected) => {
+    this.stream.onStatusChange = (connected, label) => {
       const pulse = document.getElementById('live-stream-pulse');
       const text = document.getElementById('live-stream-text');
       if (pulse && text) {
         if (connected) {
           pulse.className = 'live-pulse';
-          text.textContent = 'LIVE';
+          text.textContent = label || 'LIVE';
         } else {
           pulse.className = 'live-pulse offline';
-          text.textContent = 'RECONN...';
+          text.textContent = label || 'RECONN...';
         }
       }
     };
-    this.stream.connect();
 
-    // Render initial view
-    await this.navigate(this.currentViewKey);
+    this.stream.onAuthRequired = () => {
+      this.handleSessionExpired();
+    };
+
+    this.stream.on('telemetry_tick', () => {
+      if (this.currentUser && !this.kiosk.isLocked) {
+        this.refreshNavBadges();
+        if (this.currentViewKey === 'executive') {
+          this.navigate('executive', { silent: true });
+        }
+      }
+    });
+
+    // Verify existing HttpOnly session before opening SSE or querying protected endpoints
+    try {
+      const meRes = await fetch('/api/v1/auth/me', { credentials: 'same-origin' });
+      if (meRes.ok) {
+        const me = await meRes.json();
+        if (me.authenticated && me.user) {
+          this.handleAuthenticated(me.user);
+          return;
+        }
+        // In non-production DEMO mode, allow unauthenticated preview
+        if (me.mode && me.mode !== 'PRODUCTION') {
+          this.stream.connect();
+          await this.navigate(this.currentViewKey);
+          return;
+        }
+      }
+    } catch (err) {
+      console.warn('[NexusApp] Session check failed:', err.message);
+    }
+
+    // Production unauthenticated state: do NOT loop RECONN; prompt real login immediately
+    this.stream.disconnect('AUTH');
+    this.kiosk.showLockScreen({ reason: 'Autentique-se via PIN KIOSK ou Admin Login' });
+  }
+
+  handleAuthenticated(user) {
+    this.currentUser = user;
+    this.scheduleSessionRefresh();
+    this.stream.connect();
+    this.refreshNavBadges();
+    this.navigate(this.currentViewKey);
+  }
+
+  handleSessionExpired() {
+    this.currentUser = null;
+    if (this.refreshTimer) {
+      clearInterval(this.refreshTimer);
+      this.refreshTimer = null;
+    }
+    this.stream.disconnect('AUTH');
+    if (!this.kiosk.isLocked) {
+      this.kiosk.showLockScreen({ reason: 'Sessão expirada ou revogada. Faça login novamente.' });
+    }
+  }
+
+  scheduleSessionRefresh() {
+    if (this.refreshTimer) clearInterval(this.refreshTimer);
+    // Proactively rotate session cookie every 6 hours while active
+    this.refreshTimer = setInterval(async () => {
+      if (!this.currentUser) return;
+      try {
+        const res = await fetch('/api/v1/auth/refresh', {
+          method: 'POST',
+          credentials: 'same-origin'
+        });
+        if (res.status === 401) {
+          this.handleSessionExpired();
+        }
+      } catch {}
+    }, 6 * 3600 * 1000);
+  }
+
+  async logoutAndLock() {
+    try {
+      await fetch('/api/v1/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin'
+      });
+    } catch {}
+    this.currentUser = null;
+    if (this.refreshTimer) {
+      clearInterval(this.refreshTimer);
+      this.refreshTimer = null;
+    }
+    this.stream.disconnect('AUTH');
+    this.kiosk.showLockScreen({ reason: 'Sessão encerrada com segurança.' });
+  }
+
+  async refreshNavBadges() {
+    try {
+      const ov = await this.api.get('/overview');
+      const badge = document.getElementById('nav-incidents-badge');
+      if (badge) {
+        const count = Number(ov?.activeIncidentsCount || 0);
+        badge.textContent = String(count);
+        badge.style.display = count > 0 ? 'inline-flex' : 'none';
+      }
+    } catch {}
   }
 
   setupClock() {
@@ -109,39 +202,32 @@ class NexusApp {
   }
 
   setupNavigation() {
-    // Nav Rail buttons
     const navButtons = document.querySelectorAll('.nav-tab-btn[data-view]');
     navButtons.forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.preventDefault();
-        const viewKey = btn.dataset.view;
-        this.navigate(viewKey);
+        this.navigate(btn.dataset.view);
       });
     });
 
-    // Global Bottom Dock buttons (Tablet / iPad)
     const dockButtons = document.querySelectorAll('#global-bottom-dock .d-dock-btn[data-view]');
     dockButtons.forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.preventDefault();
-        const viewKey = btn.dataset.view;
-        this.navigate(viewKey);
+        this.navigate(btn.dataset.view);
       });
     });
 
-    // Global Modules Popover items
     const popoverButtons = document.querySelectorAll('#global-modules-popover .d-popover-item[data-view]');
     popoverButtons.forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.preventDefault();
-        const viewKey = btn.dataset.view;
         const popover = document.getElementById('global-modules-popover');
         if (popover) popover.classList.remove('open');
-        this.navigate(viewKey);
+        this.navigate(btn.dataset.view);
       });
     });
 
-    // Toggle button for Modules Popover
     const toggleBtn = document.getElementById('btn-global-modules-toggle');
     const popover = document.getElementById('global-modules-popover');
     if (toggleBtn && popover) {
@@ -156,7 +242,6 @@ class NexusApp {
       });
     }
 
-    // Settings button in Top Bar
     const settingsBtn = document.getElementById('btn-settings');
     if (settingsBtn) {
       settingsBtn.addEventListener('click', (e) => {
@@ -167,27 +252,22 @@ class NexusApp {
   }
 
   setupProposalControls() {
-    // Proposal selector buttons (A, B, C)
     const propButtons = document.querySelectorAll('.proposal-btn[data-proposal]');
     propButtons.forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.preventDefault();
-        const propKey = btn.dataset.proposal;
-        this.switchProposal(propKey);
+        this.switchProposal(btn.dataset.proposal);
       });
     });
 
-    // View subnav buttons (Executive, Gaming)
     const viewButtons = document.querySelectorAll('.view-subnav-btn[data-prop-view]');
     viewButtons.forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.preventDefault();
-        const viewKey = btn.dataset.propView;
-        this.navigate(viewKey);
+        this.navigate(btn.dataset.propView);
       });
     });
 
-    // Dynamic viewport indicator
     const updateViewport = () => {
       const el = document.getElementById('viewport-indicator');
       if (el) {
@@ -207,25 +287,14 @@ class NexusApp {
   }
 
   updateProposalUI() {
-    // Update proposal buttons
     document.querySelectorAll('.proposal-btn[data-proposal]').forEach(btn => {
-      if (btn.dataset.proposal === this.activeProposal) {
-        btn.classList.add('active');
-      } else {
-        btn.classList.remove('active');
-      }
+      btn.classList.toggle('active', btn.dataset.proposal === this.activeProposal);
     });
 
-    // Update view subnav buttons
     document.querySelectorAll('.view-subnav-btn[data-prop-view]').forEach(btn => {
-      if (btn.dataset.propView === this.currentViewKey) {
-        btn.classList.add('active');
-      } else {
-        btn.classList.remove('active');
-      }
+      btn.classList.toggle('active', btn.dataset.propView === this.currentViewKey);
     });
 
-    // Keep URL in sync for bookmarking and evaluation links
     if (typeof window !== 'undefined' && window.history && window.history.replaceState) {
       const url = new URL(window.location);
       url.searchParams.set('proposal', this.activeProposal);
@@ -237,7 +306,7 @@ class NexusApp {
   setupTopBarControls() {
     const lockBtn = document.getElementById('btn-lock-kiosk');
     if (lockBtn) {
-      lockBtn.addEventListener('click', () => this.kiosk.showLockScreen());
+      lockBtn.addEventListener('click', () => this.logoutAndLock());
     }
 
     const nightBtn = document.getElementById('btn-night-mode');
@@ -256,64 +325,46 @@ class NexusApp {
     }
   }
 
-  async navigate(viewKey) {
+  async navigate(viewKey, { silent = false } = {}) {
     this.currentViewKey = viewKey;
 
-    // Update active nav button
     document.querySelectorAll('.nav-tab-btn[data-view]').forEach(btn => {
-      if (btn.dataset.view === viewKey) {
-        btn.classList.add('active');
-      } else {
-        btn.classList.remove('active');
-      }
+      btn.classList.toggle('active', btn.dataset.view === viewKey);
     });
 
-    // Update active bottom dock button
     document.querySelectorAll('#global-bottom-dock .d-dock-btn[data-view]').forEach(btn => {
-      if (btn.dataset.view === viewKey) {
-        btn.classList.add('active');
-      } else {
-        btn.classList.remove('active');
-      }
+      btn.classList.toggle('active', btn.dataset.view === viewKey);
     });
 
-    // Update active popover item
     document.querySelectorAll('#global-modules-popover .d-popover-item[data-view]').forEach(item => {
-      if (item.dataset.view === viewKey) {
-        item.classList.add('active');
-      } else {
-        item.classList.remove('active');
-      }
+      item.classList.toggle('active', item.dataset.view === viewKey);
     });
 
     this.updateProposalUI();
 
-    // Update header title
     const titleEl = document.getElementById('current-view-title');
     const stage = document.getElementById('nexus-stage');
     if (!stage) return;
 
-    // Proposal-specific views for Executive and Gaming
     if (viewKey === 'executive') {
       const propLetter = this.activeProposal.toUpperCase();
       if (titleEl) {
-        titleEl.textContent = this.activeProposal === 'd' 
-          ? 'NEXUS Executive Overview (Signature)' 
+        titleEl.textContent = this.activeProposal === 'd'
+          ? 'NEXUS Executive Overview (Signature)'
           : `Executive Overview (Proposta ${propLetter})`;
       }
-      stage.innerHTML = '<div style="display:flex; justify-content:center; align-items:center; height:100%; color:var(--text-dim);">Carregando painel executivo...</div>';
+      if (!silent) {
+        stage.innerHTML = '<div style="display:flex; justify-content:center; align-items:center; height:100%; color:var(--text-dim);">Carregando painel executivo...</div>';
+      }
       try {
-        if (this.activeProposal === 'a') {
-          await ProposalA.renderExecutive(stage, this.api, this.kiosk);
-        } else if (this.activeProposal === 'b') {
-          await ProposalB.renderExecutive(stage, this.api, this.kiosk);
-        } else if (this.activeProposal === 'c') {
-          await ProposalC.renderExecutive(stage, this.api, this.kiosk);
-        } else {
-          await ProposalD.renderExecutive(stage, this.api, this.kiosk);
-        }
+        if (this.activeProposal === 'a') await ProposalA.renderExecutive(stage, this.api, this.kiosk);
+        else if (this.activeProposal === 'b') await ProposalB.renderExecutive(stage, this.api, this.kiosk);
+        else if (this.activeProposal === 'c') await ProposalC.renderExecutive(stage, this.api, this.kiosk);
+        else await ProposalD.renderExecutive(stage, this.api, this.kiosk);
       } catch (err) {
-        stage.innerHTML = `<div style="padding:20px; color:var(--red);">Erro ao renderizar Proposta ${propLetter}: ${err.message}</div>`;
+        if (err.message !== 'HTTP 401') {
+          stage.innerHTML = `<div style="padding:20px; color:var(--red);">Erro ao renderizar Proposta ${propLetter}: ${err.message}</div>`;
+        }
       }
       return;
     }
@@ -321,42 +372,42 @@ class NexusApp {
     if (viewKey === 'gaming') {
       const propLetter = this.activeProposal.toUpperCase();
       if (titleEl) {
-        titleEl.textContent = this.activeProposal === 'd' 
-          ? 'NEXUS Cockpit Gamer (Signature)' 
+        titleEl.textContent = this.activeProposal === 'd'
+          ? 'NEXUS Cockpit Gamer (Signature)'
           : `Gaming Center (Proposta ${propLetter})`;
       }
-      stage.innerHTML = '<div style="display:flex; justify-content:center; align-items:center; height:100%; color:var(--text-dim);">Carregando cockpit gamer...</div>';
+      if (!silent) {
+        stage.innerHTML = '<div style="display:flex; justify-content:center; align-items:center; height:100%; color:var(--text-dim);">Carregando cockpit gamer...</div>';
+      }
       try {
-        if (this.activeProposal === 'a') {
-          await ProposalA.renderGaming(stage, this.api, this.kiosk);
-        } else if (this.activeProposal === 'b') {
-          await ProposalB.renderGaming(stage, this.api, this.kiosk);
-        } else if (this.activeProposal === 'c') {
-          await ProposalC.renderGaming(stage, this.api, this.kiosk);
-        } else {
-          await ProposalD.renderGaming(stage, this.api, this.kiosk);
-        }
+        if (this.activeProposal === 'a') await ProposalA.renderGaming(stage, this.api, this.kiosk);
+        else if (this.activeProposal === 'b') await ProposalB.renderGaming(stage, this.api, this.kiosk);
+        else if (this.activeProposal === 'c') await ProposalC.renderGaming(stage, this.api, this.kiosk);
+        else await ProposalD.renderGaming(stage, this.api, this.kiosk);
       } catch (err) {
-        stage.innerHTML = `<div style="padding:20px; color:var(--red);">Erro ao renderizar Proposta ${propLetter}: ${err.message}</div>`;
+        if (err.message !== 'HTTP 401') {
+          stage.innerHTML = `<div style="padding:20px; color:var(--red);">Erro ao renderizar Proposta ${propLetter}: ${err.message}</div>`;
+        }
       }
       return;
     }
 
-    // Default fallback for remaining 14 modules + Settings
     if (Views[viewKey]) {
       if (titleEl) titleEl.textContent = Views[viewKey].title;
-      stage.innerHTML = '<div style="display:flex; justify-content:center; align-items:center; height:100%; color:var(--text-dim);">Carregando módulo...</div>';
+      if (!silent) {
+        stage.innerHTML = '<div style="display:flex; justify-content:center; align-items:center; height:100%; color:var(--text-dim);">Carregando módulo...</div>';
+      }
       try {
         await Views[viewKey].render(stage, this.api, this.kiosk);
       } catch (err) {
-        stage.innerHTML = `<div style="padding:20px; color:var(--red);">Erro ao renderizar módulo: ${err.message}</div>`;
+        if (err.message !== 'HTTP 401') {
+          stage.innerHTML = `<div style="padding:20px; color:var(--red);">Erro ao renderizar módulo: ${err.message}</div>`;
+        }
       }
     }
   }
 
-  handleLockState(locked) {
-    // Lock screen callback
-  }
+  handleLockState(locked) {}
 
   handleMaskState(masked) {
     const maskIcon = document.getElementById('mask-icon-state');
@@ -367,14 +418,15 @@ class NexusApp {
 
   setupServiceWorker() {
     if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
-      navigator.serviceWorker.register('/sw.js').catch(err => {
+      navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then((reg) => {
+        reg.update().catch(() => {});
+      }).catch(err => {
         console.warn('[SW] Registration warning:', err);
       });
     }
   }
 }
 
-// Bootstrap on DOM ready
 document.addEventListener('DOMContentLoaded', () => {
   window.nexus = new NexusApp();
   window.nexus.init();

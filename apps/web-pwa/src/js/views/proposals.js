@@ -986,8 +986,8 @@ export const ProposalD = {
     let overview = { healthScore: null, hostsOnline: 'N/D', appsHealthy: 'N/D', activeIncidents: 0 };
     let appsList = [];
     let networkInfo = { throughput: 'N/D', latency: 'N/D', clients: 'N/D', gateway: 'USG-3P', poeWatts: 'N/D', segmentsCount: 'N/D', source: 'UNAVAILABLE', _isDemo: false };
-    let aiInfo = { activeAgents: 0, totalAgents: 0, successRate: 'N/D', _isDemo: false };
-    let incidentsInfo = { openCount: 0, sla: '100%', mttr: '0 min' };
+    let aiInfo = { activeAgents: 0, totalAgents: 0, status: 'STANDBY', successRate: 'N/D', source: 'UNAVAILABLE', _isDemo: false };
+    let incidentsInfo = { openCount: 0, sla: 'N/D', mttr: 'N/D' };
     let infraNodes = [];
     let futureNode = null;
     let recentTimeline = [];
@@ -1031,16 +1031,19 @@ export const ProposalD = {
         aiInfo = {
           activeAgents: ags.filter(a => a.status === 'ACTIVE' || a.status === 'IDLE').length,
           totalAgents: ags.length,
-          successRate: aiRes.value.successRate || (ags.length > 0 ? '100%' : 'N/D'),
+          status: aiRes.value.status || (ags.length > 0 ? 'ACTIVE' : 'STANDBY'),
+          successRate: aiRes.value.successRate ?? 'N/D',
+          source: aiRes.value.source || (aiRes.value._isDemo ? 'DEMO' : (ags.length > 0 ? 'LIVE_API' : 'UNAVAILABLE')),
           _isDemo: Boolean(aiRes.value._isDemo)
         };
       }
       if (incRes.status === 'fulfilled' && incRes.value) {
         const stats = incRes.value.stats || {};
+        const openList = Array.isArray(incRes.value.incidents) ? incRes.value.incidents.filter(i => i.status !== 'RESOLVED') : [];
         incidentsInfo = {
-          openCount: stats.openP1P4 ?? incRes.value.incidents?.length ?? 0,
-          sla: stats.slaCompliance !== undefined ? `${stats.slaCompliance}%` : '100%',
-          mttr: stats.mttrMinutes !== undefined ? `${stats.mttrMinutes} min` : '0 min'
+          openCount: stats.openP1P4 ?? stats.open ?? openList.length,
+          sla: stats.slaCompliance != null ? `${stats.slaCompliance}%` : 'N/D',
+          mttr: stats.mttrMinutes != null ? `${stats.mttrMinutes} min` : (stats.avgMttrMinutes != null ? `${stats.avgMttrMinutes} min` : 'N/D')
         };
       }
       if (secRes.status === 'fulfilled' && secRes.value) {
@@ -1104,7 +1107,7 @@ export const ProposalD = {
             ${healthVal != null ? renderCircularGauge(healthVal, 100, { color: healthVal >= 90 ? '#00a2ff' : (healthVal >= 75 ? '#f59e0b' : '#ff3366'), label: 'SAÚDE', size: 62 }) : renderCircularGauge(0, 100, { color: '#64748b', label: 'N/D', size: 62 })}
             <div style="display:flex; flex-direction:column; gap:4px;">
               ${renderStatusPill(healthVal != null ? (healthVal >= 80 ? 'LIVE' : 'WARN') : 'LIVE', healthVal != null ? (healthVal >= 80 ? 'OPERAÇÃO NOMINAL' : 'DEGRADADO') : 'COLETA ATIVA')}
-              <span style="font-size:10px; color:#8a99ad; font-family:var(--font-mono); font-weight:600;">${infraNodes.filter(n => n.status === 'online').length || 2} NÓS PROXMOX • PG16 OK • TELEMETRIA SEGURA</span>
+              <span style="font-size:10px; color:#8a99ad; font-family:var(--font-mono); font-weight:600;">${infraNodes.length > 0 ? `${onlineNodes.length}/${infraNodes.length} NÓS PROXMOX` : 'NÓS PROXMOX N/D'} • PG16 OK • TELEMETRIA SEGURA</span>
             </div>
           </div>
         </div>
@@ -1115,30 +1118,29 @@ export const ProposalD = {
           <div class="d-card">
             <div class="d-card-header">
               <span class="d-card-title">${getIcon('server', 14)} SERVIDORES</span>
-              ${renderStatusPill('LIVE', `${infraNodes.filter(n => n.status === 'online').length}/${infraNodes.length > 0 ? infraNodes.length : 2} ONLINE`)}
+              ${renderStatusPill(onlineNodes.length > 0 ? 'LIVE' : 'WARN', infraNodes.length > 0 ? `${onlineNodes.length}/${infraNodes.length} ONLINE` : 'N/D')}
             </div>
-            <div class="d-big-metric">${infraNodes.filter(n => n.status === 'online').length} / ${infraNodes.length > 0 ? infraNodes.length : 2}</div>
+            <div class="d-big-metric">${infraNodes.length > 0 ? `${onlineNodes.length} / ${infraNodes.length}` : 'N/D'}</div>
             <div class="d-metric-caption">Nós Proxmox Independentes</div>
             <div style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">
-              ${(infraNodes.length > 0 ? infraNodes : [
-                { node: 'v1', ip: 'LAN', cpu: null, mem: null, status: 'online' },
-                { node: 'pve01', ip: 'LAN', cpu: null, mem: null, status: 'online' }
-              ]).map(n => {
+              ${infraNodes.length > 0 ? infraNodes.map(n => {
                 const cpuStr = n.cpu !== null && n.cpu !== undefined ? `CPU ${Math.round(n.cpu > 1 ? n.cpu : n.cpu * 100)}%` : 'CPU N/D';
-                const memGb = n.mem ? `${(n.mem / (1024 * 1024 * 1024)).toFixed(1)} GB` : 'RAM N/D';
-                const latStr = n.latencyMs ? ` • ${n.latencyMs}ms` : '';
+                const memGb = n.mem != null ? `${(n.mem / (1024 * 1024 * 1024)).toFixed(1)} GB` : 'RAM N/D';
+                const latStr = n.latencyMs != null ? ` • ${n.latencyMs}ms` : '';
+                const srcTag = n.telemetrySource === 'LIVE_API' ? 'API' : (n.telemetrySource === 'LIVE_PROBE' ? 'PROBE' : 'N/D');
                 const color = n.status === 'online' ? '#00e599' : '#f43f5e';
                 return `
                   <div class="d-metric-row">
-                    <span style="color:#94a3b8;">${n.node || n.alias} (${n.ip || 'LAN'})</span>
+                    <span style="color:#94a3b8;">${n.node || n.alias} (${srcTag})</span>
                     <span style="font-family:var(--font-mono); font-weight:700; color:${color};">${cpuStr} • ${memGb}${latStr}</span>
                   </div>
                 `;
-              }).join('')}
+              }).join('') : '<div class="d-metric-row" style="color:#64748b;">Aguardando coleta Proxmox</div>'}
+              ${(futureNode && !infraNodes.some(n => (n.node || n.alias || '').includes('pve-03'))) ? `
               <div class="d-metric-row">
-                <span style="color:#64748b;">${futureNode?.name || 'pve-03 (nexus-core)'}</span>
-                <span style="font-family:var(--font-mono); font-weight:600; color:#38bdf8;">${futureNode?.status || 'PVE 9.3.1'}</span>
-              </div>
+                <span style="color:#64748b;">${futureNode.name || 'pve-03'}</span>
+                <span style="font-family:var(--font-mono); font-weight:600; color:#38bdf8;">${futureNode.status || 'STANDBY'}</span>
+              </div>` : ''}
             </div>
           </div>
 
@@ -1164,7 +1166,7 @@ export const ProposalD = {
           <div class="d-card">
             <div class="d-card-header">
               <span class="d-card-title">${getIcon('wifi', 14)} REDE UNIFI</span>
-              ${networkInfo._isDemo ? renderStatusPill('DEMO', 'SDN SIMULADA') : (networkInfo.source === 'LIVE_API' ? renderStatusPill('LIVE', 'GATEWAY ATIVO') : renderStatusPill('LIVE', 'TCP PROBE'))}
+              ${networkInfo._isDemo ? renderStatusPill('DEMO', 'SDN SIMULADA') : (networkInfo.source === 'LIVE_API' ? renderStatusPill('LIVE', 'GATEWAY ATIVO') : renderStatusPill('WARN', 'TCP PROBE'))}
             </div>
             <div class="d-big-metric">${networkInfo.throughput}</div>
             <div class="d-metric-caption">Gateway ${networkInfo.gateway || 'USG-3P'} • ${networkInfo.clients !== 'N/D' ? `${networkInfo.clients} Clientes` : 'Clientes N/D'}</div>
@@ -1179,7 +1181,7 @@ export const ProposalD = {
               </div>
               <div class="d-metric-row">
                 <span style="color:#94a3b8;">VLANs Isoladas</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#00e599;">${networkInfo.segmentsCount || 5} Segmentos</span>
+                <span style="font-family:var(--font-mono); font-weight:700; color:#00e599;">${networkInfo.segmentsCount !== 'N/D' ? `${networkInfo.segmentsCount} Segmentos` : 'N/D'}</span>
               </div>
             </div>
           </div>
@@ -1188,18 +1190,18 @@ export const ProposalD = {
           <div class="d-card">
             <div class="d-card-header">
               <span class="d-card-title">${getIcon('cpu', 14)} AGENTES IA</span>
-              ${aiInfo._isDemo ? renderStatusPill('DEMO', 'SUPERVISÃO') : renderStatusPill('LIVE', '5 AGENTES')}
+              ${aiInfo._isDemo ? renderStatusPill('DEMO', 'SIMULADO') : (aiInfo.totalAgents > 0 ? renderStatusPill('LIVE', `${aiInfo.totalAgents} ATIVOS`) : renderStatusPill('WARN', 'STANDBY'))}
             </div>
             <div class="d-big-metric">${aiInfo.activeAgents} / ${aiInfo.totalAgents}</div>
-            <div class="d-metric-caption">Hierarquia Multiagente Ativa</div>
+            <div class="d-metric-caption">${aiInfo.totalAgents > 0 ? 'Supervisão Multiagente Conectada' : 'Nenhum Agente Conectado'}</div>
             <div style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">
               <div class="d-metric-row">
-                <span style="color:#94a3b8;">CEO & Engenharia</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#00e599;">CEO, BE, FE</span>
+                <span style="color:#94a3b8;">Estado Operacional</span>
+                <span style="font-family:var(--font-mono); font-weight:700; color:${aiInfo.totalAgents > 0 ? '#00e599' : '#94a3b8'};">${aiInfo.status}</span>
               </div>
               <div class="d-metric-row">
-                <span style="color:#94a3b8;">Auditoria & UX</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#38bdf8;">SecOps & Design</span>
+                <span style="color:#94a3b8;">Fonte Telemetria</span>
+                <span style="font-family:var(--font-mono); font-weight:700; color:#38bdf8;">${aiInfo.source}</span>
               </div>
               <div class="d-metric-row">
                 <span style="color:#94a3b8;">Taxa de Sucesso</span>
@@ -1212,13 +1214,13 @@ export const ProposalD = {
           <div class="d-card">
             <div class="d-card-header">
               <span class="d-card-title">${getIcon('alertCircle', 14)} INCIDENTES</span>
-              ${renderStatusPill(incidentsInfo.openCount === 0 ? 'LIVE' : 'WARN', `SLA ${incidentsInfo.sla}`)}
+              ${renderStatusPill(incidentsInfo.openCount === 0 ? 'LIVE' : 'WARN', incidentsInfo.sla !== 'N/D' ? `SLA ${incidentsInfo.sla}` : 'MONITORANDO')}
             </div>
             <div class="d-big-metric" style="color: ${incidentsInfo.openCount === 0 ? '#00e599' : '#ff3366'};">${incidentsInfo.openCount}</div>
             <div class="d-metric-caption">${incidentsInfo.openCount === 0 ? 'Nenhum Incidente Ativo (P1-P4)' : `${incidentsInfo.openCount} Incidente(s) Ativo(s) (P1-P4)`}</div>
             <div style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">
               <div class="d-metric-row">
-                <span style="color:#94a3b8;">SLA Mensal</span>
+                <span style="color:#94a3b8;">SLA Observado</span>
                 <span style="font-family:var(--font-mono); font-weight:700; color:#00e599;">${incidentsInfo.sla}</span>
               </div>
               <div class="d-metric-row">
@@ -1246,7 +1248,7 @@ export const ProposalD = {
               <!-- CPU Stream -->
               <div>
                 <div style="display:flex; justify-content:space-between; font-size:11px; margin-bottom:4px;">
-                  <span style="color:#94a3b8; font-weight:600;">CPU CONSOLIDADA (v1 & pve01)</span>
+                  <span style="color:#94a3b8; font-weight:600;">CPU CONSOLIDADA (${nodesWithCpu.length > 0 ? nodesWithCpu.map(n => n.node || n.alias).join(', ') : 'Aguardando API'})</span>
                   <span style="font-family:var(--font-mono); font-weight:700; color:#00a2ff;">${cpuSummaryLabel}</span>
                 </div>
                 ${renderSparklineSVG(cpuTrend, { width: '100%', height: 38, color: '#00a2ff' })}

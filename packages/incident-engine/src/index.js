@@ -89,14 +89,16 @@ export class IncidentManager {
   calculateStats() {
     const all = Array.from(this.incidents.values());
     const resolved = all.filter(i => i.status === 'RESOLVED' && i.mttrMinutes !== undefined);
-    const avgMttr = resolved.length > 0 ? Math.round(resolved.reduce((s, i) => s + i.mttrMinutes, 0) / resolved.length) : 0;
+    const avgMttr = resolved.length > 0 ? Math.round(resolved.reduce((s, i) => s + i.mttrMinutes, 0) / resolved.length) : null;
 
     return {
       total: all.length,
       active: all.filter(i => i.status !== 'RESOLVED').length,
       critical: all.filter(i => i.status !== 'RESOLVED' && i.severity === 'P1_CRITICAL').length,
       high: all.filter(i => i.status !== 'RESOLVED' && i.severity === 'P2_HIGH').length,
-      avgMttrMinutes: avgMttr
+      avgMttrMinutes: avgMttr,
+      mttrMinutes: avgMttr,
+      slaCompliance: null
     };
   }
 }

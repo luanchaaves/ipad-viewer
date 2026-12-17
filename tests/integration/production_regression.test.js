@@ -1188,3 +1188,111 @@ test('Production Mode — PostgreSQL Transactional Source of Truth, Zero JSON Re
   }
 });
 
+test('Production Mode — 6-Digit Kiosk PIN, HttpOnly Cookie Auth, /auth/me, /auth/refresh & SSE Cookie Stream (Zero URL Token Leaks)', async () => {
+  const prevPin = process.env.NEXUS_KIOSK_PIN;
+  process.env.NEXUS_KIOSK_PIN = '739154';
+  try {
+    // 1. Demo PIN 1337 MUST be rejected in PRODUCTION
+    const badDemo = await fetch(`${baseUrl}/api/v1/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kioskPin: '1337' })
+    });
+    assert.equal(badDemo.status, 401, 'Demo PIN 1337 must be rejected in PRODUCTION');
+
+    // 2. Valid 6-digit Kiosk PIN succeeds and sets HttpOnly; SameSite=Strict cookie
+    const loginRes = await fetch(`${baseUrl}/api/v1/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kioskPin: '739154' })
+    });
+    assert.equal(loginRes.status, 200);
+    const setCookie = loginRes.headers.get('set-cookie') || '';
+    assert.ok(setCookie.includes('nexus_session='), 'Login must set nexus_session cookie');
+    assert.ok(setCookie.includes('HttpOnly'), 'Session cookie must be HttpOnly');
+    assert.ok(setCookie.includes('SameSite=Strict'), 'Session cookie must be SameSite=Strict');
+    const cookiePair = setCookie.split(';')[0];
+    const loginBody = await loginRes.json();
+    assert.equal(loginBody.authenticated, true);
+    assert.equal(loginBody.user.role, 'KIOSK');
+
+    // 3. GET /api/v1/auth/me works strictly via Cookie (no Authorization header)
+    const meRes = await fetch(`${baseUrl}/api/v1/auth/me`, {
+      headers: { Cookie: cookiePair }
+    });
+    assert.equal(meRes.status, 200);
+    const meData = await meRes.json();
+    assert.equal(meData.authenticated, true);
+    assert.equal(meData.user.role, 'KIOSK');
+
+    // 4. Reject ?token= in SSE URL in PRODUCTION (prevents URL/log token leaks)
+    const leakRes = await fetch(`${baseUrl}/api/v1/stream?token=${encodeURIComponent(loginBody.token)}`);
+    assert.equal(leakRes.status, 400, 'SSE URL ?token= query param must be rejected with HTTP 400 in PRODUCTION');
+
+    // 5. SSE stream works cleanly via HttpOnly Cookie and emits event: connected
+    const sseChunk = await new Promise((resolve, reject) => {
+      const req = http.get(`${baseUrl}/api/v1/stream`, { headers: { Cookie: cookiePair } }, (res) => {
+        assert.equal(res.statusCode, 200);
+        assert.ok((res.headers['content-type'] || '').includes('text/event-stream'));
+        let buf = '';
+        res.on('data', (chunk) => {
+          buf += chunk.toString('utf8');
+          if (buf.includes('event: connected')) {
+            req.destroy();
+            resolve(buf);
+          }
+        });
+      });
+      req.on('error', (err) => {
+        if (err.code !== 'ECONNRESET') reject(err);
+      });
+      setTimeout(() => { req.destroy(); reject(new Error('SSE connected timeout')); }, 3000);
+    });
+    assert.ok(sseChunk.includes('event: connected'), 'SSE stream must emit connected event via HttpOnly cookie');
+
+    // 6. POST /api/v1/auth/refresh rotates session cookie and revokes previous session
+    const refreshRes = await fetch(`${baseUrl}/api/v1/auth/refresh`, {
+      method: 'POST',
+      headers: { Cookie: cookiePair }
+    });
+    assert.equal(refreshRes.status, 200);
+    const rotatedCookie = (refreshRes.headers.get('set-cookie') || '').split(';')[0];
+    assert.ok(rotatedCookie.startsWith('nexus_session=') && rotatedCookie !== cookiePair, 'Refresh must rotate session token');
+
+    const oldMeRes = await fetch(`${baseUrl}/api/v1/auth/me`, { headers: { Cookie: cookiePair } });
+    assert.equal(oldMeRes.status, 401, 'Old session cookie must be revoked after rotation');
+
+    const newMeRes = await fetch(`${baseUrl}/api/v1/auth/me`, { headers: { Cookie: rotatedCookie } });
+    assert.equal(newMeRes.status, 200, 'Rotated session cookie must authenticate /auth/me');
+
+    // 7. Production AI & Incidents must have zero simulated agents, zero sample incidents, and null SLA/MTTR when empty
+    const aiRes = await fetch(`${baseUrl}/api/v1/ai`, { headers: { Cookie: rotatedCookie } });
+    assert.equal(aiRes.status, 200);
+    const aiData = await aiRes.json();
+    assert.equal(aiData.agents.length, 0, 'PRODUCTION /api/v1/ai must not expose 5 simulated agents');
+    assert.equal(aiData.status, 'STANDBY');
+    assert.equal(aiData.source, 'UNAVAILABLE');
+
+    const incRes = await fetch(`${baseUrl}/api/v1/incidents`, { headers: { Cookie: rotatedCookie } });
+    assert.equal(incRes.status, 200);
+    const incData = await incRes.json();
+    assert.equal(incData.incidents.some(i => i.id === 'inc-pve-swap'), false, 'PRODUCTION must not seed demo incident inc-pve-swap');
+    assert.equal(incData.stats.slaCompliance, null, 'Empty incident history must not fabricate 100% SLA');
+    assert.equal(incData.stats.mttrMinutes, null, 'Empty incident history must not fabricate 0 min MTTR');
+
+    // 8. Logout revokes rotated session & clears cookie
+    const logoutRes = await fetch(`${baseUrl}/api/v1/auth/logout`, {
+      method: 'POST',
+      headers: { Cookie: rotatedCookie }
+    });
+    assert.equal(logoutRes.status, 200);
+    assert.ok((logoutRes.headers.get('set-cookie') || '').includes('Max-Age=0'));
+
+    const postLogoutMe = await fetch(`${baseUrl}/api/v1/auth/me`, { headers: { Cookie: rotatedCookie } });
+    assert.equal(postLogoutMe.status, 401);
+  } finally {
+    process.env.NEXUS_KIOSK_PIN = prevPin;
+  }
+});
+
+

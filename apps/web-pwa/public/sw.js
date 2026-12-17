@@ -1,5 +1,6 @@
 // NEXUS PWA Service Worker - Optimized for 24/7 iPadOS 16 WebKit Kiosk
-const CACHE_NAME = 'nexus-kiosk-v1';
+// Bumping CACHE_NAME automatically invalidates stale caches across all clients on deploy.
+const CACHE_NAME = 'nexus-kiosk-v2-infinity';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
@@ -8,12 +9,10 @@ const SHELL_ASSETS = [
   '/css/variables.css',
   '/css/layout.css',
   '/css/components.css',
+  '/css/proposals.css',
   '/js/app.js',
   '/js/stream.js',
-  '/js/kiosk.js',
-  '/js/components/canvas-chart.js',
-  '/js/components/stream-deck.js',
-  '/js/components/digital-twin.js'
+  '/js/kiosk.js'
 ];
 
 self.addEventListener('install', (event) => {
@@ -39,14 +38,19 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
 
-  // NEVER cache API requests, SSE streams, or live telemetry
-  if (url.pathname.startsWith('/api/') || url.pathname.includes('/stream')) {
+  // NEVER cache API requests, SSE streams, auth endpoints, or CA profiles
+  if (
+    event.request.method !== 'GET' ||
+    url.pathname.startsWith('/api/') ||
+    url.pathname.includes('/stream') ||
+    url.pathname.startsWith('/ca/')
+  ) {
     return event.respondWith(fetch(event.request));
   }
 
-  // Network-first with cache fallback for UI shell
+  // Network-first with fresh revalidation for UI shell & JS/CSS so updates apply immediately
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, { cache: 'no-cache' })
       .then((networkRes) => {
         if (networkRes.status === 200) {
           const resClone = networkRes.clone();

@@ -227,24 +227,53 @@ export async function runHealthChecks() {
 // Audit log memory store
 const auditLogs = [];
 
-// Seed initial agents & incidents
-supervisor.registerAgent({ id: 'agent-ceo', name: 'CEO Agent', role: 'Engineering Director', modelName: 'gemini-3.8-flash' });
-supervisor.registerAgent({ id: 'agent-backend', name: 'Backend Specialist', role: 'Core API & Services', modelName: 'gemini-3.8-flash' });
-supervisor.registerAgent({ id: 'agent-frontend', name: 'Frontend Specialist', role: 'iPad PWA & WebKit', modelName: 'gemini-3.8-flash' });
-supervisor.registerAgent({ id: 'agent-security', name: 'Security Specialist', role: 'RBAC & Threat Mitigation', modelName: 'gemini-3.8-flash' });
-supervisor.registerAgent({ id: 'agent-creative', name: 'Creative Director', role: 'Design System & UX/UI', modelName: 'gemini-3.8-flash' });
+// Seed demonstrative agents & baseline incident ONLY in DEMO/TEST mode (never in PRODUCTION)
+if (isMock) {
+  supervisor.registerAgent({ id: 'agent-ceo', name: 'CEO Agent', role: 'Engineering Director', modelName: 'gemini-3.8-flash' });
+  supervisor.registerAgent({ id: 'agent-backend', name: 'Backend Specialist', role: 'Core API & Services', modelName: 'gemini-3.8-flash' });
+  supervisor.registerAgent({ id: 'agent-frontend', name: 'Frontend Specialist', role: 'iPad PWA & WebKit', modelName: 'gemini-3.8-flash' });
+  supervisor.registerAgent({ id: 'agent-security', name: 'Security Specialist', role: 'RBAC & Threat Mitigation', modelName: 'gemini-3.8-flash' });
+  supervisor.registerAgent({ id: 'agent-creative', name: 'Creative Director', role: 'Design System & UX/UI', modelName: 'gemini-3.8-flash' });
 
-// Seed sample baseline incident if needed
-incidentManager.createIncident({
-  id: 'inc-pve-swap',
-  title: 'Positivo PVE-v1 High RAM & Swap Allocation',
-  description: 'Single-channel 16GB RAM operating near capacity with swap pressure. Planned upgrade to 32GB dual-channel.',
-  severity: 'P3_MEDIUM',
-  source: 'pve-v1'
-});
+  incidentManager.createIncident({
+    id: 'inc-pve-swap',
+    title: 'Positivo PVE-v1 High RAM & Swap Allocation',
+    description: 'Single-channel 16GB RAM operating near capacity with swap pressure. Planned upgrade to 32GB dual-channel.',
+    severity: 'P3_MEDIUM',
+    source: 'pve-v1'
+  });
+}
 
 // Connected SSE clients for live iPad dashboard stream
 const sseClients = new Set();
+
+function parseCookies(req) {
+  const cookieHeader = req.headers.cookie;
+  const cookies = {};
+  if (!cookieHeader) return cookies;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx > 0) {
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      try { cookies[k] = decodeURIComponent(v); } catch { cookies[k] = v; }
+    }
+  }
+  return cookies;
+}
+
+function buildSessionCookie(token, req, maxAgeSeconds = 86400) {
+  const isHttps = req.headers['x-forwarded-proto'] === 'https' || Boolean(req.socket?.encrypted);
+  const parts = [
+    `nexus_session=${encodeURIComponent(token || '')}`,
+    'HttpOnly',
+    'SameSite=Strict',
+    'Path=/',
+    `Max-Age=${maxAgeSeconds}`
+  ];
+  if (isHttps) parts.push('Secure');
+  return parts.join('; ');
+}
 
 export function broadcastUpdate(event, data) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -290,28 +319,37 @@ export const server = http.createServer(async (req, res) => {
     return res.end();
   }
 
-  // Parse authorization token if present (Header or query param for SSE)
+  // Parse authorization token (Authorization Bearer header or HttpOnly session cookie;
+  // NEVER accept query-string ?token= in PRODUCTION to prevent URL/log token leakage)
   let authUser = null;
   let rawToken = null;
+  const cookies = parseCookies(req);
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
     rawToken = authHeader.substring(7);
-  } else if (searchParams.get('token')) {
+  } else if (cookies.nexus_session) {
+    rawToken = cookies.nexus_session;
+  } else if (!isProduction && searchParams.get('token')) {
     rawToken = searchParams.get('token');
   }
 
   if (rawToken) {
     const decoded = verifyToken(rawToken);
     if (decoded) {
-      // Validate session in database & check for revocation
+      // Validate session in database & enforce revocation + expiration
       const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
-      const activeSession = db.storage.data.sessions.find(s => s.tokenHash === tokenHash && !s.revokedAt);
+      const nowMs = Date.now();
+      const activeSession = db.storage.data.sessions.find(s =>
+        s.tokenHash === tokenHash &&
+        !s.revokedAt &&
+        (!s.expiresAt || new Date(s.expiresAt).getTime() > nowMs)
+      );
       if (activeSession) {
         authUser = { ...decoded, session: activeSession, token: rawToken };
       } else {
-        const revokedSession = db.storage.data.sessions.find(s => s.tokenHash === tokenHash && s.revokedAt);
-        if (revokedSession) {
-          authUser = null; // explicitly revoked
+        const revokedOrExpired = db.storage.data.sessions.find(s => s.tokenHash === tokenHash);
+        if (revokedOrExpired) {
+          authUser = null; // explicitly revoked or expired
         } else if (!isProduction) {
           authUser = { ...decoded, token: rawToken };
         }
@@ -422,6 +460,9 @@ export const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/v1/stream' && method === 'GET') {
+      if (isProduction && searchParams.get('token')) {
+        return sendJson(res, 400, { error: 'Tokens in query string URLs are prohibited in production. Authenticate via HttpOnly session cookie or Authorization header.' });
+      }
       // In production mode, live stream requires authenticated session
       if (isProduction && !authUser) {
         return sendJson(res, 401, { error: 'Authentication required for live stream connection' });
@@ -431,17 +472,90 @@ export const server = http.createServer(async (req, res) => {
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-cache, no-transform',
         'Connection': 'keep-alive',
-        'Access-Control-Allow-Origin': '*'
+        'X-Accel-Buffering': 'no'
       });
-      res.write(`event: connected\ndata: ${JSON.stringify({ status: 'CONNECTED', clientCount: sseClients.size + 1 })}\n\n`);
+      res.write(`event: connected\ndata: ${JSON.stringify({ status: 'CONNECTED', user: authUser?.username || 'demo', role: authUser?.role || 'VIEWER', clientCount: sseClients.size + 1, timestamp: new Date().toISOString() })}\n\n`);
       sseClients.add(res);
-      req.on('close', () => sseClients.delete(res));
+
+      const hbTimer = setInterval(() => {
+        try {
+          res.write(`event: heartbeat\ndata: ${JSON.stringify({ timestamp: new Date().toISOString(), status: 'ALIVE' })}\n\n`);
+        } catch {
+          clearInterval(hbTimer);
+          sseClients.delete(res);
+        }
+      }, 15000);
+      if (typeof hbTimer.unref === 'function') hbTimer.unref();
+
+      const tickTimer = setInterval(() => {
+        try {
+          res.write(`event: telemetry_tick\ndata: ${JSON.stringify({ timestamp: new Date().toISOString() })}\n\n`);
+        } catch {
+          clearInterval(tickTimer);
+          sseClients.delete(res);
+        }
+      }, 30000);
+      if (typeof tickTimer.unref === 'function') tickTimer.unref();
+
+      req.on('close', () => {
+        clearInterval(hbTimer);
+        clearInterval(tickTimer);
+        sseClients.delete(res);
+      });
       return;
     }
 
     // ---------------------------------------------------------
     // 1. AUTHENTICATION & SESSIONS
     // ---------------------------------------------------------
+    if (pathname === '/api/v1/auth/me' && method === 'GET') {
+      if (isProduction && !authUser) {
+        return sendJson(res, 401, { authenticated: false, error: 'Authentication required' });
+      }
+      if (!authUser) {
+        return sendJson(res, 200, { authenticated: false, mode: currentMode, user: null });
+      }
+      return sendJson(res, 200, {
+        authenticated: true,
+        mode: currentMode,
+        expiresAt: authUser.session?.expiresAt || (authUser.exp ? new Date(authUser.exp * 1000).toISOString() : null),
+        user: { username: authUser.username, role: authUser.role }
+      });
+    }
+
+    if (pathname === '/api/v1/auth/refresh' && method === 'POST') {
+      if (!authUser) {
+        return sendJson(res, 401, { error: 'Authentication required to refresh session' });
+      }
+      const clientIp = req.socket?.remoteAddress || '127.0.0.1';
+      const newToken = signToken({ role: authUser.role, username: authUser.username });
+      const newSession = await db.sessions.createAsync({
+        token: newToken,
+        userId: authUser.session?.userId || null,
+        role: authUser.role,
+        username: authUser.username,
+        ipAddress: clientIp,
+        deviceInfo: req.headers['user-agent'] || 'client'
+      });
+      if (authUser.session?.id) {
+        await db.sessions.revokeAsync(authUser.session.id);
+      }
+      const audit = createAuditEntry({ actor: authUser.username, action: 'REFRESH_SESSION', resource: 'AUTH', correlationId });
+      await db.auditLogs.createAsync(audit);
+      auditLogs.unshift(audit);
+      return sendJson(
+        res,
+        200,
+        {
+          authenticated: true,
+          token: newToken,
+          expiresAt: newSession.expiresAt,
+          user: { username: authUser.username, role: authUser.role }
+        },
+        { 'Set-Cookie': buildSessionCookie(newToken, req, 86400) }
+      );
+    }
+
     if (pathname === '/api/v1/auth/login' && method === 'POST') {
       const clientIp = req.socket?.remoteAddress || '127.0.0.1';
       if (!loginRateLimiter.isAllowed(clientIp)) {
@@ -449,33 +563,43 @@ export const server = http.createServer(async (req, res) => {
       }
 
       const { username, password, kioskPin } = await getBody();
+      const pinStr = kioskPin !== undefined && kioskPin !== null ? String(kioskPin).trim() : '';
 
       // IN PRODUCTION MODE: Strictly prohibit any default/demonstrative credentials
       if (isProduction) {
         const isDemoAdmin = username === 'admin' && (password === 'nexus2026' || password === 'admin');
-        const isDemoKiosk = (username === 'kiosk' && (password === 'kiosk' || password === '1234')) || kioskPin === '1234';
+        const isDemoKiosk = (username === 'kiosk' && (password === 'kiosk' || password === '1234')) || pinStr === '1234' || pinStr === '1337';
         if (isDemoAdmin || isDemoKiosk) {
           return sendJson(res, 401, { error: 'Authentication failed. Default demo credentials are strictly prohibited in production mode.' });
         }
       }
 
-      // Kiosk fast-login with PIN
-      if (kioskPin) {
+      // Kiosk fast-login with server-configured PIN (supports 4-8 digits including 6-digit production PINs)
+      if (pinStr) {
         let kioskValid = false;
         if (isProduction) {
-          kioskValid = Boolean(process.env.NEXUS_KIOSK_PIN && kioskPin === process.env.NEXUS_KIOSK_PIN && kioskPin !== '1234');
+          const expectedPin = String(process.env.NEXUS_KIOSK_PIN || '').trim();
+          if (expectedPin && expectedPin !== '1234' && expectedPin !== '1337' && pinStr.length === expectedPin.length) {
+            kioskValid = crypto.timingSafeEqual(Buffer.from(pinStr, 'utf8'), Buffer.from(expectedPin, 'utf8'));
+          }
         } else {
-          kioskValid = kioskPin === '1234' || kioskPin === (process.env.NEXUS_KIOSK_PIN || '1337');
+          kioskValid = pinStr === '1234' || pinStr === String(process.env.NEXUS_KIOSK_PIN || '1337');
         }
 
         if (kioskValid) {
           const token = signToken({ role: ROLES.KIOSK, username: 'kiosk-ipad' });
           const entry = createAuditEntry({ actor: 'kiosk-ipad', action: 'LOGIN', resource: 'AUTH', correlationId });
-          await db.sessions.createAsync({ token, userId: 'usr-kiosk-01', role: ROLES.KIOSK, username: 'kiosk-ipad', ipAddress: clientIp, deviceInfo: req.headers['user-agent'] || 'kiosk' });
+          const session = await db.sessions.createAsync({ token, userId: 'usr-kiosk-01', role: ROLES.KIOSK, username: 'kiosk-ipad', ipAddress: clientIp, deviceInfo: req.headers['user-agent'] || 'kiosk' });
           await db.auditLogs.createAsync(entry);
           auditLogs.unshift(entry);
-          return sendJson(res, 200, { token, user: { username: 'kiosk-ipad', role: ROLES.KIOSK } });
+          return sendJson(
+            res,
+            200,
+            { authenticated: true, token, expiresAt: session.expiresAt, user: { username: 'kiosk-ipad', role: ROLES.KIOSK } },
+            { 'Set-Cookie': buildSessionCookie(token, req, 86400) }
+          );
         }
+        return sendJson(res, 401, { error: 'Invalid Kiosk PIN' });
       }
 
       // Check persisted users in Database repository
@@ -494,10 +618,15 @@ export const server = http.createServer(async (req, res) => {
           if (isValid) {
             const token = signToken({ role: persistedUser.role, username: persistedUser.username });
             const entry = createAuditEntry({ actor: persistedUser.username, action: 'LOGIN', resource: 'AUTH', correlationId });
-            await db.sessions.createAsync({ token, userId: persistedUser.id, role: persistedUser.role, username: persistedUser.username, ipAddress: clientIp, deviceInfo: req.headers['user-agent'] || 'client' });
+            const session = await db.sessions.createAsync({ token, userId: persistedUser.id, role: persistedUser.role, username: persistedUser.username, ipAddress: clientIp, deviceInfo: req.headers['user-agent'] || 'client' });
             await db.auditLogs.createAsync(entry);
             auditLogs.unshift(entry);
-            return sendJson(res, 200, { token, user: { username: persistedUser.username, role: persistedUser.role } });
+            return sendJson(
+              res,
+              200,
+              { authenticated: true, token, expiresAt: session.expiresAt, user: { username: persistedUser.username, role: persistedUser.role } },
+              { 'Set-Cookie': buildSessionCookie(token, req, 86400) }
+            );
           }
         }
       }
@@ -506,13 +635,13 @@ export const server = http.createServer(async (req, res) => {
       if (!isProduction) {
         if (username === 'kiosk' && password === 'kiosk') {
           const token = signToken({ role: ROLES.KIOSK, username: 'kiosk-ipad' });
-          await db.sessions.createAsync({ token, userId: 'usr-kiosk-01', role: ROLES.KIOSK, username: 'kiosk-ipad' });
-          return sendJson(res, 200, { token, user: { username: 'kiosk-ipad', role: ROLES.KIOSK } });
+          const session = await db.sessions.createAsync({ token, userId: 'usr-kiosk-01', role: ROLES.KIOSK, username: 'kiosk-ipad' });
+          return sendJson(res, 200, { authenticated: true, token, expiresAt: session.expiresAt, user: { username: 'kiosk-ipad', role: ROLES.KIOSK } }, { 'Set-Cookie': buildSessionCookie(token, req, 86400) });
         }
         if (username === 'admin' && (password === 'admin' || password === 'nexus2026')) {
           const token = signToken({ role: ROLES.ADMIN, username: 'admin' });
-          await db.sessions.createAsync({ token, userId: 'usr-admin-01', role: ROLES.ADMIN, username: 'admin' });
-          return sendJson(res, 200, { token, user: { username: 'admin', role: ROLES.ADMIN } });
+          const session = await db.sessions.createAsync({ token, userId: 'usr-admin-01', role: ROLES.ADMIN, username: 'admin' });
+          return sendJson(res, 200, { authenticated: true, token, expiresAt: session.expiresAt, user: { username: 'admin', role: ROLES.ADMIN } }, { 'Set-Cookie': buildSessionCookie(token, req, 86400) });
         }
       }
 
@@ -533,7 +662,12 @@ export const server = http.createServer(async (req, res) => {
       const audit = createAuditEntry({ actor: authUser.username, action: 'LOGOUT', resource: 'AUTH', correlationId });
       await db.auditLogs.createAsync(audit);
       auditLogs.unshift(audit);
-      return sendJson(res, 200, { success: true, message: 'Session revoked successfully' });
+      return sendJson(
+        res,
+        200,
+        { success: true, message: 'Session revoked successfully' },
+        { 'Set-Cookie': buildSessionCookie('', req, 0) }
+      );
     }
 
     // ---------------------------------------------------------
@@ -700,9 +834,12 @@ export const server = http.createServer(async (req, res) => {
     if (pathname === '/api/v1/ai' && method === 'GET') {
       if (!requireAuth(ROLES.VIEWER)) return;
 
+      const stats = supervisor.getActiveStats();
       return sendJson(res, 200, {
+        status: stats.activeAgents > 0 ? 'ACTIVE' : 'STANDBY',
+        source: isMock ? TELEMETRY_SOURCES.DEMO : (stats.totalAgents > 0 ? TELEMETRY_SOURCES.LIVE_API : TELEMETRY_SOURCES.UNAVAILABLE),
         agents: supervisor.getHierarchy(),
-        stats: supervisor.getActiveStats(),
+        stats,
         recentEvents: supervisor.eventLog.slice(0, 15)
       });
     }

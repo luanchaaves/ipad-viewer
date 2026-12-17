@@ -61,3 +61,16 @@ Instala Docker Engine oficial, configura UFW (somente SSH 22 e reverse proxy 80/
 4. Abra `https://<IP_NEXUS>` no Safari, confirme o cadeado HTTPS válido e toque em **Compartilhar > Adicionar à Tela de Início**.
 5. Abra a PWA pela Tela de Início, autentique com o `NEXUS_KIOSK_PIN` configurado em `/opt/nexus/config/.env` e ative o **Acesso Guiado (Guided Access)** em **Ajustes > Acessibilidade**.
 6. Se houver bloqueio de rede entre `V_WIFI` e `V_LAB`, autorize exclusivamente o fluxo TCP da sub-rede `V_WIFI` para `<IP_NEXUS>:443` (e `:80` apenas para download inicial do perfil CA).
+
+---
+
+## 7. Política de Ciclo de Vida, Rotação e Revogação da CA Privada
+
+- **Root CA Privada (`ca.crt` / `ca.key`)**: RSA 4096 bits, `CA:TRUE, pathlen:0`, `KeyUsage: Certificate Sign, CRL Sign`, validade de 10 anos, chave privada restrita (`chmod 600`) exclusivamente em `/opt/nexus/config/certs/ca.key` (nunca versionada).
+- **Certificado Folha do Servidor (`server.crt` / `server.key`)**: RSA 2048 bits, validade máxima de **365 dias** (dentro do limite de 397 dias do Apple Safari/iPadOS 16), SAN explícito (`IP` + `DNS`), `EKU: TLS Web Server Authentication` e `crlDistributionPoints` apontando para `/ca/nexus-root-ca.crl`.
+- **Lista de Revogação (CRL)**: publicada pelo Nginx em `/ca/nexus-root-ca.crl` (`Cache-Control: no-cache, must-revalidate`), validade de 30 dias com renovação via `infrastructure/proxmox/rotate-or-revoke-ca.sh refresh-crl`.
+- **Rotação Preventiva (anual ou antes do vencimento)**: executar `NEXUS_IP=<IP_NEXUS> bash infrastructure/proxmox/rotate-or-revoke-ca.sh rotate-server` e recarregar o container Nginx (`docker compose restart web-pwa`). O certificado anterior é automaticamente revogado na CRL e o novo é emitido pela mesma Root CA (sem exigir reinstalação do perfil no iPad).
+- **Revogação por Comprometimento**:
+  - Comprometimento do certificado folha (`server.key`): executar `rotate-server` (revoga o folha anterior na CRL e emite novo par de chaves).
+  - Comprometimento da Root CA (`ca.key`): remover o perfil `NEXUS Private Root CA` em todos os clientes (iPadOS `Ajustes → Geral → VPN e Gerenciamento de Dispositivos`, Windows Agent `NODE_EXTRA_CA_CERTS`), gerar nova Root CA limpa com `generate-private-ca.sh` e redistribuir o novo perfil.
+
