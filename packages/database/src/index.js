@@ -1501,6 +1501,19 @@ export class NexusDatabase {
       ''
     ];
 
+    lines.push('-- Clean existing rows prior to restoring snapshot');
+    lines.push('DELETE FROM nexus_time_series;');
+    lines.push('DELETE FROM nexus_automations;');
+    lines.push('DELETE FROM nexus_audit_logs;');
+    lines.push('DELETE FROM nexus_incidents;');
+    lines.push('DELETE FROM nexus_settings;');
+    lines.push('DELETE FROM nexus_dashboards;');
+    lines.push('DELETE FROM nexus_devices;');
+    lines.push('DELETE FROM nexus_sessions;');
+    lines.push('DELETE FROM nexus_users;');
+    lines.push('DELETE FROM nexus_meta;');
+    lines.push('');
+
     lines.push(`INSERT INTO nexus_meta (id, version, last_backup_at, updated_at) VALUES ('main', '1.2.0', ${escapeSql(timestamp)}, ${escapeSql(timestamp)}) ON CONFLICT (id) DO UPDATE SET updated_at = EXCLUDED.updated_at, last_backup_at = EXCLUDED.last_backup_at;`);
 
     const seenUsernames = new Set();
@@ -1508,7 +1521,7 @@ export class NexusDatabase {
       const lower = (u.username || '').toLowerCase();
       if (seenUsernames.has(lower)) continue;
       seenUsernames.add(lower);
-      lines.push(`INSERT INTO nexus_users (id, username, email, password_hash, role, kiosk_pin, created_at) VALUES (${escapeSql(u.id)}, ${escapeSql(u.username)}, ${escapeSql(u.email)}, ${escapeSql(u.passwordHash)}, ${escapeSql(u.role)}, ${escapeSql(u.kioskPin)}, ${escapeSql(u.createdAt || timestamp)}) ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash, role = EXCLUDED.role;`);
+      lines.push(`INSERT INTO nexus_users (id, username, email, password_hash, role, kiosk_pin, created_at) VALUES (${escapeSql(u.id)}, ${escapeSql(u.username)}, ${escapeSql(u.email)}, ${escapeSql(u.passwordHash)}, ${escapeSql(u.role)}, ${escapeSql(u.kioskPin)}, ${escapeSql(u.createdAt || timestamp)}) ON CONFLICT (id) DO UPDATE SET username = EXCLUDED.username, email = EXCLUDED.email, password_hash = EXCLUDED.password_hash, role = EXCLUDED.role, kiosk_pin = EXCLUDED.kiosk_pin;`);
     }
 
     for (const s of this.storage.data.sessions || []) {
