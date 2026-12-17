@@ -57,6 +57,9 @@ else
   git -C "${NEXUS_ROOT}/app" checkout "${REPO_BRANCH}"
   git -C "${NEXUS_ROOT}/app" pull --ff-only origin "${REPO_BRANCH}"
 fi
+if [ -n "${EXPECTED_COMMIT:-}" ]; then
+  git -C "${NEXUS_ROOT}/app" checkout --detach "${EXPECTED_COMMIT}"
+fi
 DEPLOYED_COMMIT="$(git -C "${NEXUS_ROOT}/app" rev-parse HEAD)"
 echo "[OK] Checked out commit: ${DEPLOYED_COMMIT}"
 

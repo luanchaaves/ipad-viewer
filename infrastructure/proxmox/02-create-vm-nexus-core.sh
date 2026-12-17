@@ -70,13 +70,24 @@ qm create "${VMID}" \
 
 qm set "${VMID}" --efidisk0 "${STORAGE}:1,efitype=4m,pre-enrolled-keys=1"
 
-echo "=== [4/5] Importing Disk & Resizing to 80 GiB (SSD Emulation + Discard) ==="
+echo "=== [4/5] Importing Disk Dynamically & Resizing to 80 GiB (SSD Emulation + Discard) ==="
 qm importdisk "${VMID}" "${IMAGE_DIR}/${IMAGE_NAME}" "${STORAGE}"
-qm set "${VMID}" --scsi0 "${STORAGE}:vm-${VMID}-disk-1,ssd=1,discard=on,iothread=1"
+IMPORTED_VOL="$(qm config "${VMID}" | awk '/^unused0:/ {print $2}')"
+if [ -z "${IMPORTED_VOL}" ]; then
+  echo "[ABORT] Failed to detect imported disk volume from qm config (unused0 missing)."
+  exit 1
+fi
+echo "[OK] Detected imported disk volume: ${IMPORTED_VOL}"
+qm set "${VMID}" --scsi0 "${IMPORTED_VOL},ssd=1,discard=on,iothread=1"
 qm disk resize "${VMID}" scsi0 80G
 qm set "${VMID}" --boot order=scsi0
 
-echo "=== [5/5] Configuring Cloud-Init Static Network, SSH Key & Guest Agent ==="
+echo "=== [5/5] Ensuring Storage Snippets Support & Configuring Cloud-Init ==="
+CURRENT_CONTENT="$(awk '/^dir: local/{f=1} f && /^\tcontent /{print $2; exit}' /etc/pve/storage.cfg)"
+if ! echo "${CURRENT_CONTENT}" | grep -qw "snippets"; then
+  pvesm set local --content "${CURRENT_CONTENT},snippets"
+  echo "[OK] Enabled 'snippets' content type on storage 'local'."
+fi
 qm set "${VMID}" --ide2 "${STORAGE}:cloudinit"
 qm set "${VMID}" \
   --ciuser "${CI_USER}" \
