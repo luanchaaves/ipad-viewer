@@ -257,6 +257,20 @@ if (isMock) {
 // Connected SSE clients mapped to active session metadata so revoked/expired sessions close immediately
 const sseClients = new Map(); // res -> { sessionId, tokenHash, expiresAtMs, close }
 
+// Rolling real-telemetry history buffers (populated exclusively from live API/agent measurements; zero synthetic seed)
+const telemetryHistory = {
+  maxPoints: 120,
+  compute: [], // { ts, cpuPct, ramPct, appAvgLatencyMs }
+  workstation: [] // { ts, gpuUsagePct, gpuTempC, cpuUsagePct, vramPct }
+};
+
+function pushHistorySample(arr, sample) {
+  arr.push(sample);
+  if (arr.length > telemetryHistory.maxPoints) {
+    arr.splice(0, arr.length - telemetryHistory.maxPoints);
+  }
+}
+
 function revokeSseSessions({ sessionId = null, tokenHash = null } = {}) {
   for (const [clientRes, meta] of sseClients.entries()) {
     const matchId = sessionId && meta.sessionId && meta.sessionId === sessionId;
@@ -779,6 +793,22 @@ export const server = http.createServer(async (req, res) => {
       const onlineCount = nodes.filter(n => n.status === 'online').length;
       const healthyAppsCount = apps.filter(a => a.status === 'HEALTHY' || a.healthStatus === 'HEALTHY').length;
 
+      // Record authentic rolling compute/latency sample on each real overview/probe collection
+      const validNodes = nodes.filter(n => (n.source === TELEMETRY_SOURCES.LIVE_API || (isMock && n.source === TELEMETRY_SOURCES.DEMO)) && typeof n.cpu === 'number');
+      const avgCpuPct = validNodes.length > 0
+        ? Math.round((validNodes.reduce((s, n) => s + (n.cpu <= 1 ? n.cpu * 100 : n.cpu), 0) / validNodes.length) * 10) / 10
+        : null;
+      const memNodes = nodes.filter(n => (n.source === TELEMETRY_SOURCES.LIVE_API || (isMock && n.source === TELEMETRY_SOURCES.DEMO)) && typeof n.mem === 'number' && typeof n.maxmem === 'number' && n.maxmem > 0);
+      const avgRamPct = memNodes.length > 0
+        ? Math.round((memNodes.reduce((s, n) => s + n.mem, 0) / memNodes.reduce((s, n) => s + n.maxmem, 0)) * 1000) / 10
+        : null;
+      const appLats = prodApps.filter(a => typeof a.latencyMs === 'number' && a.status === 'HEALTHY').map(a => a.latencyMs);
+      const appAvgLatencyMs = appLats.length > 0 ? Math.round(appLats.reduce((a, b) => a + b, 0) / appLats.length) : null;
+      const lastSample = telemetryHistory.compute[telemetryHistory.compute.length - 1];
+      if ((avgCpuPct !== null || avgRamPct !== null || appAvgLatencyMs !== null) && (!lastSample || (Date.now() - new Date(lastSample.ts).getTime()) >= 15000)) {
+        pushHistorySample(telemetryHistory.compute, { ts: new Date().toISOString(), cpuPct: avgCpuPct, ramPct: avgRamPct, appAvgLatencyMs });
+      }
+
       const backups = loadBackups();
       const passedBackups = (backups.data || []).filter(b => b.status === 'PASSED' || (b.integrityOk && b.consistencyPassed)).length;
       const totalBackups = (backups.data || []).length;
@@ -795,6 +825,8 @@ export const server = http.createServer(async (req, res) => {
         criticalIncidentsCount: activeIncidents.filter(i => i.severity === 'P1_CRITICAL').length,
         aiAgentsActive: aiStats.activeAgents,
         lastBackup,
+        history: telemetryHistory.compute.slice(-60),
+        workstationHistory: telemetryHistory.workstation.slice(-60),
         telemetrySource: isMock ? TELEMETRY_SOURCES.DEMO : (nodes.every(n => n.source === TELEMETRY_SOURCES.LIVE_API) ? TELEMETRY_SOURCES.LIVE_API : TELEMETRY_SOURCES.LIVE_PROBE),
         currentTime: new Date().toISOString()
       });
@@ -1188,6 +1220,7 @@ export const server = http.createServer(async (req, res) => {
             totalGb: ramTotalMb != null ? Number((ramTotalMb / 1024).toFixed(1)) : null
           },
           installedGames: Array.isArray(deviceMetrics.installedGames) ? deviceMetrics.installedGames : [],
+          history: telemetryHistory.workstation.slice(-40),
           _isDemo: false,
           source: 'remote_windows_agent'
         });
@@ -1831,6 +1864,16 @@ export const server = http.createServer(async (req, res) => {
       const updatedDevice = await db.devices.heartbeatAsync(deviceId, metrics);
       if (metrics) {
         await db.timeSeries.recordAsync({ deviceId, ...metrics });
+        const vramPct = (metrics.vramUsedMb != null && metrics.vramTotalMb)
+          ? Math.round((metrics.vramUsedMb / metrics.vramTotalMb) * 100)
+          : null;
+        pushHistorySample(telemetryHistory.workstation, {
+          ts: new Date().toISOString(),
+          gpuUsagePct: metrics.gpuUsagePct ?? null,
+          gpuTempC: metrics.gpuTempC ?? null,
+          cpuUsagePct: metrics.cpuUsagePct ?? null,
+          vramPct
+        });
       }
       return sendJson(res, 200, { success: true, device: db.devices.sanitize(updatedDevice) });
     }
@@ -2132,7 +2175,8 @@ export const server = http.createServer(async (req, res) => {
           '.webmanifest': 'application/manifest+json; charset=utf-8',
           '.svg': 'image/svg+xml',
           '.png': 'image/png',
-          '.ico': 'image/x-icon'
+          '.ico': 'image/x-icon',
+          '.woff2': 'font/woff2'
         };
         const contentType = mimeTypes[ext] || 'application/octet-stream';
         const fileContent = fs.readFileSync(targetFile);
@@ -2170,6 +2214,28 @@ if (process.env.NODE_ENV !== 'test') {
     // Start periodic health scheduler & time-series retention in production
     if (process.env.NODE_ENV === 'production' || process.env.NEXUS_MODE === 'PRODUCTION') {
       healthScheduler.start(60000);
+  // Background 30s real compute history collector (populates Executive Overview ECharts continuously from boot)
+  const sampleCompute = async () => {
+    try {
+      const nodes = await proxmox.getNodes();
+      const apiNodes = nodes.filter(n => n.source === TELEMETRY_SOURCES.LIVE_API && typeof n.cpu === 'number');
+      const avgCpuPct = apiNodes.length > 0
+        ? Math.round((apiNodes.reduce((s, n) => s + (n.cpu <= 1 ? n.cpu * 100 : n.cpu), 0) / apiNodes.length) * 10) / 10
+        : null;
+      const memNodes = nodes.filter(n => n.source === TELEMETRY_SOURCES.LIVE_API && typeof n.mem === 'number' && typeof n.maxmem === 'number' && n.maxmem > 0);
+      const avgRamPct = memNodes.length > 0
+        ? Math.round((memNodes.reduce((s, n) => s + n.mem, 0) / memNodes.reduce((s, n) => s + n.maxmem, 0)) * 1000) / 10
+        : null;
+      const prodApps = healthScheduler.getAllResults().filter(a => a.serviceStage !== 'DEVELOPMENT' && a.status === 'HEALTHY' && typeof a.latencyMs === 'number');
+      const appAvgLatencyMs = prodApps.length > 0 ? Math.round(prodApps.reduce((s, a) => s + a.latencyMs, 0) / prodApps.length) : null;
+      if (avgCpuPct !== null || avgRamPct !== null || appAvgLatencyMs !== null) {
+        pushHistorySample(telemetryHistory.compute, { ts: new Date().toISOString(), cpuPct: avgCpuPct, ramPct: avgRamPct, appAvgLatencyMs });
+      }
+    } catch {}
+  };
+  sampleCompute();
+  const computeTimer = setInterval(sampleCompute, 30000);
+  if (typeof computeTimer.unref === 'function') computeTimer.unref();
       const retentionDays = parseInt(process.env.METRICS_RETENTION_DAYS || '30', 10);
       setInterval(() => {
         db.timeSeries.purgeOlderThanAsync(retentionDays).catch(() => {});

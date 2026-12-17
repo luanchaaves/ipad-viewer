@@ -1,0 +1,868 @@
+/* ============================================================================
+   NEXUS AURA — Ambient Intelligence Design System (Signature Edition)
+   Apple iPadOS 16 / Linear / Stripe / Apple Fitness Inspired
+   Target Primary Hardware: iPad 5th Gen (1024x768 landscape / 768x1024 portrait)
+   ============================================================================ */
+
+@font-face {
+  font-family: 'Plus Jakarta Sans';
+  src: url('/vendor/fonts/plus-jakarta-sans-latin-400-normal.woff2') format('woff2');
+  font-weight: 400; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: 'Plus Jakarta Sans';
+  src: url('/vendor/fonts/plus-jakarta-sans-latin-500-normal.woff2') format('woff2');
+  font-weight: 500; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: 'Plus Jakarta Sans';
+  src: url('/vendor/fonts/plus-jakarta-sans-latin-600-normal.woff2') format('woff2');
+  font-weight: 600; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: 'Plus Jakarta Sans';
+  src: url('/vendor/fonts/plus-jakarta-sans-latin-700-normal.woff2') format('woff2');
+  font-weight: 700; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('/vendor/fonts/jetbrains-mono-latin-400-normal.woff2') format('woff2');
+  font-weight: 400; font-style: normal; font-display: swap;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('/vendor/fonts/jetbrains-mono-latin-600-normal.woff2') format('woff2');
+  font-weight: 600; font-style: normal; font-display: swap;
+}
+
+:root {
+  /* NEXUS AURA Official Palette Tokens */
+  --aura-obsidian: #090C16;
+  --aura-midnight: #151B2D;
+  --aura-surface-1: #111626;
+  --aura-surface-2: #171E33;
+  --aura-surface-3: #1E2742;
+  --aura-surface-hover: #232D4C;
+
+  --aura-iris: #8075F5;
+  --aura-glacier: #43C9EF;
+  --aura-orchid: #E87FC2;
+  --aura-jade: #45D4A4;
+  --aura-amber: #F4B86A;
+  --aura-crimson: #F85A79;
+  --aura-pearl: #F4F6FF;
+  --aura-muted: #8A94B2;
+  --aura-subtle: #5C6582;
+
+  /* Compatibility aliases for existing modal/toast references */
+  --cyan: var(--aura-glacier);
+  --green: var(--aura-jade);
+  --amber: var(--aura-amber);
+  --red: var(--aura-crimson);
+  --purple: var(--aura-iris);
+  --text-main: var(--aura-pearl);
+  --text-dim: var(--aura-muted);
+  --border-color: rgba(244, 246, 255, 0.08);
+  --font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  /* Elevation, Radius & Borders */
+  --aura-border: rgba(244, 246, 255, 0.075);
+  --aura-border-strong: rgba(244, 246, 255, 0.14);
+  --aura-radius-sm: 12px;
+  --aura-radius-md: 18px;
+  --aura-radius-lg: 22px;
+  --aura-radius-xl: 26px;
+  --aura-shadow-card: 0 12px 32px rgba(4, 7, 16, 0.34);
+  --aura-shadow-float: 0 20px 50px rgba(3, 5, 14, 0.62);
+
+  /* Motion Tokens (140-340ms natural ease-out) */
+  --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --dur-micro: 150ms;
+  --dur-state: 200ms;
+  --dur-view: 280ms;
+  --dur-sheet: 340ms;
+
+  /* Layout Rhythm (Calibrated for zero-scroll 1024x768 iPad landscape fit above dock) */
+  --gap: 12px;
+  --pad-card: 15px;
+  --dock-height: 58px;
+  --header-height: 48px;
+}
+
+/* Density Compact Mode */
+body.aura-compact {
+  --gap: 10px;
+  --pad-card: 14px;
+}
+
+/* Night Mode Dimming for 24/7 Desk Operation */
+body.kiosk-night-mode {
+  filter: brightness(0.76) saturate(0.92);
+}
+
+/* Performance Profiles */
+body[data-perf="eco"] .aura-backdrop,
+body[data-perf="eco"] .aura-dock,
+body[data-perf="eco"] .aura-sheet {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+body[data-perf="eco"] {
+  --dur-view: 120ms;
+  --dur-sheet: 160ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--aura-obsidian);
+  color: var(--aura-pearl);
+  font-family: var(--font-family);
+  font-size: 14px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Subtle static atmospheric background (GPU-light, zero continuous animation) */
+.aura-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  background:
+    radial-gradient(ellipse 60% 45% at 15% 0%, rgba(128, 117, 245, 0.13), transparent 70%),
+    radial-gradient(ellipse 55% 40% at 88% 8%, rgba(67, 201, 239, 0.11), transparent 70%),
+    var(--aura-obsidian);
+}
+
+/* ============================================================================
+   TOP UTILITY BAR (Minimal, Calm, Single Purpose — No Duplicate Clock!)
+   ============================================================================ */
+.aura-topbar {
+  height: var(--header-height);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 22px;
+  gap: 12px;
+  z-index: 20;
+}
+
+.aura-brand-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.aura-logo-mark {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, var(--aura-iris), var(--aura-glacier));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--aura-obsidian);
+  font-weight: 800;
+  font-size: 14px;
+  letter-spacing: -0.04em;
+  flex-shrink: 0;
+}
+
+.aura-brand-title {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--aura-pearl);
+}
+
+.aura-brand-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--aura-border-strong);
+}
+
+.aura-view-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--aura-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.aura-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.aura-stream-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--aura-surface-2);
+  border: 1px solid var(--aura-border);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--aura-pearl);
+}
+
+.live-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--aura-jade);
+  box-shadow: 0 0 8px rgba(69, 212, 164, 0.7);
+}
+.live-pulse.offline {
+  background: var(--aura-amber);
+  box-shadow: 0 0 8px rgba(244, 184, 106, 0.6);
+}
+
+.aura-icon-btn {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  min-height: 40px;
+  border-radius: 12px;
+  border: 1px solid var(--aura-border);
+  background: var(--aura-surface-1);
+  color: var(--aura-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform var(--dur-micro) var(--ease-out-expo),
+              background-color var(--dur-state) ease,
+              color var(--dur-state) ease,
+              border-color var(--dur-state) ease;
+}
+.aura-icon-btn:hover { color: var(--aura-pearl); background: var(--aura-surface-2); border-color: var(--aura-border-strong); }
+.aura-icon-btn:active { transform: scale(0.94); }
+.aura-icon-btn.active { color: var(--aura-glacier); background: rgba(67, 201, 239, 0.12); border-color: rgba(67, 201, 239, 0.3); }
+.aura-icon-btn.danger { color: var(--aura-crimson); border-color: rgba(248, 90, 121, 0.25); background: rgba(248, 90, 121, 0.08); }
+.aura-icon-btn.danger:hover { background: rgba(248, 90, 121, 0.18); }
+
+/* ============================================================================
+   MAIN SCROLLABLE STAGE (Safe space above floating dock — ZERO overlap!)
+   ============================================================================ */
+.aura-stage {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding: 6px 22px calc(var(--dock-height) + 26px) 22px;
+  will-change: opacity, transform;
+}
+
+.aura-stage::-webkit-scrollbar { width: 5px; }
+.aura-stage::-webkit-scrollbar-track { background: transparent; }
+.aura-stage::-webkit-scrollbar-thumb { background: rgba(244, 246, 255, 0.12); border-radius: 99px; }
+
+.aura-view-enter {
+  animation: auraViewIn var(--dur-view) var(--ease-out-expo) both;
+}
+
+@keyframes auraViewIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* ============================================================================
+   EDITORIAL BENTO GRID & CARDS
+   ============================================================================ */
+.aura-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--gap);
+  width: 100%;
+  max-width: 1440px;
+  margin: 0 auto;
+}
+
+.span-12 { grid-column: span 12; }
+.span-8  { grid-column: span 8; }
+.span-7  { grid-column: span 7; }
+.span-6  { grid-column: span 6; }
+.span-5  { grid-column: span 5; }
+.span-4  { grid-column: span 4; }
+.span-3  { grid-column: span 3; }
+
+.aura-card {
+  background: var(--aura-surface-1);
+  border: 1px solid var(--aura-border);
+  border-radius: var(--aura-radius-lg);
+  padding: var(--pad-card);
+  box-shadow: var(--aura-shadow-card);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  transition: transform var(--dur-state) var(--ease-out-expo),
+              border-color var(--dur-state) ease,
+              background-color var(--dur-state) ease;
+}
+
+.aura-card.elevated {
+  background: linear-gradient(160deg, var(--aura-surface-2) 0%, var(--aura-surface-1) 100%);
+}
+
+.aura-card.hero-accent {
+  background: linear-gradient(135deg, rgba(128, 117, 245, 0.16) 0%, rgba(67, 201, 239, 0.08) 55%, var(--aura-surface-1) 100%);
+  border-color: rgba(128, 117, 245, 0.22);
+}
+
+.aura-card.interactive {
+  cursor: pointer;
+}
+.aura-card.interactive:hover {
+  border-color: var(--aura-border-strong);
+  background: var(--aura-surface-2);
+}
+.aura-card.interactive:active {
+  transform: scale(0.985);
+}
+
+.aura-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.aura-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--aura-muted);
+  letter-spacing: -0.01em;
+}
+
+.aura-card-title svg { color: var(--aura-glacier); flex-shrink: 0; }
+
+/* Semantic Pills (Restrained — used ONLY for genuine operational provenance/status) */
+.aura-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.aura-pill.jade    { background: rgba(69, 212, 164, 0.13); color: var(--aura-jade); }
+.aura-pill.glacier { background: rgba(67, 201, 239, 0.13); color: var(--aura-glacier); }
+.aura-pill.iris    { background: rgba(128, 117, 245, 0.15); color: #B4AEFF; }
+.aura-pill.amber   { background: rgba(244, 184, 106, 0.14); color: var(--aura-amber); }
+.aura-pill.crimson { background: rgba(248, 90, 121, 0.15); color: var(--aura-crimson); }
+.aura-pill.muted   { background: rgba(244, 246, 255, 0.06); color: var(--aura-muted); }
+
+/* Typography Scale */
+.aura-hero-greeting {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--aura-pearl);
+  line-height: 1.15;
+}
+
+.aura-hero-clock {
+  font-size: 46px;
+  font-weight: 700;
+  letter-spacing: -0.045em;
+  line-height: 1;
+  color: var(--aura-pearl);
+}
+
+.aura-kpi {
+  font-size: 32px;
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  line-height: 1.1;
+  color: var(--aura-pearl);
+}
+
+.aura-kpi-sm {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--aura-pearl);
+}
+
+.aura-sub {
+  font-size: 12.5px;
+  color: var(--aura-muted);
+}
+
+.aura-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Progress Bars */
+.aura-bar-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(244, 246, 255, 0.07);
+  overflow: hidden;
+}
+.aura-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 420ms var(--ease-out-expo);
+}
+
+/* Metric List Rows */
+.aura-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.aura-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--aura-radius-sm);
+  background: rgba(244, 246, 255, 0.03);
+  border: 1px solid rgba(244, 246, 255, 0.04);
+  transition: background-color var(--dur-micro) ease, border-color var(--dur-micro) ease;
+}
+
+.aura-list-row.clickable { cursor: pointer; min-height: 44px; }
+.aura-list-row.clickable:hover { background: rgba(244, 246, 255, 0.065); border-color: var(--aura-border-strong); }
+
+/* Segmented Controls & Buttons (Touch-safe >= 40-44px) */
+.aura-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 12px;
+  background: rgba(9, 12, 22, 0.7);
+  border: 1px solid var(--aura-border);
+}
+
+.aura-seg-btn {
+  padding: 6px 12px;
+  min-height: 32px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--aura-muted);
+  font-family: var(--font-family);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--dur-micro) ease, color var(--dur-micro) ease;
+}
+.aura-seg-btn.active {
+  background: var(--aura-surface-3);
+  color: var(--aura-pearl);
+}
+
+.btn, .aura-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 0 16px;
+  border-radius: 12px;
+  border: 1px solid var(--aura-border-strong);
+  background: var(--aura-surface-2);
+  color: var(--aura-pearl);
+  font-family: var(--font-family);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform var(--dur-micro) var(--ease-out-expo), background-color var(--dur-state) ease, border-color var(--dur-state) ease;
+}
+.btn:hover, .aura-btn:hover { background: var(--aura-surface-3); }
+.btn:active, .aura-btn:active { transform: scale(0.96); }
+.btn-primary, .aura-btn.primary {
+  background: linear-gradient(135deg, var(--aura-iris), var(--aura-glacier));
+  color: var(--aura-obsidian);
+  border-color: transparent;
+}
+.btn-danger, .aura-btn.danger {
+  background: rgba(248, 90, 121, 0.14);
+  color: var(--aura-crimson);
+  border-color: rgba(248, 90, 121, 0.32);
+}
+
+/* Tables (Clean Editorial) */
+.aura-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.aura-table th {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--aura-subtle);
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--aura-border);
+}
+.aura-table td {
+  padding: 10px 10px;
+  border-bottom: 1px solid rgba(244, 246, 255, 0.04);
+  color: var(--aura-pearl);
+}
+.aura-table tr:last-child td { border-bottom: none; }
+
+/* Privacy Mask */
+.financial-mask {
+  filter: blur(9px);
+  user-select: none;
+  transition: filter var(--dur-state) ease;
+}
+.financial-sensitive.revealed { filter: none; }
+
+/* ============================================================================
+   FLOATING IPADOS NAVIGATION DOCK (Sliding Active Pill, Touch >= 44px)
+   ============================================================================ */
+.aura-dock-wrap {
+  position: fixed;
+  left: 50%;
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 50;
+  max-width: calc(100vw - 24px);
+}
+
+.aura-dock {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 22px;
+  background: rgba(17, 22, 38, 0.88);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(244, 246, 255, 0.11);
+  box-shadow: var(--aura-shadow-float);
+}
+
+.aura-dock-indicator {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  height: 44px;
+  border-radius: 15px;
+  background: linear-gradient(135deg, var(--aura-iris), var(--aura-glacier));
+  transition: transform 280ms var(--ease-out-expo), width 280ms var(--ease-out-expo), opacity 180ms ease;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.aura-dock-btn {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  min-width: 44px;
+  padding: 0 15px;
+  border: none;
+  border-radius: 15px;
+  background: transparent;
+  color: var(--aura-muted);
+  font-family: var(--font-family);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color var(--dur-state) ease, transform var(--dur-micro) var(--ease-out-expo);
+}
+.aura-dock-btn:hover { color: var(--aura-pearl); }
+.aura-dock-btn:active { transform: scale(0.95); }
+.aura-dock-btn.active { color: var(--aura-obsidian); }
+
+.aura-dock-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--aura-crimson);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+/* ============================================================================
+   SLIDE-OVER DETAIL SHEET & ALL MODULES / COMMAND PALETTE
+   ============================================================================ */
+.aura-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(5, 8, 17, 0.65);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-state) ease;
+  z-index: 80;
+}
+.aura-backdrop.open { opacity: 1; pointer-events: auto; }
+
+.aura-sheet {
+  position: fixed;
+  top: 14px;
+  right: 14px;
+  bottom: 14px;
+  width: min(520px, calc(100vw - 28px));
+  background: rgba(17, 22, 38, 0.96);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid var(--aura-border-strong);
+  border-radius: var(--aura-radius-xl);
+  box-shadow: var(--aura-shadow-float);
+  transform: translateX(calc(100% + 28px));
+  transition: transform var(--dur-sheet) var(--ease-out-expo);
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.aura-sheet.open { transform: translateX(0); }
+
+.aura-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18px 20px;
+  border-bottom: 1px solid var(--aura-border);
+}
+
+.aura-sheet-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Command Palette & Module Launcher Modal */
+.aura-palette {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  width: min(680px, calc(100vw - 32px));
+  max-height: min(580px, calc(100vh - 64px));
+  transform: translate(-50%, -48%) scale(0.96);
+  opacity: 0;
+  pointer-events: none;
+  background: rgba(17, 22, 38, 0.97);
+  border: 1px solid var(--aura-border-strong);
+  border-radius: var(--aura-radius-xl);
+  box-shadow: var(--aura-shadow-float);
+  z-index: 95;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition: transform 240ms var(--ease-out-expo), opacity 200ms ease;
+}
+.aura-palette.open {
+  transform: translate(-50%, -50%) scale(1);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.aura-palette-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+.aura-module-tile {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 54px;
+  padding: 10px 13px;
+  border-radius: 14px;
+  border: 1px solid var(--aura-border);
+  background: var(--aura-surface-2);
+  color: var(--aura-pearl);
+  font-family: var(--font-family);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: transform var(--dur-micro) var(--ease-out-expo), border-color var(--dur-micro) ease, background-color var(--dur-micro) ease;
+}
+.aura-module-tile:hover { border-color: var(--aura-iris); background: var(--aura-surface-3); }
+.aura-module-tile:active { transform: scale(0.97); }
+.aura-module-tile.active { border-color: var(--aura-glacier); background: rgba(67, 201, 239, 0.12); }
+
+/* ============================================================================
+   AMBIENT DISPLAY MODE (Full-Screen Desk Display for iPad 24/7)
+   ============================================================================ */
+.aura-ambient-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: none;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 36px 44px;
+  background:
+    radial-gradient(ellipse 65% 55% at 20% 25%, rgba(128, 117, 245, 0.2), transparent 70%),
+    radial-gradient(ellipse 55% 45% at 82% 72%, rgba(67, 201, 239, 0.16), transparent 70%),
+    var(--aura-obsidian);
+  opacity: 0;
+  transition: opacity 320ms var(--ease-out-expo);
+}
+.aura-ambient-overlay.open { display: flex; opacity: 1; }
+
+.aura-ambient-clock {
+  font-size: clamp(72px, 11vw, 120px);
+  font-weight: 700;
+  letter-spacing: -0.055em;
+  line-height: 0.95;
+  color: var(--aura-pearl);
+}
+
+/* ============================================================================
+   SECURE AUTH & 6-DIGIT KIOSK PIN MODAL (Aura Styled — Zero Hardcoded Secrets)
+   ============================================================================ */
+.kiosk-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(circle at 30% 20%, rgba(128, 117, 245, 0.18), transparent 50%),
+    radial-gradient(circle at 75% 80%, rgba(67, 201, 239, 0.14), transparent 50%),
+    rgba(9, 12, 22, 0.94);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+.kiosk-overlay.active { display: flex; }
+
+.pin-pad-container {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 28px 26px;
+  border-radius: 26px;
+  background: var(--aura-surface-1);
+  border: 1px solid var(--aura-border-strong);
+  box-shadow: var(--aura-shadow-float);
+}
+
+.pin-display { display: flex; align-items: center; justify-content: center; margin: 8px 0 2px; }
+.pin-dot {
+  width: 13px; height: 13px; border-radius: 50%;
+  border: 2px solid rgba(244, 246, 255, 0.25);
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms var(--ease-spring);
+}
+.pin-dot.filled { background: var(--aura-glacier); border-color: var(--aura-glacier); transform: scale(1.15); }
+
+.pin-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 74px);
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.pin-btn {
+  width: 74px; height: 54px;
+  border-radius: 14px;
+  border: 1px solid var(--aura-border);
+  background: var(--aura-surface-2);
+  color: var(--aura-pearl);
+  font-family: var(--font-family);
+  font-size: 20px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 110ms ease, background-color 140ms ease;
+}
+.pin-btn:hover { background: var(--aura-surface-3); }
+.pin-btn:active { transform: scale(0.93); background: rgba(67, 201, 239, 0.2); }
+
+/* Toast Notifications */
+#nexus-toast-container {
+  position: fixed;
+  top: 66px;
+  right: 22px;
+  z-index: 250;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+.nexus-toast {
+  pointer-events: auto;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: var(--aura-surface-2);
+  border: 1px solid var(--aura-border-strong);
+  color: var(--aura-pearl);
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: var(--aura-shadow-float);
+}
+
+/* ============================================================================
+   RESPONSIVE IPAD PORTRAIT (768x1024) & MOBILE BREAKPOINTS (ZERO OVERFLOW)
+   ============================================================================ */
+@media (max-width: 900px) {
+  .aura-topbar { padding: 0 16px; }
+  .aura-stage { padding: 6px 16px calc(var(--dock-height) + 26px) 16px; }
+  .span-8, .span-7, .span-6, .span-5, .span-4, .span-3 { grid-column: span 12; }
+  .span-md-6 { grid-column: span 6; }
+  .aura-palette-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .aura-dock-btn { padding: 0 11px; font-size: 12px; }
+  .aura-hero-clock { font-size: 38px; }
+}
+
+@media (max-width: 600px) {
+  .span-md-6 { grid-column: span 12; }
+  .aura-dock-btn span.dock-lbl { display: none; }
+  .aura-palette-grid { grid-template-columns: 1fr; }
+}

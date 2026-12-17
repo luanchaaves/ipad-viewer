@@ -134,9 +134,10 @@ export class KioskManager {
   renderAuthModal(container, reason = null) {
     const isPin = this.activeTab === 'pin';
     container.innerHTML = `
-      <div class="pin-pad-container" style="width: 340px; max-width: 92vw;">
-        <div style="font-size: 16px; font-weight: 700; color: var(--cyan); letter-spacing: 1px;">
-          NEXUS SECURE ACCESS
+      <div class="pin-pad-container" style="width: 348px; max-width: 92vw;">
+        <div class="aura-logo-mark" style="width:40px; height:40px; border-radius:13px; font-size:18px; margin-bottom:2px;">N</div>
+        <div style="font-size: 16px; font-weight: 700; color: var(--aura-pearl); letter-spacing: 0.08em;">
+          NEXUS AURA
         </div>
         <div style="font-size: 12px; color: var(--text-dim); text-align:center;">
           ${reason || (isPin ? 'Informe o PIN KIOSK (6 dígitos) configurado no servidor' : 'Autenticação administrativa real')}
