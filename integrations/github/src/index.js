@@ -46,6 +46,7 @@ export class GitHubAdapter {
     this.isMock = isMock;
     this.cacheTtlMs = cacheTtlMs;
     this.repoDiscoveryTtlMs = repoDiscoveryTtlMs;
+    this.excludedRepos = [];
 
     const envReposRaw = process.env.GITHUB_REPOS;
     const rawRepos = repos !== null && repos !== undefined ? repos : envReposRaw;
@@ -74,9 +75,12 @@ export class GitHubAdapter {
     };
   }
 
-  updateConfig({ token, owner, repos, repoMode } = {}) {
+  updateConfig({ token, owner, repos, repoMode, excludedRepos } = {}) {
     if (token !== undefined) this.token = token || null;
     if (owner !== undefined) this.org = owner || this.org;
+    if (Array.isArray(excludedRepos)) {
+      this.excludedRepos = excludedRepos.map(r => String(r).trim().toLowerCase()).filter(Boolean);
+    }
 
     if (repoMode === 'ALL' || isAllReposSelector(repos)) {
       this.repoMode = 'ALL';
@@ -238,12 +242,28 @@ export class GitHubAdapter {
   }
 
   _resolveTargetRepoFullNames(discoveredRepos = []) {
+    const excluded = new Set((this.excludedRepos || []).map(x => x.toLowerCase()));
     if (this.repoMode === 'ALL') {
-      // Automatically include all non-archived repos authorized by PAT (prioritizing most recently pushed, capped per cycle to protect quota)
-      const active = discoveredRepos.filter(r => !r.archived);
+      // Automatically include all non-archived, non-excluded repos authorized by PAT (prioritizing most recently pushed, capped per cycle to protect quota)
+      const active = discoveredRepos.filter(r => !r.archived && !excluded.has(r.fullName.toLowerCase()) && !excluded.has(r.name.toLowerCase()));
       return active.slice(0, 30).map(r => r.fullName);
     }
-    return this.repos.map(r => (r.includes('/') ? r : `${this.org}/${r}`));
+    return this.repos
+      .map(r => (r.includes('/') ? r : `${this.org}/${r}`))
+      .filter(full => !excluded.has(full.toLowerCase()));
+  }
+
+  _classifyRunCategory(run) {
+    const branch = String(run.head_branch || '').toLowerCase();
+    const wf = String(run.name || '').toLowerCase();
+    const actor = String(run.triggering_actor?.login || run.actor?.login || '').toLowerCase();
+    if (branch.startsWith('dependabot/') || actor.includes('dependabot') || wf.includes('dependabot')) {
+      return 'DEPENDABOT';
+    }
+    if (branch === 'main' || branch === 'master' || branch === 'production' || branch.startsWith('release/')) {
+      return 'PRODUCTION';
+    }
+    return 'DEVELOPMENT';
   }
 
   async getPipelines({ forceRefresh = false } = {}) {
@@ -332,6 +352,7 @@ export class GitHubAdapter {
               id: `gh-run-${run.id}`,
               repository: fullName,
               private: Boolean(meta?.private ?? run.repository?.private),
+              category: this._classifyRunCategory(run),
               branch: run.head_branch,
               workflow: run.name,
               status: run.conclusion ? run.conclusion.toUpperCase() : (run.status || 'UNKNOWN').toUpperCase(),
@@ -361,49 +382,68 @@ export class GitHubAdapter {
   }
 
   /**
-   * Compute DORA Engineering Metrics strictly from real workflow samples (never invent numbers)
+   * Compute HONEST CI/CD indicators separate from DORA.
+   * NEVER equates CI runs to production deployments or CI failure rate to DORA Change Failure Rate!
    */
   async getDoraMetrics() {
     if (this.isMock) {
       return {
+        status: 'DEMO',
         deploymentFrequency: '2.4 / day (Demo)',
         leadTimeForChanges: '42 minutes (Demo)',
         changeFailureRate: '1.8% (Demo)',
         timeToRestoreService: '18 minutes (Demo)',
+        ciMetrics: { runsObserved: 3, successRatePct: 100, failureRatePct: 0, avgDurationSec: 139 },
         source: TELEMETRY_SOURCES.DEMO
       };
     }
 
     const runs = await this.getPipelines();
     const completed = runs.filter(r => r.conclusion === 'success' || r.conclusion === 'failure');
-    if (completed.length < 5) {
-      return {
-        status: 'INSUFFICIENT_DATA',
-        sampleSize: completed.length,
-        minimumRequired: 5,
-        deploymentFrequency: null,
-        leadTimeForChanges: null,
-        changeFailureRate: null,
-        timeToRestoreService: null,
-        source: TELEMETRY_SOURCES.UNAVAILABLE,
-        collectedAt: new Date().toISOString()
-      };
-    }
-
-    const failed = completed.filter(r => r.conclusion === 'failure').length;
-    const cfrPct = Number(((failed / completed.length) * 100).toFixed(1));
+    const failed = completed.filter(r => r.conclusion === 'failure');
+    const succeeded = completed.filter(r => r.conclusion === 'success');
     const durations = completed.map(r => r.durationSeconds).filter(d => typeof d === 'number' && d >= 0);
     const avgDurationSec = durations.length > 0 ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length) : null;
+    const ciSuccessRatePct = completed.length > 0 ? Number(((succeeded.length / completed.length) * 100).toFixed(1)) : null;
+    const ciFailureRatePct = completed.length > 0 ? Number(((failed.length / completed.length) * 100).toFixed(1)) : null;
+
+    const byCategory = {
+      PRODUCTION: runs.filter(r => r.category === 'PRODUCTION').length,
+      DEVELOPMENT: runs.filter(r => r.category === 'DEVELOPMENT').length,
+      DEPENDABOT: runs.filter(r => r.category === 'DEPENDABOT').length
+    };
+
+    const failureAlerts = failed.slice(0, 10).map(r => ({
+      id: r.id,
+      repository: r.repository,
+      workflow: r.workflow,
+      branch: r.branch,
+      category: r.category,
+      updatedAt: r.updatedAt,
+      htmlUrl: r.htmlUrl
+    }));
 
     return {
-      status: 'COMPUTED',
-      sampleSize: completed.length,
-      deploymentFrequency: `${completed.length} runs observed`,
-      leadTimeForChanges: avgDurationSec !== null ? `${avgDurationSec}s avg pipeline` : null,
-      changeFailureRate: `${cfrPct}%`,
+      // Honest DORA discipline: GitHub Actions CI runs alone are NOT production deployments or DORA CFR!
+      status: 'CI_ONLY_DORA_UNAVAILABLE',
+      doraNote: 'Execuções de CI não equivalem a deployments de produção nem a DORA Change Failure Rate. DORA requer fonte dedicada de releases/deployments e incidentes.',
+      deploymentFrequency: null,
+      leadTimeForChanges: null,
+      changeFailureRate: null,
       timeToRestoreService: null,
+      ciMetrics: {
+        runsObserved: runs.length,
+        completedRuns: completed.length,
+        succeededRuns: succeeded.length,
+        failedRuns: failed.length,
+        ciSuccessRatePct,
+        ciFailureRatePct,
+        avgDurationSec,
+        byCategory,
+        failureAlerts
+      },
       rateLimitRemaining: this._cache.rateLimitRemaining,
-      source: TELEMETRY_SOURCES.LIVE_API,
+      source: completed.length > 0 ? TELEMETRY_SOURCES.LIVE_API : TELEMETRY_SOURCES.UNAVAILABLE,
       collectedAt: new Date().toISOString()
     };
   }

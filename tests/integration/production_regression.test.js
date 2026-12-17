@@ -841,9 +841,9 @@ test('Workstation Actions — Authenticated Remote Agent Dispatch with Confirmat
   assert.ok(unreachData.error.includes('Failed to dispatch action'));
 });
 
-test('Windows Agent Security & Actions — Fail-Closed Rejection, Allowlist Enforcement & OS Execution', async () => {
+test('Windows Agent Security & Actions — P0 Lock Protection, Dry-Run, Idempotency, TTL, Kill-Switch & Fail-Closed', async () => {
   // 1. Fail-closed: Agent with unconfigured apiKey must reject all requests with 401
-  const insecureAgent = new WindowsAgent({ apiKey: null });
+  const insecureAgent = new WindowsAgent({ apiKey: null, dryRun: true });
   const insecPort = await insecureAgent.startServer(0);
 
   const noKeyRes = await fetch(`http://127.0.0.1:${insecPort}/api/v1/actions/execute`, {
@@ -858,7 +858,7 @@ test('Windows Agent Security & Actions — Fail-Closed Rejection, Allowlist Enfo
   await insecureAgent.stopServer();
 
   // 2. Fail-closed: Agent with configured apiKey must reject mismatched key with 401
-  const securedAgent = new WindowsAgent({ apiKey: 'nx_correct_device_key_777' });
+  const securedAgent = new WindowsAgent({ apiKey: 'nx_correct_device_key_777', dryRun: true, controlEnabled: true });
   const secPort = await securedAgent.startServer(0);
 
   const wrongKeyRes = await fetch(`http://127.0.0.1:${secPort}/api/v1/actions/execute`, {
@@ -874,7 +874,7 @@ test('Windows Agent Security & Actions — Fail-Closed Rejection, Allowlist Enfo
   assert.equal(wrongKeyData.success, false);
   assert.ok(wrongKeyData.error.includes('fail-closed'));
 
-  // 3. Positive authenticated execution of allowlisted actions
+  // 3. Positive authenticated execution in dry-run (NEVER touches live Windows audio/lock during tests!)
   const authVolRes = await fetch(`http://127.0.0.1:${secPort}/api/v1/actions/execute`, {
     method: 'POST',
     headers: {
@@ -886,20 +886,65 @@ test('Windows Agent Security & Actions — Fail-Closed Rejection, Allowlist Enfo
   assert.equal(authVolRes.status, 200);
   const authVolData = await authVolRes.json();
   assert.equal(authVolData.success, true);
+  assert.equal(authVolData.dryRun, true);
   assert.ok(authVolData.message.includes('40%'));
 
-  // 4. Verification of authentic OS actions and explicit errors for unimplemented actions
-  const muteRes = securedAgent.executeAction('action.media.mute');
-  assert.equal(muteRes.success, true);
+  // 4. P0 Permanent Protection: LockWorkStation MUST be forbidden in test/dryRun AND suspended by default!
+  const lockDryRes = securedAgent.executeAction('action.workstation.lock', { confirmed: true });
+  assert.equal(lockDryRes.success, false);
+  assert.equal(lockDryRes.code, 'LOCK_FORBIDDEN_IN_TEST_MODE');
 
-  const playRes = securedAgent.executeAction('action.media.play_pause');
-  assert.equal(playRes.success, true);
+  // Even with dryRun=false, default allowLockAction=false MUST reject LockWorkStation preventively
+  const suspendedAgent = new WindowsAgent({ apiKey: 'nx_test_p0', dryRun: false, allowLockAction: false });
+  const lockSuspRes = suspendedAgent.executeAction('action.workstation.lock', { confirmed: true });
+  assert.equal(lockSuspRes.success, false);
+  assert.equal(lockSuspRes.code, 'LOCK_ACTION_SUSPENDED_P0');
 
-  const lockRes = securedAgent.executeAction('action.workstation.lock');
-  assert.equal(lockRes.success, true);
+  // 5. Verification of dry-run allowlisted Stream Deck, Media, Capture & Focus actions
+  assert.equal(securedAgent.executeAction('action.audio.mute').dryRun, true);
+  assert.equal(securedAgent.executeAction('action.audio.mic_mute').success, true);
+  assert.equal(securedAgent.executeAction('action.media.play_pause').success, true);
+  assert.equal(securedAgent.executeAction('action.media.next').success, true);
+  assert.equal(securedAgent.executeAction('action.capture.screenshot').state, 'DRY_RUN_VALIDATED');
+  assert.equal(securedAgent.executeAction('action.focus.toggle').success, true);
 
-  const focusRes = securedAgent.executeAction('action.focus.toggle');
-  assert.equal(focusRes.success, true);
+  // 6. Command Envelope Hardening: TTL expiration, Idempotency / Anti-Replay, and Kill-Switch
+  const expiredRes = securedAgent.executeCommandEnvelope({
+    commandId: 'cmd-expired-001',
+    actionKey: 'action.audio.mute',
+    issuedBy: 'nexus-admin',
+    expiresAt: Date.now() - 5000
+  });
+  assert.equal(expiredRes.success, false);
+  assert.equal(expiredRes.code, 'COMMAND_EXPIRED');
+
+  const firstRun = securedAgent.executeCommandEnvelope({
+    commandId: 'cmd-idem-001',
+    actionKey: 'action.audio.set_volume',
+    params: { level: 65 },
+    issuedBy: 'nexus-admin',
+    expiresAt: Date.now() + 30000
+  });
+  assert.equal(firstRun.success, true);
+  const replayRun = securedAgent.executeCommandEnvelope({
+    commandId: 'cmd-idem-001',
+    actionKey: 'action.audio.set_volume',
+    params: { level: 65 },
+    issuedBy: 'nexus-admin',
+    expiresAt: Date.now() + 30000
+  });
+  assert.equal(replayRun.replayed, true, 'Duplicate commandId must be idempotently ignored without re-execution');
+
+  securedAgent.controlKillSwitch = true;
+  const killedRes = securedAgent.executeCommandEnvelope({
+    commandId: 'cmd-killed-001',
+    actionKey: 'action.media.play_pause',
+    issuedBy: 'nexus-admin',
+    expiresAt: Date.now() + 30000
+  });
+  assert.equal(killedRes.success, false);
+  assert.equal(killedRes.code, 'CONTROL_KILL_SWITCH_ACTIVE');
+  securedAgent.controlKillSwitch = false;
 
   // Unrecognized action must return explicit failure with error description
   const unrecRes = securedAgent.executeAction('action.unimplemented.format_drive');
@@ -1752,6 +1797,147 @@ test('Integration Studio — ADMIN RBAC, Write-Only Secrets, SSRF Guard, Live Ho
   const studioGh = await (await fetch(`${baseUrl}/api/v1/integrations/studio`, { headers: { Cookie: adminCookie } })).json();
   assert.equal(studioGh.effectiveState.github.repoMode, 'ALL', 'Hot-reloaded GitHub connector must switch immediately to ALL mode');
   await fetch(`${baseUrl}/api/v1/integrations/int-studio-gh-test`, { method: 'DELETE', headers: { Cookie: adminCookie } });
+
+  // 15. NEXUS ULTIMATE Behavioral Suite — Outbound Control Channel, Trusted Kiosk, Kill-Switch, AI Office, Kanban CRUD, App Intelligence, Discord & Search
+  // 15a. Pair a dry-run Windows device & verify outbound heartbeat -> pendingCommands -> ACK lifecycle + Trusted Kiosk RBAC + Kill-Switch
+  const pairDevRes = await fetch(`${baseUrl}/api/v1/devices/pair`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: 'pc-gamer-win11', deviceName: 'PC-LUAN-TEST', platform: 'win32', pairingCode: 'pair-audit-2026' })
+  });
+  const pairDevJson = await pairDevRes.json();
+  assert.equal(pairDevJson.success, true);
+  const devKey = pairDevJson.apiKey;
+
+  // Send initial heartbeat so device is ONLINE
+  const hb1 = await fetch(`${baseUrl}/api/v1/devices/heartbeat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Device-Key': devKey },
+    body: JSON.stringify({ deviceId: 'pc-gamer-win11', metrics: { cpuUsagePct: 14, gpuUsagePct: 8, gpuTempC: 39, audio: { available: true, volumePct: 80, muted: false }, controlCapabilities: { controlEnabled: true } } })
+  });
+  assert.equal(hb1.status, 200);
+
+  // KIOSK MUST be blocked from action.workstation.lock (403)
+  const kioskLock = await fetch(`${baseUrl}/api/v1/control/dispatch`, {
+    method: 'POST',
+    headers: { Cookie: kioskCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ actionKey: 'action.workstation.lock', confirmed: true })
+  });
+  assert.equal(kioskLock.status, 403, 'KIOSK must NEVER be allowed to invoke workstation lock');
+
+  // ADMIN MUST ALSO be blocked from action.workstation.lock while P0 preventive suspension is active (423)
+  const adminLock = await fetch(`${baseUrl}/api/v1/control/dispatch`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ actionKey: 'action.workstation.lock', confirmed: true })
+  });
+  assert.equal(adminLock.status, 423, 'P0 preventive suspension must block remote LockWorkStation by default');
+
+  // Trusted KIOSK dispatches non-destructive action -> agent pulls via outbound heartbeat -> ACKs -> returns EXECUTED!
+  const dispatchPromise = fetch(`${baseUrl}/api/v1/control/dispatch`, {
+    method: 'POST',
+    headers: { Cookie: kioskCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ actionKey: 'action.audio.mute', params: {} })
+  });
+  await new Promise(r => setTimeout(r, 200));
+  const hb2Res = await fetch(`${baseUrl}/api/v1/devices/heartbeat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Device-Key': devKey },
+    body: JSON.stringify({ deviceId: 'pc-gamer-win11', metrics: { cpuUsagePct: 15, gpuUsagePct: 8, gpuTempC: 39 } })
+  });
+  const hb2 = await hb2Res.json();
+  assert.equal(hb2.pendingCommands.length, 1, 'Outbound heartbeat must deliver pending allowlisted command');
+  const pendingCmd = hb2.pendingCommands[0];
+  const ackRes = await fetch(`${baseUrl}/api/v1/devices/commands/${encodeURIComponent(pendingCmd.commandId)}/ack`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Device-Key': devKey },
+    body: JSON.stringify({ status: 'EXECUTED', result: { success: true, dryRun: true, message: 'Audio muted via Core Audio (dry-run)' } })
+  });
+  assert.equal(ackRes.status, 200);
+  const dispatchRes = await dispatchPromise;
+  const dispatchJson = await dispatchRes.json();
+  assert.equal(dispatchRes.status, 200);
+  assert.equal(dispatchJson.status, 'EXECUTED');
+
+  // Emergency Kill-Switch immediately blocks dispatch with HTTP 423
+  const ksOn = await fetch(`${baseUrl}/api/v1/control/kill-switch`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ active: true })
+  });
+  assert.equal(ksOn.status, 200);
+  const blockedByKs = await fetch(`${baseUrl}/api/v1/control/dispatch`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ actionKey: 'action.media.play_pause' })
+  });
+  assert.equal(blockedByKs.status, 423, 'Emergency Kill-Switch must block all remote control commands');
+  await fetch(`${baseUrl}/api/v1/control/kill-switch`, { method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ active: false }) });
+
+  // 15b. AI Providers + AI Office Real Event Ingestion (authenticated by X-AI-Provider-Key + anti-replay deduplication)
+  const aiProvSave = await fetch(`${baseUrl}/api/v1/integrations`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      id: 'int-ai-claude-test',
+      type: 'AI_PROVIDER',
+      name: 'Claude Code Local',
+      endpoint: 'hook://nexus/ai-events',
+      secret: 'ai_provider_secret_key_999',
+      config: { provider: 'CLAUDE_CODE', method: 'WEBHOOK_EVENTS', workspace: 'ipad-viewer', privacyMetadataOnly: true }
+    })
+  });
+  assert.equal(aiProvSave.status, 201);
+
+  const ev1 = await fetch(`${baseUrl}/api/v1/ai/events`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-AI-Provider-Key': 'ai_provider_secret_key_999' },
+    body: JSON.stringify({ id: 'ev-unique-001', agentId: 'claude-main', agentName: 'Claude Code', project: 'ipad-viewer', state: 'WORKING', activity: 'Executando testes', toolName: 'bash' })
+  });
+  assert.equal(ev1.status, 201);
+  // Anti-replay deduplication
+  const evDup = await fetch(`${baseUrl}/api/v1/ai/events`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-AI-Provider-Key': 'ai_provider_secret_key_999' },
+    body: JSON.stringify({ id: 'ev-unique-001', agentId: 'claude-main', agentName: 'Claude Code', state: 'WORKING' })
+  });
+  const evDupJson = await evDup.json();
+  assert.equal(evDupJson.deduplicated, true, 'Duplicate AI event ID must be deduplicated cleanly');
+
+  const office = await (await fetch(`${baseUrl}/api/v1/ai/office`, { headers: { Cookie: adminCookie } })).json();
+  assert.equal(office.providers.length >= 1, true);
+  assert.ok(office.officeAgents.some(a => a.agentId === 'claude-main' && a.state === 'WORKING'), 'AI Office must show real ingested agent');
+  await fetch(`${baseUrl}/api/v1/integrations/int-ai-claude-test`, { method: 'DELETE', headers: { Cookie: adminCookie } });
+
+  // 15c. Personal Workspace Kanban CRUD & Persistence + Unified Search
+  const kbInit = await (await fetch(`${baseUrl}/api/v1/personal/kanban`, { headers: { Cookie: adminCookie } })).json();
+  assert.ok(kbInit.boards.length >= 1, 'Kanban must initialize default board');
+  const kbCreate = await fetch(`${baseUrl}/api/v1/personal/kanban/cards`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ boardId: kbInit.activeBoardId, columnId: 'col-todo', title: 'Validar NEXUS Ultimate no iPad', priority: 'HIGH', dueDate: '2026-12-20', labels: ['NEXUS'], checklist: [{ text: 'Testar Touch', done: false }] })
+  });
+  assert.equal(kbCreate.status, 201);
+  const createdCard = (await kbCreate.json()).card;
+  const kbMove = await fetch(`${baseUrl}/api/v1/personal/kanban/cards/${encodeURIComponent(createdCard.id)}`, {
+    method: 'PATCH',
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ columnId: 'col-done' })
+  });
+  assert.equal(kbMove.status, 200);
+  const searchRes = await (await fetch(`${baseUrl}/api/v1/search?q=Ultimate`, { headers: { Cookie: adminCookie } })).json();
+  assert.ok(searchRes.results.some(r => r.type === 'KANBAN_CARD' && r.id === createdCard.id), 'Unified Command Palette search must find Kanban cards');
+  const kbDel = await fetch(`${baseUrl}/api/v1/personal/kanban/cards/${encodeURIComponent(createdCard.id)}`, { method: 'DELETE', headers: { Cookie: adminCookie } });
+  assert.equal(kbDel.status, 200);
+
+  // 15d. Application Intelligence Detail Dashboard & Discord Honest Capabilities
+  const appDet = await (await fetch(`${baseUrl}/api/v1/applications/app-roboled-partner/details?range=24h`, { headers: { Cookie: adminCookie } })).json();
+  assert.equal(appDet.range, '24h');
+  assert.ok(appDet.observabilityNote.includes('HTTP'), 'Must include explicit HTTP vs business health disclaimer');
+  assert.equal(appDet.hostAttribution.sharedHost, true, 'Must explicitly mark shared production host');
+
+  const discRes = await (await fetch(`${baseUrl}/api/v1/discord`, { headers: { Cookie: adminCookie } })).json();
+  assert.ok(discRes.limitationsNote.includes('self-bots'), 'Discord endpoint must document official compliance & limitations');
 });
 
 

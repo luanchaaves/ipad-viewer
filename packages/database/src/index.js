@@ -174,7 +174,12 @@ export class StorageEngine {
       automations: [],
       auditLogs: [],
       timeSeries: [],
-      settings: {}
+      settings: {},
+      kanbanBoards: [],
+      kanbanCards: [],
+      aiEvents: [],
+      controlCommands: [],
+      gamingSessions: []
     };
   }
 
@@ -1472,6 +1477,25 @@ export class TimeSeriesRepository {
     return this.storage.data.timeSeries.filter(t => t.metric === metricName && t.timestamp >= cutoff);
   }
 
+  async recordMetricAsync(metricName, value = 0, tags = {}) {
+    const record = {
+      timestamp: Date.now(),
+      metric: String(metricName || 'system_metric'),
+      value: Number(value || 0),
+      tags: tags || {}
+    };
+    const tsIso = new Date(record.timestamp).toISOString();
+    return this.storage.commitMutation({
+      sql: 'INSERT INTO nexus_time_series (timestamp, metric, value, tags) VALUES ($1, $2, $3, $4);',
+      params: [tsIso, record.metric, record.value, JSON.stringify(record.tags)],
+      applyMemory: () => {
+        this.storage.data.timeSeries.unshift(record);
+        if (this.storage.data.timeSeries.length > 10000) this.storage.data.timeSeries.length = 10000;
+        return record;
+      }
+    });
+  }
+
   purgeOlderThan(days = 30) {
     const cutoff = Date.now() - days * 24 * 3600 * 1000;
     const initial = this.storage.data.timeSeries.length;
@@ -1560,6 +1584,479 @@ export class SettingsRepository {
 }
 
 // -------------------------------------------------------------
+// Kanban Personal Workspace Repository (Boards & Cards in PostgreSQL)
+// -------------------------------------------------------------
+const DEFAULT_KANBAN_COLUMNS = [
+  { id: 'col-backlog', title: 'Backlog', color: '#8075F5' },
+  { id: 'col-todo', title: 'A fazer', color: '#43C9EF' },
+  { id: 'col-doing', title: 'Em andamento', color: '#F4B86A' },
+  { id: 'col-waiting', title: 'Aguardando', color: '#E87FC2' },
+  { id: 'col-done', title: 'Concluído', color: '#45D4A4' }
+];
+
+export class KanbanRepository {
+  constructor(storage) { this.storage = storage; }
+
+  _ensureArrays() {
+    if (!Array.isArray(this.storage.data.kanbanBoards)) this.storage.data.kanbanBoards = [];
+    if (!Array.isArray(this.storage.data.kanbanCards)) this.storage.data.kanbanCards = [];
+  }
+
+  listBoards({ includeArchived = false } = {}) {
+    this._ensureArrays();
+    return this.storage.data.kanbanBoards
+      .filter(b => includeArchived || !b.archived)
+      .map(b => ({ ...b, columns: Array.isArray(b.columns) ? b.columns : DEFAULT_KANBAN_COLUMNS }));
+  }
+
+  getBoard(id) {
+    this._ensureArrays();
+    return this.storage.data.kanbanBoards.find(b => b.id === id) || null;
+  }
+
+  async createBoardAsync({ id, name, category = 'PESSOAL', columns = DEFAULT_KANBAN_COLUMNS }) {
+    this._ensureArrays();
+    const now = new Date().toISOString();
+    const board = {
+      id: id || `brd-${crypto.randomUUID().slice(0, 8)}`,
+      name: String(name || 'Novo Board').trim().slice(0, 100),
+      category: String(category || 'PESSOAL').toUpperCase().slice(0, 32),
+      columns: Array.isArray(columns) && columns.length > 0 ? columns : DEFAULT_KANBAN_COLUMNS,
+      archived: false,
+      createdAt: now,
+      updatedAt: now
+    };
+    return this.storage.commitMutation({
+      sql: `INSERT INTO nexus_kanban_boards (id, name, category, columns, archived, created_at, updated_at)
+            VALUES ($1,$2,$3,$4,$5,$6,$7)
+            ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, category=EXCLUDED.category, columns=EXCLUDED.columns, archived=EXCLUDED.archived, updated_at=EXCLUDED.updated_at;`,
+      params: [board.id, board.name, board.category, JSON.stringify(board.columns), board.archived, board.createdAt, board.updatedAt],
+      applyMemory: () => {
+        const idx = this.storage.data.kanbanBoards.findIndex(b => b.id === board.id);
+        if (idx >= 0) this.storage.data.kanbanBoards[idx] = board;
+        else this.storage.data.kanbanBoards.push(board);
+        return board;
+      }
+    });
+  }
+
+  async updateBoardAsync(id, patch = {}) {
+    this._ensureArrays();
+    const existing = this.getBoard(id);
+    if (!existing) return null;
+    const updated = {
+      ...existing,
+      name: patch.name !== undefined ? String(patch.name).trim().slice(0, 100) : existing.name,
+      category: patch.category !== undefined ? String(patch.category).toUpperCase().slice(0, 32) : existing.category,
+      columns: Array.isArray(patch.columns) && patch.columns.length > 0 ? patch.columns : existing.columns,
+      archived: patch.archived !== undefined ? Boolean(patch.archived) : existing.archived,
+      updatedAt: new Date().toISOString()
+    };
+    return this.storage.commitMutation({
+      sql: `UPDATE nexus_kanban_boards SET name=$2, category=$3, columns=$4, archived=$5, updated_at=$6 WHERE id=$1;`,
+      params: [updated.id, updated.name, updated.category, JSON.stringify(updated.columns), updated.archived, updated.updatedAt],
+      applyMemory: () => {
+        const idx = this.storage.data.kanbanBoards.findIndex(b => b.id === id);
+        if (idx >= 0) this.storage.data.kanbanBoards[idx] = updated;
+        return updated;
+      }
+    });
+  }
+
+  listCards({ boardId = null, includeArchived = false } = {}) {
+    this._ensureArrays();
+    return this.storage.data.kanbanCards
+      .filter(c => (!boardId || c.boardId === boardId) && (includeArchived || !c.archived))
+      .sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+  }
+
+  getCard(id) {
+    this._ensureArrays();
+    return this.storage.data.kanbanCards.find(c => c.id === id) || null;
+  }
+
+  async createCardAsync(data = {}) {
+    this._ensureArrays();
+    const now = new Date().toISOString();
+    const boardId = data.boardId || this.storage.data.kanbanBoards[0]?.id || 'brd-default';
+    const columnId = data.columnId || 'col-todo';
+    const siblings = this.storage.data.kanbanCards.filter(c => c.boardId === boardId && c.columnId === columnId && !c.archived);
+    const card = {
+      id: data.id || `crd-${crypto.randomUUID().slice(0, 8)}`,
+      boardId,
+      columnId,
+      title: String(data.title || 'Nova tarefa').trim().slice(0, 200),
+      description: String(data.description || '').slice(0, 4000),
+      priority: ['LOW', 'MEDIUM', 'HIGH', 'URGENT'].includes(String(data.priority || '').toUpperCase()) ? String(data.priority).toUpperCase() : 'MEDIUM',
+      dueDate: data.dueDate || null,
+      labels: Array.isArray(data.labels) ? data.labels.map(l => String(l).trim().slice(0, 32)).filter(Boolean).slice(0, 8) : [],
+      checklist: Array.isArray(data.checklist) ? data.checklist.map((item, i) => ({
+        id: item.id || `chk-${i}-${Date.now()}`,
+        text: String(item.text || '').slice(0, 200),
+        done: Boolean(item.done)
+      })).filter(i => i.text) : [],
+      position: typeof data.position === 'number' ? data.position : siblings.length,
+      archived: Boolean(data.archived),
+      createdAt: now,
+      updatedAt: now
+    };
+    return this.storage.commitMutation({
+      sql: `INSERT INTO nexus_kanban_cards (id, board_id, column_id, title, description, priority, due_date, labels, checklist, position, archived, created_at, updated_at)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+            ON CONFLICT (id) DO UPDATE SET column_id=EXCLUDED.column_id, title=EXCLUDED.title, description=EXCLUDED.description,
+              priority=EXCLUDED.priority, due_date=EXCLUDED.due_date, labels=EXCLUDED.labels, checklist=EXCLUDED.checklist,
+              position=EXCLUDED.position, archived=EXCLUDED.archived, updated_at=EXCLUDED.updated_at;`,
+      params: [
+        card.id, card.boardId, card.columnId, card.title, card.description, card.priority,
+        card.dueDate, JSON.stringify(card.labels), JSON.stringify(card.checklist),
+        card.position, card.archived, card.createdAt, card.updatedAt
+      ],
+      applyMemory: () => {
+        const idx = this.storage.data.kanbanCards.findIndex(c => c.id === card.id);
+        if (idx >= 0) this.storage.data.kanbanCards[idx] = card;
+        else this.storage.data.kanbanCards.push(card);
+        return card;
+      }
+    });
+  }
+
+  async updateCardAsync(id, patch = {}) {
+    this._ensureArrays();
+    const existing = this.getCard(id);
+    if (!existing) return null;
+    const updated = {
+      ...existing,
+      boardId: patch.boardId !== undefined ? patch.boardId : existing.boardId,
+      columnId: patch.columnId !== undefined ? patch.columnId : existing.columnId,
+      title: patch.title !== undefined ? String(patch.title).trim().slice(0, 200) : existing.title,
+      description: patch.description !== undefined ? String(patch.description).slice(0, 4000) : existing.description,
+      priority: patch.priority !== undefined && ['LOW', 'MEDIUM', 'HIGH', 'URGENT'].includes(String(patch.priority).toUpperCase())
+        ? String(patch.priority).toUpperCase() : existing.priority,
+      dueDate: patch.dueDate !== undefined ? (patch.dueDate || null) : existing.dueDate,
+      labels: Array.isArray(patch.labels) ? patch.labels.map(l => String(l).trim().slice(0, 32)).filter(Boolean).slice(0, 8) : existing.labels,
+      checklist: Array.isArray(patch.checklist) ? patch.checklist.map((item, i) => ({
+        id: item.id || `chk-${i}-${Date.now()}`,
+        text: String(item.text || '').slice(0, 200),
+        done: Boolean(item.done)
+      })).filter(i => i.text) : existing.checklist,
+      position: typeof patch.position === 'number' ? patch.position : existing.position,
+      archived: patch.archived !== undefined ? Boolean(patch.archived) : existing.archived,
+      updatedAt: new Date().toISOString()
+    };
+    return this.storage.commitMutation({
+      sql: `UPDATE nexus_kanban_cards SET board_id=$2, column_id=$3, title=$4, description=$5, priority=$6, due_date=$7,
+            labels=$8, checklist=$9, position=$10, archived=$11, updated_at=$12 WHERE id=$1;`,
+      params: [
+        updated.id, updated.boardId, updated.columnId, updated.title, updated.description, updated.priority,
+        updated.dueDate, JSON.stringify(updated.labels), JSON.stringify(updated.checklist),
+        updated.position, updated.archived, updated.updatedAt
+      ],
+      applyMemory: () => {
+        const idx = this.storage.data.kanbanCards.findIndex(c => c.id === id);
+        if (idx >= 0) this.storage.data.kanbanCards[idx] = updated;
+        return updated;
+      }
+    });
+  }
+
+  async deleteCardAsync(id) {
+    this._ensureArrays();
+    return this.storage.commitMutation({
+      sql: 'DELETE FROM nexus_kanban_cards WHERE id = $1;',
+      params: [id],
+      applyMemory: () => {
+        const before = this.storage.data.kanbanCards.length;
+        this.storage.data.kanbanCards = this.storage.data.kanbanCards.filter(c => c.id !== id);
+        return this.storage.data.kanbanCards.length < before;
+      }
+    });
+  }
+}
+
+// -------------------------------------------------------------
+// AI Events & Multi-Agent Virtual Office Repository (Metadata-only, Deduplicated)
+// -------------------------------------------------------------
+const VALID_AI_STATES = new Set(['PLANNING', 'WORKING', 'TOOL_RUNNING', 'TESTING', 'AWAITING_APPROVAL', 'BLOCKED', 'IDLE', 'COMPLETED', 'DISCONNECTED']);
+
+export class AiEventRepository {
+  constructor(storage) { this.storage = storage; }
+
+  _ensure() {
+    if (!Array.isArray(this.storage.data.aiEvents)) this.storage.data.aiEvents = [];
+  }
+
+  async ingestEventAsync(ev = {}) {
+    this._ensure();
+    const id = String(ev.id || `aiev-${crypto.randomUUID().slice(0, 12)}`).slice(0, 64);
+    // Strict deduplication / anti-replay by event ID
+    const existing = this.storage.data.aiEvents.find(e => e.id === id);
+    if (existing) return { deduplicated: true, event: existing };
+
+    const state = VALID_AI_STATES.has(String(ev.state || '').toUpperCase()) ? String(ev.state).toUpperCase() : 'WORKING';
+    const record = {
+      id,
+      providerId: String(ev.providerId || 'unknown').slice(0, 64),
+      providerType: String(ev.providerType || 'CUSTOM').toUpperCase().slice(0, 32),
+      agentId: String(ev.agentId || `agt-${ev.providerType || 'custom'}`).slice(0, 64),
+      parentAgentId: ev.parentAgentId ? String(ev.parentAgentId).slice(0, 64) : null,
+      agentName: String(ev.agentName || ev.agentId || 'Agent').slice(0, 96),
+      workspace: ev.workspace ? String(ev.workspace).slice(0, 128) : null,
+      project: ev.project ? String(ev.project).slice(0, 96) : null,
+      state,
+      activity: ev.activity ? String(ev.activity).slice(0, 200) : null,
+      toolName: ev.toolName ? String(ev.toolName).slice(0, 64) : null,
+      durationMs: typeof ev.durationMs === 'number' && Number.isFinite(ev.durationMs) ? Math.max(0, Math.round(ev.durationMs)) : null,
+      tokensUsed: typeof ev.tokensUsed === 'number' && Number.isFinite(ev.tokensUsed) ? Math.max(0, Math.round(ev.tokensUsed)) : null,
+      costUsd: typeof ev.costUsd === 'number' && Number.isFinite(ev.costUsd) ? Number(ev.costUsd.toFixed(6)) : null,
+      // Privacy invariant: strictly metadata-only, never store raw prompts/file contents
+      metadata: (ev.metadata && typeof ev.metadata === 'object') ? {
+        result: ev.metadata.result ? String(ev.metadata.result).slice(0, 120) : undefined,
+        branch: ev.metadata.branch ? String(ev.metadata.branch).slice(0, 64) : undefined,
+        sessionId: ev.metadata.sessionId ? String(ev.metadata.sessionId).slice(0, 64) : undefined
+      } : {},
+      timestamp: ev.timestamp || new Date().toISOString()
+    };
+
+    const saved = await this.storage.commitMutation({
+      sql: `INSERT INTO nexus_ai_events (id, provider_id, provider_type, agent_id, parent_agent_id, agent_name, workspace, project, state, activity, tool_name, duration_ms, tokens_used, cost_usd, metadata, timestamp)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+            ON CONFLICT (id) DO NOTHING;`,
+      params: [
+        record.id, record.providerId, record.providerType, record.agentId, record.parentAgentId,
+        record.agentName, record.workspace, record.project, record.state, record.activity,
+        record.toolName, record.durationMs, record.tokensUsed, record.costUsd,
+        JSON.stringify(record.metadata), record.timestamp
+      ],
+      applyMemory: () => {
+        this.storage.data.aiEvents.unshift(record);
+        if (this.storage.data.aiEvents.length > 1000) this.storage.data.aiEvents.length = 1000;
+        return record;
+      }
+    });
+    return { deduplicated: false, event: saved };
+  }
+
+  listTimeline({ limit = 60, providerId = null } = {}) {
+    this._ensure();
+    return this.storage.data.aiEvents
+      .filter(e => !providerId || e.providerId === providerId)
+      .slice(0, Math.min(200, Math.max(1, limit)));
+  }
+
+  /**
+   * Compute live agent states from authentic ingested events with automatic staleness expiration.
+   * Zero fabricated agents when no events exist!
+   */
+  getActiveAgents({ staleAfterMs = 15 * 60 * 1000 } = {}) {
+    this._ensure();
+    const byAgent = new Map();
+    const sortedAsc = [...this.storage.data.aiEvents].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+    for (const ev of sortedAsc) {
+      const prev = byAgent.get(ev.agentId);
+      const startedAt = prev?.startedAt || ev.timestamp;
+      const tools = new Set(prev?.toolsUsed || []);
+      if (ev.toolName) tools.add(ev.toolName);
+      byAgent.set(ev.agentId, {
+        agentId: ev.agentId,
+        parentAgentId: ev.parentAgentId ?? prev?.parentAgentId ?? null,
+        agentName: ev.agentName || prev?.agentName || ev.agentId,
+        providerId: ev.providerId,
+        providerType: ev.providerType,
+        workspace: ev.workspace ?? prev?.workspace ?? null,
+        project: ev.project ?? prev?.project ?? null,
+        state: ev.state,
+        activity: ev.activity || null,
+        lastTool: ev.toolName || prev?.lastTool || null,
+        toolsUsed: Array.from(tools).slice(0, 20),
+        startedAt,
+        lastActivityAt: ev.timestamp,
+        durationMs: ev.durationMs ?? Math.max(0, new Date(ev.timestamp).getTime() - new Date(startedAt).getTime()),
+        tokensUsed: ev.tokensUsed ?? prev?.tokensUsed ?? null,
+        costUsd: ev.costUsd ?? prev?.costUsd ?? null,
+        result: ev.metadata?.result || prev?.result || null,
+        eventsCount: (prev?.eventsCount || 0) + 1
+      });
+    }
+
+    const now = Date.now();
+    const agents = Array.from(byAgent.values()).map(a => {
+      const ageMs = now - new Date(a.lastActivityAt).getTime();
+      let effectiveState = a.state;
+      if (ageMs > staleAfterMs && !['COMPLETED', 'DISCONNECTED'].includes(a.state)) {
+        effectiveState = 'IDLE';
+      }
+      if (ageMs > staleAfterMs * 4 && a.state !== 'COMPLETED') {
+        effectiveState = 'DISCONNECTED';
+      }
+      return { ...a, state: effectiveState, ageMs, subagents: [] };
+    });
+
+    // Attach subagents to parent
+    const map = new Map(agents.map(a => [a.agentId, a]));
+    for (const a of agents) {
+      if (a.parentAgentId && map.has(a.parentAgentId)) {
+        map.get(a.parentAgentId).subagents.push(a.agentId);
+      }
+    }
+    return agents.sort((a, b) => new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime());
+  }
+}
+
+// -------------------------------------------------------------
+// Outbound Authorized Control Command Queue & Audit Repository
+// -------------------------------------------------------------
+export class ControlCommandRepository {
+  constructor(storage) { this.storage = storage; }
+
+  _ensure() {
+    if (!Array.isArray(this.storage.data.controlCommands)) this.storage.data.controlCommands = [];
+  }
+
+  async enqueueAsync({ id, deviceId, actionKey, params = {}, issuedBy = 'admin', ttlMs = 15000, confirmed = false }) {
+    this._ensure();
+    const now = Date.now();
+    const cmd = {
+      commandId: id || `cmd-${crypto.randomUUID().slice(0, 12)}`,
+      deviceId,
+      actionKey,
+      params,
+      issuedBy,
+      confirmed: Boolean(confirmed),
+      status: 'PENDING',
+      result: null,
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + Math.max(3000, Math.min(60000, ttlMs))).toISOString(),
+      executedAt: null
+    };
+    return this.storage.commitMutation({
+      sql: `INSERT INTO nexus_control_commands (id, device_id, action_key, params, issued_by, status, result, expires_at, created_at, executed_at)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10);`,
+      params: [
+        cmd.commandId, cmd.deviceId, cmd.actionKey, JSON.stringify(cmd.params),
+        cmd.issuedBy, cmd.status, null, cmd.expiresAt, cmd.createdAt, null
+      ],
+      applyMemory: () => {
+        this.storage.data.controlCommands.unshift(cmd);
+        if (this.storage.data.controlCommands.length > 500) this.storage.data.controlCommands.length = 500;
+        return cmd;
+      }
+    });
+  }
+
+  getPendingForDevice(deviceId) {
+    this._ensure();
+    const now = Date.now();
+    const valid = [];
+    for (const c of this.storage.data.controlCommands) {
+      if (c.deviceId !== deviceId || c.status !== 'PENDING') continue;
+      if (new Date(c.expiresAt).getTime() <= now) {
+        c.status = 'EXPIRED';
+        this.storage.executeSql('UPDATE nexus_control_commands SET status=$2 WHERE id=$1;', [c.commandId, 'EXPIRED']);
+      } else {
+        valid.push(c);
+      }
+    }
+    return valid.reverse(); // FIFO execution order
+  }
+
+  async ackAsync(commandId, { status = 'EXECUTED', result = null, executedAt = new Date().toISOString() } = {}) {
+    this._ensure();
+    const cmd = this.storage.data.controlCommands.find(c => c.commandId === commandId);
+    if (!cmd) return null;
+    if (cmd.status !== 'PENDING') return cmd; // Idempotent ACK
+    const finalStatus = ['EXECUTED', 'REJECTED', 'EXPIRED', 'CANCELLED'].includes(status) ? status : 'EXECUTED';
+    return this.storage.commitMutation({
+      sql: 'UPDATE nexus_control_commands SET status=$2, result=$3, executed_at=$4 WHERE id=$1;',
+      params: [commandId, finalStatus, JSON.stringify(result), executedAt],
+      applyMemory: () => {
+        cmd.status = finalStatus;
+        cmd.result = result;
+        cmd.executedAt = executedAt;
+        return cmd;
+      }
+    });
+  }
+
+  async cancelAllPendingAsync() {
+    this._ensure();
+    return this.storage.commitMutation({
+      sql: "UPDATE nexus_control_commands SET status='CANCELLED' WHERE status='PENDING';",
+      params: [],
+      applyMemory: () => {
+        let count = 0;
+        for (const c of this.storage.data.controlCommands) {
+          if (c.status === 'PENDING') { c.status = 'CANCELLED'; count++; }
+        }
+        return count;
+      }
+    });
+  }
+
+  getById(commandId) {
+    this._ensure();
+    return this.storage.data.controlCommands.find(c => c.commandId === commandId) || null;
+  }
+
+  listRecent(limit = 40) {
+    this._ensure();
+    return this.storage.data.controlCommands.slice(0, limit);
+  }
+}
+
+// -------------------------------------------------------------
+// Authentic Gaming Sessions History Repository
+// -------------------------------------------------------------
+export class GamingSessionRepository {
+  constructor(storage) { this.storage = storage; }
+
+  _ensure() {
+    if (!Array.isArray(this.storage.data.gamingSessions)) this.storage.data.gamingSessions = [];
+  }
+
+  async recordSessionAsync(sess = {}) {
+    this._ensure();
+    const rec = {
+      id: sess.id || `gsess-${crypto.randomUUID().slice(0, 10)}`,
+      deviceId: sess.deviceId || 'pc-gamer-win11',
+      gameName: String(sess.gameName || 'Unknown').slice(0, 128),
+      steamAppId: sess.steamAppId ?? null,
+      startedAt: sess.startedAt || new Date().toISOString(),
+      endedAt: sess.endedAt || new Date().toISOString(),
+      durationSec: Math.max(0, Math.round(Number(sess.durationSec || 0))),
+      fpsAvg: sess.fpsAvg ?? null,
+      fpsMax: sess.fpsMax ?? null,
+      fps1PctLow: sess.fps1PctLow ?? null,
+      fps01PctLow: sess.fps01PctLow ?? null,
+      stutterCount: sess.stutterCount ?? 0,
+      gpuTempMaxC: sess.gpuTempMaxC ?? null
+    };
+    return this.storage.commitMutation({
+      sql: `INSERT INTO nexus_gaming_sessions (id, device_id, game_name, steam_app_id, started_at, ended_at, duration_sec, fps_avg, fps_max, fps_1pct_low, fps_01pct_low, stutter_count, gpu_temp_max_c)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+            ON CONFLICT (id) DO UPDATE SET ended_at=EXCLUDED.ended_at, duration_sec=EXCLUDED.duration_sec, fps_avg=EXCLUDED.fps_avg, fps_max=EXCLUDED.fps_max,
+              fps_1pct_low=EXCLUDED.fps_1pct_low, fps_01pct_low=EXCLUDED.fps_01pct_low, stutter_count=EXCLUDED.stutter_count, gpu_temp_max_c=EXCLUDED.gpu_temp_max_c;`,
+      params: [
+        rec.id, rec.deviceId, rec.gameName, rec.steamAppId, rec.startedAt, rec.endedAt,
+        rec.durationSec, rec.fpsAvg, rec.fpsMax, rec.fps1PctLow, rec.fps01PctLow,
+        rec.stutterCount, rec.gpuTempMaxC
+      ],
+      applyMemory: () => {
+        const idx = this.storage.data.gamingSessions.findIndex(s => s.id === rec.id);
+        if (idx >= 0) this.storage.data.gamingSessions[idx] = rec;
+        else this.storage.data.gamingSessions.unshift(rec);
+        if (this.storage.data.gamingSessions.length > 200) this.storage.data.gamingSessions.length = 200;
+        return rec;
+      }
+    });
+  }
+
+  listRecent(limit = 20) {
+    this._ensure();
+    return this.storage.data.gamingSessions.slice(0, limit);
+  }
+}
+
+// -------------------------------------------------------------
 // NexusDatabase Master Orchestrator
 // -------------------------------------------------------------
 
@@ -1579,6 +2076,10 @@ export class NexusDatabase {
     this.auditLogs = new AuditLogRepository(this.storage);
     this.timeSeries = new TimeSeriesRepository(this.storage);
     this.settings = new SettingsRepository(this.storage);
+    this.kanban = new KanbanRepository(this.storage);
+    this.aiEvents = new AiEventRepository(this.storage);
+    this.controlCommands = new ControlCommandRepository(this.storage);
+    this.gamingSessions = new GamingSessionRepository(this.storage);
     this.pgPool = null;
 
     // Only seed local JSON defaults when NOT awaiting PostgreSQL operational boot in production
@@ -1836,12 +2337,94 @@ export class NexusDatabase {
       }));
 
       // 11. Time Series
-      const tsRes = await this.pgPool.query('SELECT * FROM nexus_time_series ORDER BY timestamp DESC LIMIT 2000;');
+      const tsRes = await this.pgPool.query('SELECT * FROM nexus_time_series ORDER BY timestamp DESC LIMIT 4000;');
       this.storage.data.timeSeries = tsRes.rows.map(r => ({
         timestamp: r.timestamp ? new Date(r.timestamp).getTime() : Date.now(),
         metric: r.metric,
         value: Number(r.value),
         tags: r.tags || {}
+      }));
+
+      // 12. Kanban Personal Workspace (Boards & Cards)
+      const kbBoardsRes = await this.pgPool.query('SELECT * FROM nexus_kanban_boards ORDER BY created_at ASC;');
+      this.storage.data.kanbanBoards = kbBoardsRes.rows.map(r => ({
+        id: r.id,
+        name: r.name,
+        category: r.category || 'PESSOAL',
+        columns: Array.isArray(r.columns) ? r.columns : DEFAULT_KANBAN_COLUMNS,
+        archived: Boolean(r.archived),
+        createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+        updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : new Date().toISOString()
+      }));
+      const kbCardsRes = await this.pgPool.query('SELECT * FROM nexus_kanban_cards ORDER BY position ASC, created_at ASC;');
+      this.storage.data.kanbanCards = kbCardsRes.rows.map(r => ({
+        id: r.id,
+        boardId: r.board_id,
+        columnId: r.column_id,
+        title: r.title,
+        description: r.description || '',
+        priority: r.priority || 'MEDIUM',
+        dueDate: r.due_date || null,
+        labels: Array.isArray(r.labels) ? r.labels : [],
+        checklist: Array.isArray(r.checklist) ? r.checklist : [],
+        position: typeof r.position === 'number' ? r.position : 0,
+        archived: Boolean(r.archived),
+        createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+        updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : new Date().toISOString()
+      }));
+
+      // 13. AI Events (Metadata-Only, Deduplicated)
+      const aiEvRes = await this.pgPool.query('SELECT * FROM nexus_ai_events ORDER BY timestamp DESC LIMIT 1000;');
+      this.storage.data.aiEvents = aiEvRes.rows.map(r => ({
+        id: r.id,
+        providerId: r.provider_id,
+        providerType: r.provider_type,
+        agentId: r.agent_id,
+        parentAgentId: r.parent_agent_id || null,
+        agentName: r.agent_name,
+        workspace: r.workspace || null,
+        project: r.project || null,
+        state: r.state,
+        activity: r.activity || null,
+        toolName: r.tool_name || null,
+        durationMs: r.duration_ms ?? null,
+        tokensUsed: r.tokens_used ?? null,
+        costUsd: r.cost_usd != null ? Number(r.cost_usd) : null,
+        metadata: r.metadata || {},
+        timestamp: r.timestamp ? new Date(r.timestamp).toISOString() : new Date().toISOString()
+      }));
+
+      // 14. Authorized Control Commands
+      const cmdRes = await this.pgPool.query('SELECT * FROM nexus_control_commands ORDER BY created_at DESC LIMIT 500;');
+      this.storage.data.controlCommands = cmdRes.rows.map(r => ({
+        commandId: r.id,
+        deviceId: r.device_id,
+        actionKey: r.action_key,
+        params: r.params || {},
+        issuedBy: r.issued_by,
+        status: r.status,
+        result: r.result || null,
+        expiresAt: r.expires_at ? new Date(r.expires_at).toISOString() : null,
+        createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+        executedAt: r.executed_at ? new Date(r.executed_at).toISOString() : null
+      }));
+
+      // 15. Gaming Sessions History
+      const gsRes = await this.pgPool.query('SELECT * FROM nexus_gaming_sessions ORDER BY started_at DESC LIMIT 200;');
+      this.storage.data.gamingSessions = gsRes.rows.map(r => ({
+        id: r.id,
+        deviceId: r.device_id,
+        gameName: r.game_name,
+        steamAppId: r.steam_app_id ?? null,
+        startedAt: r.started_at ? new Date(r.started_at).toISOString() : null,
+        endedAt: r.ended_at ? new Date(r.ended_at).toISOString() : null,
+        durationSec: r.duration_sec ?? 0,
+        fpsAvg: r.fps_avg != null ? Number(r.fps_avg) : null,
+        fpsMax: r.fps_max != null ? Number(r.fps_max) : null,
+        fps1PctLow: r.fps_1pct_low != null ? Number(r.fps_1pct_low) : null,
+        fps01PctLow: r.fps_01pct_low != null ? Number(r.fps_01pct_low) : null,
+        stutterCount: r.stutter_count ?? 0,
+        gpuTempMaxC: r.gpu_temp_max_c != null ? Number(r.gpu_temp_max_c) : null
       }));
 
       // Never overwrite local JSON when PostgreSQL is operational source of truth in production
@@ -2142,6 +2725,75 @@ export class NexusDatabase {
           value NUMERIC NOT NULL,
           tags JSONB
         );
+        CREATE TABLE IF NOT EXISTS nexus_kanban_boards (
+          id VARCHAR(64) PRIMARY KEY,
+          name VARCHAR(128) NOT NULL,
+          category VARCHAR(32) NOT NULL DEFAULT 'PESSOAL',
+          columns JSONB NOT NULL,
+          archived BOOLEAN NOT NULL DEFAULT FALSE,
+          created_at TIMESTAMPTZ NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS nexus_kanban_cards (
+          id VARCHAR(64) PRIMARY KEY,
+          board_id VARCHAR(64) NOT NULL,
+          column_id VARCHAR(64) NOT NULL,
+          title VARCHAR(256) NOT NULL,
+          description TEXT,
+          priority VARCHAR(16) NOT NULL DEFAULT 'MEDIUM',
+          due_date VARCHAR(32),
+          labels JSONB,
+          checklist JSONB,
+          position INT NOT NULL DEFAULT 0,
+          archived BOOLEAN NOT NULL DEFAULT FALSE,
+          created_at TIMESTAMPTZ NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS nexus_ai_events (
+          id VARCHAR(64) PRIMARY KEY,
+          provider_id VARCHAR(64) NOT NULL,
+          provider_type VARCHAR(32) NOT NULL,
+          agent_id VARCHAR(64) NOT NULL,
+          parent_agent_id VARCHAR(64),
+          agent_name VARCHAR(128) NOT NULL,
+          workspace VARCHAR(128),
+          project VARCHAR(128),
+          state VARCHAR(32) NOT NULL,
+          activity VARCHAR(256),
+          tool_name VARCHAR(64),
+          duration_ms INT,
+          tokens_used INT,
+          cost_usd NUMERIC,
+          metadata JSONB,
+          timestamp TIMESTAMPTZ NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS nexus_control_commands (
+          id VARCHAR(64) PRIMARY KEY,
+          device_id VARCHAR(64) NOT NULL,
+          action_key VARCHAR(128) NOT NULL,
+          params JSONB,
+          issued_by VARCHAR(64) NOT NULL,
+          status VARCHAR(32) NOT NULL,
+          result JSONB,
+          expires_at TIMESTAMPTZ NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL,
+          executed_at TIMESTAMPTZ
+        );
+        CREATE TABLE IF NOT EXISTS nexus_gaming_sessions (
+          id VARCHAR(64) PRIMARY KEY,
+          device_id VARCHAR(64) NOT NULL,
+          game_name VARCHAR(128) NOT NULL,
+          steam_app_id INT,
+          started_at TIMESTAMPTZ NOT NULL,
+          ended_at TIMESTAMPTZ NOT NULL,
+          duration_sec INT NOT NULL DEFAULT 0,
+          fps_avg NUMERIC,
+          fps_max NUMERIC,
+          fps_1pct_low NUMERIC,
+          fps_01pct_low NUMERIC,
+          stutter_count INT NOT NULL DEFAULT 0,
+          gpu_temp_max_c NUMERIC
+        );
         CREATE INDEX IF NOT EXISTS idx_nexus_sessions_token_hash ON nexus_sessions (token_hash);
         CREATE INDEX IF NOT EXISTS idx_nexus_sessions_user_id ON nexus_sessions (user_id);
         CREATE INDEX IF NOT EXISTS idx_nexus_devices_status ON nexus_devices (status);
@@ -2149,11 +2801,16 @@ export class NexusDatabase {
         CREATE INDEX IF NOT EXISTS idx_nexus_audit_logs_ts ON nexus_audit_logs (timestamp DESC);
         CREATE INDEX IF NOT EXISTS idx_nexus_time_series_metric_ts ON nexus_time_series (metric, timestamp DESC);
         CREATE INDEX IF NOT EXISTS idx_nexus_integrations_type ON nexus_integrations (type);
+        CREATE INDEX IF NOT EXISTS idx_nexus_kanban_cards_board ON nexus_kanban_cards (board_id, column_id, position);
+        CREATE INDEX IF NOT EXISTS idx_nexus_ai_events_ts ON nexus_ai_events (timestamp DESC);
+        CREATE INDEX IF NOT EXISTS idx_nexus_ai_events_agent ON nexus_ai_events (agent_id, timestamp DESC);
+        CREATE INDEX IF NOT EXISTS idx_nexus_control_commands_dev ON nexus_control_commands (device_id, status, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_nexus_gaming_sessions_ts ON nexus_gaming_sessions (started_at DESC);
       `);
       await client.query('COMMIT;');
       return {
         success: true,
-        version: '1.3.0',
+        version: '1.4.0',
         tables: [
           'nexus_meta',
           'nexus_users',
@@ -2166,7 +2823,12 @@ export class NexusDatabase {
           'nexus_incidents',
           'nexus_audit_logs',
           'nexus_automations',
-          'nexus_time_series'
+          'nexus_time_series',
+          'nexus_kanban_boards',
+          'nexus_kanban_cards',
+          'nexus_ai_events',
+          'nexus_control_commands',
+          'nexus_gaming_sessions'
         ]
       };
     } catch (err) {

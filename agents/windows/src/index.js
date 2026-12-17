@@ -4,14 +4,49 @@ import path from 'node:path';
 import http from 'node:http';
 import { execSync, spawn } from 'node:child_process';
 import { analyzeFrametimes, parsePresentMonCsv } from '../../../packages/gaming-engine/src/index.js';
+import {
+  getWindowsAudioState,
+  setWindowsAudio,
+  getWindowsMediaSessions,
+  controlWindowsMediaSession,
+  discoverAllowlistedApps,
+  launchAllowlistedApp,
+  openAuthorizedHttpsUrl,
+  getNvidiaCaptureTelemetry,
+  triggerNvidiaCaptureAction
+} from './win-native.js';
+
+export const GAME_CATALOG = [
+  { name: 'Counter-Strike 2', proc: 'cs2.exe', steamAppId: 730, slug: 'cs2', accent: '#F4A236', secondary: '#2E6DF6' },
+  { name: 'Cyberpunk 2077', proc: 'Cyberpunk2077.exe', steamAppId: 1091500, slug: 'cyberpunk2077', accent: '#FCEE0A', secondary: '#00F0FF' },
+  { name: 'Forza Horizon 5', proc: 'ForzaHorizon5.exe', steamAppId: 1551360, slug: 'fh5', accent: '#FF3E9D', secondary: '#FFAE34' },
+  { name: 'Assetto Corsa', proc: 'acs.exe', steamAppId: 244210, slug: 'assetto', accent: '#EF4444', secondary: '#F8FAFC' },
+  { name: 'Elden Ring', proc: 'eldenring.exe', steamAppId: 1245620, slug: 'eldenring', accent: '#D4AF37', secondary: '#7C5D2A' },
+  { name: 'Grand Theft Auto V', proc: 'GTA5.exe', steamAppId: 271590, slug: 'gtav', accent: '#45D4A4', secondary: '#F4B86A' },
+  { name: 'Red Dead Redemption 2', proc: 'RDR2.exe', steamAppId: 1174180, slug: 'rdr2', accent: '#DC2626', secondary: '#F59E0B' },
+  { name: 'Valorant', proc: 'VALORANT-Win64-Shipping.exe', steamAppId: null, slug: 'valorant', accent: '#FF4655', secondary: '#111827' },
+  { name: 'Apex Legends', proc: 'r5apex.exe', steamAppId: 1172470, slug: 'apex', accent: '#DA292A', secondary: '#F8FAFC' },
+  { name: 'League of Legends', proc: 'League of Legends.exe', steamAppId: null, slug: 'lol', accent: '#C89B3C', secondary: '#0AC8B9' }
+];
 
 /**
- * NEXUS — Real Windows Workstation & Gaming Telemetry Agent
- * Gathers authentic OS counters, processes, GPU/CPU info, and PresentMon frametimes.
- * When real sensors or PresentMon are unavailable, returns null instead of fabricated values.
+ * NEXUS — Real Windows Workstation Telemetry & Authorized Control Agent
+ * Strict separation:
+ *   A) Passive Telemetry Agent (CPU, GPU, RAM, VRAM, PresentMon, Core Audio, GSMTC, NVIDIA App)
+ *   B) Authorized Control Agent (outbound HTTPS command channel, strict allowlist, TTL, idempotency,
+ *      anti-replay, emergency kill-switch, and P0 permanent lock-action protection).
  */
 export class WindowsAgent {
-  constructor({ nexusUrl = 'http://localhost:3000', deviceId = 'pc-gamer-win11', apiKey = null, csvPath = null, presentMonPath = null } = {}) {
+  constructor({
+    nexusUrl = 'http://localhost:3000',
+    deviceId = 'pc-gamer-win11',
+    apiKey = null,
+    csvPath = null,
+    presentMonPath = null,
+    controlEnabled = process.env.NEXUS_CONTROL_ENABLED === 'true',
+    allowLockAction = false,
+    dryRun = undefined
+  } = {}) {
     this.nexusUrl = nexusUrl;
     this.deviceId = deviceId;
     this.apiKey = apiKey;
@@ -20,6 +55,8 @@ export class WindowsAgent {
     this.foregroundApp = null;
     this.currentGame = null;
     this.currentGameExe = null;
+    this.currentGameMeta = null;
+    this.gameSessionStartedAt = null;
     this.recentFrametimes = [];
     this.cachedGpu = null;
     this.lastCpuTicks = this._getCpuTicks();
@@ -35,6 +72,22 @@ export class WindowsAgent {
     this._pmHeaderIndices = null;
     this.lastPresentMonDataAt = null;
     this.lastPresentMonError = null;
+
+    // P0 Safety & Control Hardening
+    const isTestEnv = process.env.NODE_ENV === 'test' || process.env.NEXUS_TEST_MODE === 'true' || Boolean(process.env.NODE_TEST_CONTEXT);
+    this.dryRun = dryRun !== undefined ? Boolean(dryRun) : isTestEnv;
+    this.controlEnabled = Boolean(controlEnabled);
+    this.controlKillSwitch = false;
+    // P0 Preventive Suspension: remote LockWorkStation is strictly disabled by default
+    this.allowLockAction = Boolean(allowLockAction) && !this.dryRun;
+    this._executedCommands = new Map(); // commandId -> { result, executedAt }
+    this.actionAuditLog = [];
+
+    // Throttled native caches (keep CPU overhead minimal on PC-LUAN)
+    this._audioCache = { value: null, at: 0 };
+    this._mediaCache = { value: null, at: 0 };
+    this._captureCache = { value: null, at: 0 };
+    this._appsCache = { value: null, at: 0 };
   }
 
   _getCpuTicks() {
@@ -341,26 +394,23 @@ export class WindowsAgent {
   }
 
   /**
-   * Query Running Processes for Known Game Executables
+   * Query Running Processes for Known Game Executables (with Steam App ID & session stopwatch)
    */
   detectActiveGame() {
-    const knownGames = [
-      { name: 'Cyberpunk 2077', proc: 'Cyberpunk2077.exe' },
-      { name: 'Forza Horizon 5', proc: 'ForzaHorizon5.exe' },
-      { name: 'Assetto Corsa', proc: 'acs.exe' },
-      { name: 'Counter-Strike 2', proc: 'cs2.exe' },
-      { name: 'Elden Ring', proc: 'eldenring.exe' }
-    ];
-
-    if (os.platform() === 'win32') {
+    if (os.platform() === 'win32' && !this.dryRun) {
       try {
         const cmd = 'powershell -NoProfile -Command "Get-Process | Select-Object -ExpandProperty ProcessName"';
-        const stdout = execSync(cmd, { timeout: 2000, encoding: 'utf8' }).toLowerCase();
-        for (const g of knownGames) {
+        const stdout = execSync(cmd, { timeout: 2000, encoding: 'utf8', windowsHide: true }).toLowerCase();
+        const procs = new Set(stdout.split(/\r?\n/).map(s => s.trim()).filter(Boolean));
+        for (const g of GAME_CATALOG) {
           const baseName = g.proc.replace(/\.exe$/i, '').toLowerCase();
-          if (stdout.includes(baseName)) {
+          if (procs.has(baseName)) {
+            if (this.currentGame !== g.name) {
+              this.gameSessionStartedAt = new Date().toISOString();
+            }
             this.currentGame = g.name;
             this.currentGameExe = g.proc;
+            this.currentGameMeta = g;
             return g.name;
           }
         }
@@ -369,6 +419,8 @@ export class WindowsAgent {
 
     this.currentGame = null;
     this.currentGameExe = null;
+    this.currentGameMeta = null;
+    this.gameSessionStartedAt = null;
     return null;
   }
 
@@ -451,6 +503,39 @@ export class WindowsAgent {
     return null;
   }
 
+  _getCachedNativeTelemetry() {
+    if (this.dryRun || os.platform() !== 'win32') {
+      return {
+        audio: { available: false, volumePct: null, muted: null, outputDevice: null, micAvailable: false, micMuted: null, source: 'UNAVAILABLE' },
+        media: { available: false, sessions: [], activeSession: null, source: 'UNAVAILABLE' },
+        capture: { preferredProvider: 'NVIDIA_APP', nvidiaInstalled: false, overlayRunning: false, obsInstalled: false, hotkeys: {}, clipsCount: 0, clips: [], source: 'UNAVAILABLE' },
+        installedApps: []
+      };
+    }
+    const now = Date.now();
+    if (!this._audioCache.value || now - this._audioCache.at > 4000) {
+      this._audioCache = { value: getWindowsAudioState(), at: now };
+    }
+    if (!this._mediaCache.value || now - this._mediaCache.at > 4000) {
+      this._mediaCache = { value: getWindowsMediaSessions({ includeThumbnail: true }), at: now };
+    }
+    if (!this._captureCache.value || now - this._captureCache.at > 15000) {
+      this._captureCache = { value: getNvidiaCaptureTelemetry(), at: now };
+    }
+    if (!this._appsCache.value || now - this._appsCache.at > 30000) {
+      this._appsCache = {
+        value: discoverAllowlistedApps().map(({ _exe, _args, _protocol, _urlFallback, ...pub }) => pub),
+        at: now
+      };
+    }
+    return {
+      audio: this._audioCache.value,
+      media: this._mediaCache.value,
+      capture: this._captureCache.value,
+      installedApps: this._appsCache.value
+    };
+  }
+
   /**
    * Collect Live Workstation Telemetry
    * All unmonitored sensors strictly return null.
@@ -464,6 +549,7 @@ export class WindowsAgent {
     const activeGame = this.detectActiveGame();
     const gpuSensors = this._queryRealGpuSensors();
     const presentMonStats = this.capturePresentMonMetrics();
+    const native = this._getCachedNativeTelemetry();
 
     return {
       hostname: os.hostname(),
@@ -482,8 +568,19 @@ export class WindowsAgent {
       vramUsedMb: gpuSensors.vramUsedMb,
       vramTotalMb: gpuSensors.vramTotalMb,
       activeGame: activeGame || null,
+      activeGameMeta: this.currentGameMeta ? { ...this.currentGameMeta, sessionStartedAt: this.gameSessionStartedAt } : null,
       foregroundApp: this.foregroundApp || (activeGame ? activeGame : 'Desktop'),
       gamingTelemetry: presentMonStats,
+      audio: native.audio,
+      media: native.media,
+      capture: native.capture,
+      installedApps: native.installedApps,
+      controlCapabilities: {
+        controlEnabled: this.controlEnabled,
+        killSwitch: this.controlKillSwitch,
+        allowLockAction: this.allowLockAction,
+        outboundChannel: true
+      },
       uptimeSeconds: Math.round(os.uptime()),
       source: 'windows_agent_counters',
       updatedAt: new Date().toISOString()
@@ -600,6 +697,19 @@ export class WindowsAgent {
       if (res.ok) {
         this.connectionStatus = 'ONLINE';
         this.retryCount = 0;
+        // Outbound HTTPS Control Channel: process any authorized pending commands returned by Core API
+        try {
+          const hbBody = await res.json();
+          if (hbBody?.controlPolicy) {
+            this.controlKillSwitch = Boolean(hbBody.controlPolicy.killSwitch);
+          }
+          if (this.controlEnabled && !this.controlKillSwitch && Array.isArray(hbBody?.pendingCommands) && hbBody.pendingCommands.length > 0) {
+            for (const cmd of hbBody.pendingCommands) {
+              const execRes = this.executeCommandEnvelope(cmd);
+              await this.ackCommand(cmd.commandId, execRes);
+            }
+          }
+        } catch {}
         return true;
       }
       this.connectionStatus = 'DEGRADED';
@@ -614,88 +724,272 @@ export class WindowsAgent {
   }
 
   /**
+   * Acknowledge an outbound control command back to NEXUS Core API
+   */
+  async ackCommand(commandId, result) {
+    if (!this.nexusUrl || !this.apiKey || !commandId) return false;
+    try {
+      const res = await fetch(`${this.nexusUrl}/api/v1/devices/commands/${encodeURIComponent(commandId)}/ack`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Device-Key': this.apiKey,
+          'Authorization': `Bearer ${this.apiKey}`
+        },
+        body: JSON.stringify({
+          deviceId: this.deviceId,
+          commandId,
+          status: result?.success ? 'EXECUTED' : (result?.code === 'COMMAND_EXPIRED' ? 'EXPIRED' : 'REJECTED'),
+          result,
+          executedAt: new Date().toISOString()
+        })
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Execute a hardened command envelope with ID, TTL, idempotency, anti-replay, kill-switch & origin audit.
+   */
+  executeCommandEnvelope(envelope = {}) {
+    const {
+      commandId = null,
+      actionKey = '',
+      params = {},
+      issuedBy = 'unknown',
+      expiresAt = null,
+      confirmed = false
+    } = envelope;
+
+    const recordAudit = (status, res) => {
+      this.actionAuditLog.unshift({
+        commandId,
+        actionKey,
+        issuedBy,
+        status,
+        success: Boolean(res?.success),
+        code: res?.code || null,
+        message: res?.message || res?.error || null,
+        timestamp: new Date().toISOString()
+      });
+      if (this.actionAuditLog.length > 200) this.actionAuditLog.length = 200;
+      return res;
+    };
+
+    if (this.controlKillSwitch) {
+      return recordAudit('BLOCKED_KILL_SWITCH', {
+        success: false,
+        code: 'CONTROL_KILL_SWITCH_ACTIVE',
+        error: 'Controle remoto desativado pelo botão de emergência (Kill-Switch ativo)'
+      });
+    }
+
+    if (commandId && this._executedCommands.has(commandId)) {
+      const prev = this._executedCommands.get(commandId);
+      return recordAudit('REPLAY_IGNORED', {
+        ...prev.result,
+        replayed: true,
+        idempotent: true
+      });
+    }
+
+    if (expiresAt) {
+      const expMs = typeof expiresAt === 'number' ? expiresAt : new Date(expiresAt).getTime();
+      if (Number.isFinite(expMs) && Date.now() > expMs) {
+        return recordAudit('EXPIRED', {
+          success: false,
+          code: 'COMMAND_EXPIRED',
+          error: 'Comando expirado (TTL excedido) — descartado sem execução'
+        });
+      }
+    }
+
+    const res = this.executeAction(actionKey, { ...params, _confirmed: confirmed, _commandId: commandId });
+
+    if (commandId) {
+      this._executedCommands.set(commandId, { result: res, executedAt: Date.now() });
+      if (this._executedCommands.size > 500) {
+        const oldestKey = this._executedCommands.keys().next().value;
+        this._executedCommands.delete(oldestKey);
+      }
+    }
+
+    return recordAudit(res.success ? 'EXECUTED' : 'REJECTED', res);
+  }
+
+  /**
    * Execute Pre-Registered Allowlisted Actions
+   * P0 Safety:
+   * - In test / dryRun mode, NEVER invokes OS commands (LockWorkStation, SendKeys, Start-Process, Registry).
+   * - action.workstation.lock is preventively suspended by default (allowLockAction=false) and requires explicit confirmation.
    */
   executeAction(actionKey, params = {}) {
+    const isWinLive = os.platform() === 'win32' && !this.dryRun;
+
     switch (actionKey) {
-      case 'action.media.volume': {
+      case 'action.media.volume':
+      case 'action.audio.set_volume': {
         const level = typeof params.level === 'number' ? Math.max(0, Math.min(100, Math.round(params.level))) : 50;
-        if (os.platform() === 'win32') {
-          try {
-            const script = `
-              $w = New-Object -ComObject WScript.Shell;
-              if (${level} -eq 0) {
-                $w.SendKeys([char]173)
-              } else {
-                1..2 | ForEach-Object { $w.SendKeys([char]175) }
-              }
-            `;
-            execSync(`powershell -NoProfile -NonInteractive -Command "${script.replace(/\r?\n\s*/g, ' ')}"`, { timeout: 3000, stdio: 'ignore' });
-            return { success: true, message: `Volume adjusted to ${level}% via Windows audio interface`, level };
-          } catch (err) {
-            return { success: false, error: `Windows audio command failed: ${err.message}` };
+        if (isWinLive) {
+          const out = setWindowsAudio({ op: 'set_volume', level });
+          if (out.success) {
+            this._audioCache = { value: out.audio, at: Date.now() };
+            return { success: true, message: `Volume ajustado para ${level}% via Windows Core Audio`, level, audio: out.audio };
           }
+          return { success: false, error: out.error || 'Falha no Windows Core Audio' };
         }
-        return { success: true, message: `Volume adjusted to ${level}% (non-win32 host)`, level };
+        return { success: true, dryRun: this.dryRun, message: `Volume adjusted to ${level}% (${this.dryRun ? 'dry-run' : 'non-win32'})`, level };
       }
-      case 'action.media.play_pause': {
-        if (os.platform() === 'win32') {
-          try {
-            execSync('powershell -NoProfile -NonInteractive -Command "(New-Object -ComObject WScript.Shell).SendKeys([char]179)"', { timeout: 3000, stdio: 'ignore' });
-            return { success: true, message: 'Media playback toggled via Windows media interface' };
-          } catch (err) {
-            return { success: false, error: `Windows media command failed: ${err.message}` };
+
+      case 'action.audio.step_volume': {
+        const delta = typeof params.delta === 'number' ? Math.max(-25, Math.min(25, Math.round(params.delta))) : 5;
+        if (isWinLive) {
+          const out = setWindowsAudio({ op: 'step_volume', level: delta });
+          if (out.success) {
+            this._audioCache = { value: out.audio, at: Date.now() };
+            return { success: true, message: `Volume ajustado (${delta >= 0 ? '+' : ''}${delta}%) → ${out.audio?.volumePct ?? '?'}%`, audio: out.audio };
           }
+          return { success: false, error: out.error || 'Falha ao ajustar volume' };
         }
-        return { success: true, message: 'Media play/pause toggled (non-win32 host)' };
+        return { success: true, dryRun: this.dryRun, delta, message: `Volume stepped by ${delta}% (dry-run)` };
       }
-      case 'action.media.mute': {
-        if (os.platform() === 'win32') {
-          try {
-            execSync('powershell -NoProfile -NonInteractive -Command "(New-Object -ComObject WScript.Shell).SendKeys([char]173)"', { timeout: 3000, stdio: 'ignore' });
-            return { success: true, message: 'Audio mute toggled via Windows audio interface' };
-          } catch (err) {
-            return { success: false, error: `Windows mute command failed: ${err.message}` };
+
+      case 'action.media.mute':
+      case 'action.audio.mute': {
+        if (isWinLive) {
+          const op = typeof params.muted === 'boolean' ? 'set_mute' : 'toggle_mute';
+          const out = setWindowsAudio({ op, muted: params.muted });
+          if (out.success) {
+            this._audioCache = { value: out.audio, at: Date.now() };
+            return { success: true, message: `Áudio ${out.audio?.muted ? 'mutado' : 'ativo'} via Windows Core Audio`, audio: out.audio };
           }
+          return { success: false, error: out.error || 'Falha ao alternar mute' };
         }
-        return { success: true, message: 'Audio muted/unmuted (non-win32 host)' };
+        return { success: true, dryRun: this.dryRun, message: `Audio muted/unmuted (${this.dryRun ? 'dry-run' : 'non-win32'})` };
       }
+
+      case 'action.audio.mic_mute': {
+        if (isWinLive) {
+          const op = typeof params.muted === 'boolean' ? 'set_mic_mute' : 'toggle_mic_mute';
+          const out = setWindowsAudio({ op, muted: params.muted });
+          if (out.success) {
+            this._audioCache = { value: out.audio, at: Date.now() };
+            return { success: true, message: `Microfone ${out.audio?.micMuted ? 'mutado' : 'ativo'} via Windows Core Audio`, audio: out.audio };
+          }
+          return { success: false, error: out.error || 'Falha ao alternar microfone' };
+        }
+        return { success: true, dryRun: this.dryRun, message: `Microphone mute toggled (${this.dryRun ? 'dry-run' : 'non-win32'})` };
+      }
+
+      case 'action.media.play_pause':
+      case 'action.media.play':
+      case 'action.media.pause':
+      case 'action.media.next':
+      case 'action.media.previous':
+      case 'action.media.seek':
+      case 'action.media.shuffle':
+      case 'action.media.repeat': {
+        const op = actionKey.replace('action.media.', '');
+        if (isWinLive) {
+          const out = controlWindowsMediaSession({ op, sessionId: params.sessionId || null, positionSec: params.positionSec ?? null });
+          if (out.success) {
+            this._mediaCache = { value: getWindowsMediaSessions({ includeThumbnail: true }), at: Date.now() };
+            return { ...out, media: this._mediaCache.value };
+          }
+          return out;
+        }
+        return { success: true, dryRun: this.dryRun, op, message: `Media '${op}' executed (${this.dryRun ? 'dry-run' : 'non-win32'})` };
+      }
+
       case 'action.workstation.lock': {
+        // P0 Permanent Hardening: NEVER execute LockWorkStation in tests/dryRun or while preventively suspended!
+        if (this.dryRun) {
+          return {
+            success: false,
+            dryRun: true,
+            code: 'LOCK_FORBIDDEN_IN_TEST_MODE',
+            error: 'P0 Policy: LockWorkStation é estritamente proibido em testes automatizados e dry-run'
+          };
+        }
+        if (!this.allowLockAction) {
+          return {
+            success: false,
+            code: 'LOCK_ACTION_SUSPENDED_P0',
+            error: 'Ação de bloqueio remoto suspensa preventivamente (P0). Reabilite apenas após homologação física explícita pelo proprietário.'
+          };
+        }
+        if (params._confirmed !== true && params.confirmed !== true) {
+          return {
+            success: false,
+            code: 'EXPLICIT_CONFIRMATION_REQUIRED',
+            error: 'Confirmação explícita obrigatória para bloquear a estação de trabalho'
+          };
+        }
         if (os.platform() === 'win32') {
           try {
             execSync('rundll32.exe user32.dll,LockWorkStation', { timeout: 2000, stdio: 'ignore' });
-            return { success: true, message: 'Workstation session locked successfully via user32.dll' };
+            return { success: true, message: 'Workstation session locked via user32.dll (explicitly confirmed)' };
           } catch (err) {
             return { success: false, error: `Failed to lock workstation: ${err.message}` };
           }
         }
-        return { success: true, message: 'Workstation session locked (simulated on non-Windows host)' };
+        return { success: true, message: 'Workstation session locked (non-Windows host)' };
       }
+
       case 'action.app.launch': {
-        const allowedApps = ['vscode', 'antigravity', 'steam', 'discord', 'obs', 'terminal'];
-        const app = (params.app || '').toLowerCase();
-        if (!allowedApps.includes(app)) {
+        const app = String(params.app || '').toLowerCase().trim();
+        const allowedKeys = ['discord', 'spotify', 'steam', 'chrome', 'edge', 'vscode', 'antigravity', 'claude', 'chatgpt', 'terminal', 'nvidia_app', 'obs'];
+        if (!allowedKeys.includes(app)) {
           return { success: false, error: `App '${params.app}' is not in the execution allowlist` };
         }
-        const appMapping = {
-          vscode: 'code',
-          terminal: 'wt.exe',
-          steam: 'steam',
-          discord: 'discord',
-          obs: 'obs64.exe',
-          antigravity: 'antigravity'
-        };
-        const target = appMapping[app] || app;
-        if (os.platform() === 'win32') {
-          try {
-            execSync(`powershell -NoProfile -NonInteractive -Command "Start-Process '${target}' -ErrorAction SilentlyContinue"`, { timeout: 3000, stdio: 'ignore' });
-          } catch {}
+        if (isWinLive) {
+          const out = launchAllowlistedApp(app);
+          if (out.success) this.foregroundApp = app;
+          return out;
         }
         this.foregroundApp = app;
-        return { success: true, message: `Application '${app}' launched successfully via Windows process manager` };
+        return { success: true, dryRun: this.dryRun, app, message: `Application '${app}' launch validated (${this.dryRun ? 'dry-run' : 'non-win32'})` };
       }
-      case 'action.focus.toggle': {
+
+      case 'action.url.open': {
+        const urlStr = String(params.url || '').trim();
+        if (!urlStr.startsWith('https://')) {
+          return { success: false, error: 'Only authorized HTTPS URLs are permitted' };
+        }
+        if (isWinLive) {
+          return openAuthorizedHttpsUrl(urlStr);
+        }
+        return { success: true, dryRun: this.dryRun, url: urlStr, message: `Authorized HTTPS URL validated (dry-run)` };
+      }
+
+      case 'action.capture.record_toggle':
+      case 'action.capture.instant_replay':
+      case 'action.capture.screenshot':
+      case 'action.capture.overlay':
+      case 'action.capture.open_gallery': {
+        const mapAct = {
+          'action.capture.record_toggle': 'recordToggle',
+          'action.capture.instant_replay': 'instantReplaySave',
+          'action.capture.screenshot': 'screenshot',
+          'action.capture.overlay': 'overlayToggle',
+          'action.capture.open_gallery': 'open_gallery'
+        };
+        const logical = mapAct[actionKey];
+        if (this.dryRun) {
+          return { success: true, dryRun: true, state: 'DRY_RUN_VALIDATED', action: logical, message: `NVIDIA Capture '${logical}' validated (never starts recording in tests)` };
+        }
         if (os.platform() === 'win32') {
+          const out = triggerNvidiaCaptureAction(logical);
+          this._captureCache = { value: getNvidiaCaptureTelemetry(), at: Date.now() };
+          return { ...out, capture: this._captureCache.value };
+        }
+        return { success: false, state: 'UNAVAILABLE', error: 'NVIDIA Capture requires Windows host' };
+      }
+
+      case 'action.focus.toggle': {
+        if (isWinLive) {
           try {
             const script = `
               $path = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings';
@@ -705,7 +999,7 @@ export class WindowsAgent {
                 Set-ItemProperty -Path $path -Name 'NOC_GlobalSetting_Toast' -Value $newVal -ErrorAction SilentlyContinue;
               }
             `;
-            execSync(`powershell -NoProfile -NonInteractive -Command "${script.replace(/\r?\n\s*/g, ' ')}"`, { timeout: 3000, stdio: 'ignore' });
+            execSync(`powershell -NoProfile -NonInteractive -Command "${script.replace(/\r?\n\s*/g, ' ')}"`, { timeout: 3000, stdio: 'ignore', windowsHide: true });
             this.focusMode = !this.focusMode;
             return { success: true, message: `Focus mode set to ${this.focusMode ? 'ACTIVE' : 'INACTIVE'} via Windows Notification Manager` };
           } catch (err) {
@@ -713,8 +1007,9 @@ export class WindowsAgent {
           }
         }
         this.focusMode = !this.focusMode;
-        return { success: true, message: `Focus mode toggled to ${this.focusMode ? 'ACTIVE' : 'INACTIVE'}` };
+        return { success: true, dryRun: this.dryRun, message: `Focus mode toggled to ${this.focusMode ? 'ACTIVE' : 'INACTIVE'} (${this.dryRun ? 'dry-run' : 'non-win32'})` };
       }
+
       default:
         return { success: false, error: `Action '${actionKey}' is not implemented or not recognized in allowlist` };
     }

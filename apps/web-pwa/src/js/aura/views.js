@@ -7,6 +7,10 @@ import { icon } from './icons.js';
 import { PALETTE } from './charts.js';
 import { LivingInterfaceEngine } from './living-engine.js';
 import { renderIntegrationStudio } from './studio-integrations.js';
+import { renderUltimateNoc } from './ultimate-noc.js';
+import { renderUltimateControlDeck } from './ultimate-control.js';
+import { renderUltimateAiOffice } from './ultimate-ai-office.js';
+import { renderApplicationDetail, renderPersonalKanban } from './ultimate-apps-kanban.js';
 
 function esc(v) {
   return String(v ?? '').replace(/[&<>"']/g, c => ({
@@ -291,10 +295,25 @@ export const AuraViews = {
               <span class="aura-card-title">${icon('network', 15)} Rede UniFi SDN</span>
               ${sourcePill(netSrc)}
             </div>
-            <div class="aura-kpi-sm" id="exec-net-wan" style="margin-top:4px; color:${netSrc === 'LIVE_API' ? 'var(--aura-glacier)' : 'var(--aura-amber)'};">
-              ${net.metrics?.internetLatencyMs != null ? `${net.metrics.internetLatencyMs} ms WAN` : 'Aguardando API'}
-            </div>
-            <div class="aura-sub" style="margin-top:8px;">USG-3P · US-16-150W · AC LR · ${net.segments?.length ?? 5} VLANs</div>
+            ${(() => {
+              const nm = net.metrics || {};
+              const unifiAuth = Boolean(nm.authenticated || netSrc === 'LIVE_API');
+              const devOnline = nm.devicesOnline ?? (Array.isArray(net.devices) ? net.devices.filter(d => d.status === 'HEALTHY').length : null);
+              const devTotal = nm.devicesTotal ?? (Array.isArray(net.devices) ? net.devices.length : null);
+              const clientsTotal = nm.totalClients ?? nm.apClients ?? null;
+              const headline = unifiAuth
+                ? (nm.internetLatencyMs != null ? `UniFi conectado · ${nm.internetLatencyMs} ms WAN` : 'UniFi conectado · Latência WAN: N/D')
+                : (nm.connectionState === 'AUTH_FAILED' ? 'Falha de autenticação UniFi' : 'Aguardando configuração UniFi');
+              const devSummary = Array.isArray(net.devices) && net.devices.length > 0
+                ? `${devOnline}/${devTotal} equip · ${clientsTotal != null ? `${clientsTotal} clientes` : 'clientes N/D'} · ${Array.isArray(net.segments) ? net.segments.length : 'N/D'} VLANs`
+                : 'Controlador não autenticado';
+              return `
+                <div class="aura-kpi-sm" id="exec-net-wan" style="margin-top:4px; color:${unifiAuth ? 'var(--aura-glacier)' : 'var(--aura-amber)'};">
+                  ${esc(headline)}
+                </div>
+                <div class="aura-sub" id="exec-net-sub" style="margin-top:8px;">${esc(devSummary)}</div>
+              `;
+            })()}
           </div>
 
           <div class="aura-card interactive span-4" data-nav="incidents">
@@ -468,6 +487,27 @@ export const AuraViews = {
         const lt = stage.querySelector('#exec-apps-lat');
         if (lt) lt.textContent = `Latência média ${avgLat != null ? `${avgLat} ms` : 'N/D'} · ${apps.length - pubApps.length} em dev`;
       }
+
+      try {
+        const net = await api.get('/network', { signal });
+        if (net) {
+          const nm = net.metrics || {};
+          const unifiAuth = Boolean(nm.authenticated || net.telemetrySource === 'LIVE_API');
+          const wanEl = stage.querySelector('#exec-net-wan');
+          if (wanEl) {
+            wanEl.textContent = unifiAuth
+              ? (nm.internetLatencyMs != null ? `UniFi conectado · ${nm.internetLatencyMs} ms WAN` : 'UniFi conectado · Latência WAN: N/D')
+              : (nm.connectionState === 'AUTH_FAILED' ? 'Falha de autenticação UniFi' : 'Aguardando configuração UniFi');
+          }
+          const subEl = stage.querySelector('#exec-net-sub');
+          if (subEl && Array.isArray(net.devices) && net.devices.length > 0) {
+            const onlineC = nm.devicesOnline ?? net.devices.filter(d => d.status === 'HEALTHY').length;
+            const totalC = nm.devicesTotal ?? net.devices.length;
+            const clientsC = nm.totalClients ?? nm.apClients ?? null;
+            subEl.textContent = `${onlineC}/${totalC} equip · ${clientsC != null ? `${clientsC} clientes` : 'clientes N/D'} · ${Array.isArray(net.segments) ? net.segments.length : 'N/D'} VLANs`;
+          }
+        }
+      } catch {}
     }
   },
 
@@ -587,122 +627,24 @@ export const AuraViews = {
   },
 
   // ==========================================================================
-  // 3. NOC & NETWORK — Interactive UniFi Topology + Real Activity Links + VLAN Matrix
+  // 3. NOC & NETWORK — Full UniFi Network Intelligence (USG-3P, Switch 18-Port, AP AC LR, Real VLANs)
   // ==========================================================================
   noc: {
     title: 'NOC & Rede UniFi',
-    render: async (stage, { api, app }) => {
+    render: async (stage, { api, charts, app }) => {
       let net = {};
       try { net = await api.get('/network') || {}; } catch {}
-      const m = net.metrics || {};
-      const src = net.telemetrySource || m.source || 'UNAVAILABLE';
-      const isLiveApi = src === 'LIVE_API';
-      const segments = Array.isArray(net.segments) ? net.segments : [
-        { vlan: 1, name: 'Gerenciamento', status: 'DOCUMENTED' },
-        { vlan: 2, name: 'V_WIFI (iPad)', status: 'DOCUMENTED' },
-        { vlan: 3, name: 'V_CFTV', status: 'DOCUMENTED' },
-        { vlan: 4, name: 'V_LAB (NEXUS)', status: 'DOCUMENTED' },
-        { vlan: 5, name: 'V_STUDIO', status: 'DOCUMENTED' }
-      ];
-
-      const devices = [
-        { id: 'usg', name: 'FW-01 · USG-3P', role: 'Gateway / Firewall', metric: m.internetLatencyMs != null ? `WAN ${m.internetLatencyMs} ms` : 'Latência WAN N/D', color: PALETTE.iris },
-        { id: 'sw',  name: 'SW-01 · US-16-150W', role: 'Switch PoE Core', metric: m.switchPoEUsageWatts != null ? `PoE ${m.switchPoEUsageWatts}W` : 'PoE N/D (Aguardando API)', color: PALETTE.glacier },
-        { id: 'ap',  name: `AP-01 · ${m.apModel || 'AC LR'}`, role: 'Access Point Wi-Fi', metric: m.apClients != null ? `${m.apClients} Clientes` : 'Clientes N/D (Aguardando API)', color: PALETTE.jade }
-      ];
-
-      stage.innerHTML = `
-        <div class="aura-grid aura-view-enter">
-          <div class="aura-card hero-accent span-12">
-            <div class="aura-card-head">
-              <span class="aura-card-title">${icon('network', 16)} Topologia UniFi SDN · Equipamentos Reais</span>
-              <div style="display:flex; gap:8px; align-items:center;">
-                ${sourcePill(src)}
-                ${!isLiveApi && app.currentUser?.role === 'ADMIN' ? `<button type="button" class="aura-btn primary" id="noc-open-studio" style="min-height:34px; padding:0 12px; font-size:12px;">Configurar UniFi no Studio</button>` : ''}
-              </div>
-            </div>
-
-            <!-- SVG Backbone Link Layer (pulses ONLY when real LIVE_API traffic is active — never fake traffic!) -->
-            <svg viewBox="0 0 900 28" style="width:100%; height:24px; display:block; margin-bottom:-6px;" aria-hidden="true">
-              <line x1="150" y1="14" x2="450" y2="14" stroke="${isLiveApi ? PALETTE.glacier : 'rgba(244,246,255,0.16)'}" stroke-width="2" class="${isLiveApi ? 'noc-link-active' : ''}" />
-              <line x1="450" y1="14" x2="750" y2="14" stroke="${isLiveApi ? PALETTE.jade : 'rgba(244,246,255,0.16)'}" stroke-width="2" class="${isLiveApi ? 'noc-link-active' : ''}" />
-              <circle cx="150" cy="14" r="4" fill="${PALETTE.iris}" />
-              <circle cx="450" cy="14" r="4" fill="${PALETTE.glacier}" />
-              <circle cx="750" cy="14" r="4" fill="${PALETTE.jade}" />
-            </svg>
-
-            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:14px; position:relative; padding:8px 0;">
-              ${devices.map((d, idx) => `
-                <div class="aura-card interactive" data-net-idx="${idx}" style="border-color:${d.color}44;">
-                  <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
-                    <span style="width:10px;height:10px;border-radius:50%;background:${d.color};"></span>
-                    <span class="aura-sub">${esc(d.role)}</span>
-                  </div>
-                  <div style="font-size:16px; font-weight:700;">${esc(d.name)}</div>
-                  <div class="aura-sub aura-mono" id="noc-dev-metric-${idx}" style="margin-top:6px; color:${d.color};">${esc(d.metric)}</div>
-                </div>
-              `).join('')}
-            </div>
-          </div>
-
-          <div class="aura-card span-8">
-            <div class="aura-card-head">
-              <span class="aura-card-title">${icon('shield', 16)} Segmentação de VLANs</span>
-              <span class="aura-pill muted">${segments.length} Segmentos</span>
-            </div>
-            <table class="aura-table">
-              <thead><tr><th>VLAN</th><th>Segmento</th><th>Origem</th></tr></thead>
-              <tbody>
-                ${segments.map(s => `
-                  <tr>
-                    <td class="aura-mono">VLAN ${esc(s.vlan ?? s.id)}</td>
-                    <td style="font-weight:600;">${esc(s.name)}</td>
-                    <td>${sourcePill(isLiveApi ? 'LIVE_API' : 'HISTORICAL')}</td>
-                  </tr>
-                `).join('')}
-              </tbody>
-            </table>
-          </div>
-
-          <div class="aura-card span-4">
-            <div class="aura-card-head">
-              <span class="aura-card-title">${icon('activity', 16)} Estado do Controlador</span>
-              ${sourcePill(src)}
-            </div>
-            <div class="aura-list">
-              <div class="aura-list-row"><span>Latência WAN</span><span class="aura-mono" id="noc-wan-val">${m.internetLatencyMs != null ? `${m.internetLatencyMs} ms` : 'N/D'}</span></div>
-              <div class="aura-list-row"><span>PoE Switch</span><span class="aura-mono">${m.switchPoEUsageWatts != null ? `${m.switchPoEUsageWatts}W` : 'N/D'}</span></div>
-              <div class="aura-list-row"><span>Clientes Ativos</span><span class="aura-mono">${m.apClients != null ? m.apClients : 'N/D'}</span></div>
-            </div>
-            <div class="aura-sub" style="margin-top:12px;">${isLiveApi ? 'Sessão UniFi View-Only autenticada.' : 'Porta 8443 alcançável via probe. Cadastre a credencial View-Only no Integration Studio para desbloquear tráfego, PoE e clientes ao vivo.'}</div>
-          </div>
-        </div>
-      `;
-
-      stage.querySelector('#noc-open-studio')?.addEventListener('click', () => app.navigate('settings'));
-      stage.querySelectorAll('[data-net-idx]').forEach(el => {
-        el.addEventListener('click', () => {
-          const d = devices[Number(el.dataset.netIdx)];
-          app.openSheet({
-            title: d.name,
-            subtitle: d.role,
-            badgeHtml: sourcePill(src),
-            bodyHtml: `
-              <div class="aura-card"><div class="aura-sub">Métrica Atual</div><div class="aura-kpi-sm" style="margin-top:6px;">${esc(d.metric)}</div></div>
-              <div class="aura-sub">${isLiveApi ? 'Telemetria coletada em tempo real do UniFi Controller.' : 'Controlador alcançável na porta 8443 (LIVE_PROBE). Configure a conta View-Only nexus-monitor diretamente no Integration Studio (Configurações) sem editar .env.'}</div>
-            `
-          });
-        });
+      renderUltimateNoc(stage, net, {
+        charts,
+        onRefresh: () => app.navigate('noc')
       });
     },
-    updateInPlace: async (stage, { api, signal }) => {
+    updateInPlace: async (stage, { api, charts, signal }) => {
       try {
         const net = await api.get('/network', { signal });
-        const m = net?.metrics || {};
-        const wanEl = stage.querySelector('#noc-wan-val');
-        if (wanEl) wanEl.textContent = m.internetLatencyMs != null ? `${m.internetLatencyMs} ms` : 'N/D';
-        const d0 = stage.querySelector('#noc-dev-metric-0');
-        if (d0) d0.textContent = m.internetLatencyMs != null ? `WAN ${m.internetLatencyMs} ms` : 'Latência WAN N/D';
+        if (net && stage._nocTab === 'overview') {
+          renderUltimateNoc(stage, net, { charts, onRefresh: null });
+        }
       } catch {}
     }
   },
@@ -726,24 +668,35 @@ export const AuraViews = {
       const frametimes = Array.isArray(g.recentFrametimes) ? g.recentFrametimes : [];
       const hwHistory = Array.isArray(g.history) ? g.history : [];
 
+      const gameMeta = g.activeGameMeta || null;
+      const sessions = Array.isArray(g.sessions) ? g.sessions : [];
+      const catalog = Array.isArray(g.gameCatalog) ? g.gameCatalog : [];
+      const dynAccent = isPlaying && gameMeta?.accent ? gameMeta.accent : '#43C9EF';
+      const dynSec = isPlaying && gameMeta?.secondary ? gameMeta.secondary : '#8075F5';
+      const sessElapsedSec = isPlaying && gameMeta?.sessionStartedAt
+        ? Math.max(0, Math.floor((Date.now() - new Date(gameMeta.sessionStartedAt).getTime()) / 1000))
+        : null;
+
       stage.innerHTML = `
-        <div class="aura-grid aura-view-enter">
-          <!-- Hero Gaming Status Banner (Smoothly transitions between Gaming Active & Hardware Standby) -->
-          <div class="aura-card hero-accent span-12 ${isPlaying ? 'gaming-active-hero' : ''}" id="gam-hero-card">
+        <div class="aura-grid aura-view-enter" style="--gam-accent:${esc(dynAccent)}; --gam-sec:${esc(dynSec)};">
+          <!-- Hero Gaming Status Banner with Dynamic Game Theme Palette -->
+          <div class="aura-card hero-accent span-12 ${isPlaying ? 'gaming-active-hero' : ''}" id="gam-hero-card" style="${isPlaying ? `border-color:${esc(dynAccent)}66; background:linear-gradient(135deg, ${esc(dynAccent)}1E, ${esc(dynSec)}16, rgba(15,23,42,0.82));` : ''}">
             <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:14px;">
               <div>
-                <div style="display:flex; align-items:center; gap:10px;">
+                <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
                   <span class="aura-pill ${connected ? 'jade' : 'crimson'}" id="gam-conn-pill">${connected ? 'LIVE_AGENT · ONLINE' : 'OFFLINE'}</span>
-                  <span class="aura-pill ${isPlaying ? 'jade' : 'muted'}" id="gam-state-pill">${isPlaying ? `EM JOGO · ${esc(activeGame)}` : 'Sessão Ociosa · Monitoramento de Hardware'}</span>
+                  <span class="aura-pill ${isPlaying ? 'jade' : 'muted'}" id="gam-state-pill" style="${isPlaying ? `border-color:${esc(dynAccent)}; color:${esc(dynAccent)};` : ''}">${isPlaying ? `EM JOGO · ${esc(activeGame)}` : 'Sessão Ociosa · Monitoramento de Hardware'}</span>
+                  ${isPlaying && gameMeta?.steamAppId ? `<span class="aura-pill muted aura-mono">Steam #${gameMeta.steamAppId}</span>` : ''}
+                  ${sessElapsedSec != null ? `<span class="aura-pill iris aura-mono" id="gam-stopwatch">⏱ ${fmtUptime(sessElapsedSec)}</span>` : ''}
                 </div>
-                <div style="font-size:20px; font-weight:700; margin-top:8px;">${esc(gpu.model || 'Workstation PC-LUAN')}</div>
+                <div style="font-size:20px; font-weight:700; margin-top:8px;">${isPlaying ? `${esc(activeGame)} · ` : ''}${esc(gpu.model || 'Workstation PC-LUAN')}</div>
                 <div class="aura-sub">${esc((cpu.model || 'CPU N/D').trim())} · ${cpu.cores ?? 'N/D'}C / ${cpu.threads ?? 'N/D'}T · ${ram.totalGb != null ? `${ram.totalGb} GB RAM` : 'RAM N/D'}</div>
               </div>
 
               <div style="display:flex; gap:18px; align-items:baseline;">
                 <div style="text-align:right;">
                   <div class="aura-sub">FPS Instantâneo</div>
-                  <div class="aura-hero-clock" id="gam-fps-now" style="font-size:${isPlaying ? '56px' : '44px'}; transition:font-size 320ms var(--ease-out-expo), color 320ms ease; color:${isPlaying ? 'var(--aura-jade)' : 'var(--aura-muted)'};">${isPlaying && g.fpsCurrent != null ? g.fpsCurrent : 'N/D'}</div>
+                  <div class="aura-hero-clock" id="gam-fps-now" style="font-size:${isPlaying ? '56px' : '44px'}; transition:font-size 320ms var(--ease-out-expo), color 320ms ease; color:${isPlaying ? esc(dynAccent) : 'var(--aura-muted)'};">${isPlaying && g.fpsCurrent != null ? g.fpsCurrent : 'N/D'}</div>
                 </div>
                 <div style="display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--aura-muted);" class="aura-mono">
                   <span>Média: <strong id="gam-fps-avg" style="color:var(--aura-pearl);">${isPlaying && g.fpsAvg ? `${g.fpsAvg} FPS` : 'N/D'}</strong></span>
@@ -787,6 +740,36 @@ export const AuraViews = {
               <span class="aura-pill ${isPlaying ? 'jade' : 'glacier'}" id="gam-chart-pill">${isPlaying ? `${frametimes.length} frames reais` : `${hwHistory.length} amostra(s) LIVE_AGENT`}</span>
             </div>
             <div id="gam-main-chart" class="aura-chart-lg" style="height:165px; width:100%;"></div>
+          </div>
+
+          <!-- Dynamic Theme Catalog & Authentic PostgreSQL Gaming Sessions History -->
+          <div class="aura-card span-5">
+            <div class="aura-card-head"><span class="aura-card-title">Catálogo Dynamic Theme</span><span class="aura-pill muted">${catalog.length} títulos</span></div>
+            <div style="display:flex; flex-wrap:wrap; gap:6px;">
+              ${catalog.map(c => `<span class="aura-pill" style="border-color:${esc(c.accent)}55; color:${esc(c.accent)}; background:${esc(c.accent)}14; font-size:11px;">${esc(c.name)}${c.steamAppId ? ` · #${c.steamAppId}` : ''}</span>`).join('')}
+            </div>
+            <div class="aura-sub" style="margin-top:10px;">Paleta e órbitas adaptam-se automaticamente quando o executável real é detectado pelo Windows Agent + PresentMon 2.6.1.</div>
+          </div>
+
+          <div class="aura-card span-7">
+            <div class="aura-card-head"><span class="aura-card-title">Histórico Real de Sessões (PostgreSQL)</span><span class="aura-pill glacier">${sessions.length} sessão(ões)</span></div>
+            ${sessions.length > 0 ? `
+              <table class="aura-table">
+                <thead><tr><th>Jogo</th><th>Duração</th><th>FPS Méd</th><th>1% Low</th><th>Stutters</th><th>GPU Máx</th></tr></thead>
+                <tbody>
+                  ${sessions.slice(0, 6).map(s => `
+                    <tr>
+                      <td style="font-weight:600;">${esc(s.gameName)}</td>
+                      <td class="aura-mono">${fmtUptime(s.durationSec)}</td>
+                      <td class="aura-mono">${s.fpsAvg ?? 'N/D'}</td>
+                      <td class="aura-mono">${s.fps1PctLow ?? 'N/D'}</td>
+                      <td class="aura-mono">${s.stutterCount ?? 0}</td>
+                      <td class="aura-mono">${s.gpuTempMaxC != null ? `${s.gpuTempMaxC}°C` : 'N/D'}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            ` : '<div class="aura-sub" style="padding:14px 0;">Nenhuma sessão de jogo finalizada registrada ainda — sessões reais (CS2, Cyberpunk 2077, etc.) são gravadas automaticamente no PostgreSQL ao encerrar o jogo.</div>'}
           </div>
         </div>
       `;
@@ -976,22 +959,22 @@ export const AuraViews = {
         stage.querySelectorAll('#apps-filter .aura-seg-btn').forEach(b => b.addEventListener('click', () => { filterStage = b.dataset.f; paint(); }));
         stage.querySelectorAll('#apps-view-mode .aura-seg-btn').forEach(b => b.addEventListener('click', () => { viewMode = b.dataset.m; paint(); }));
         stage.querySelectorAll('[data-app-i]').forEach(el => {
-          el.addEventListener('click', () => {
+          el.addEventListener('click', async () => {
             const a = filtered[Number(el.dataset.appI)];
-            app.openSheet({
-              title: a.name,
-              subtitle: a.url || 'Endpoint monitorado',
-              badgeHtml: `<span class="aura-pill ${a.status === 'HEALTHY' ? 'jade' : 'amber'}">${esc(a.status)}</span>`,
-              bodyHtml: `
-                <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-                  <div class="aura-card" style="padding:14px;"><div class="aura-sub">Latência</div><div class="aura-kpi-sm" style="margin-top:4px;">${a.latencyMs != null ? `${a.latencyMs} ms` : 'N/D'}</div></div>
-                  <div class="aura-card" style="padding:14px;"><div class="aura-sub">HTTP Status</div><div class="aura-kpi-sm" style="margin-top:4px;">${esc(a.httpCode ?? 'N/D')}</div></div>
-                  <div class="aura-card" style="padding:14px;"><div class="aura-sub">Validade TLS</div><div class="aura-kpi-sm" style="margin-top:4px;">${a.tlsExpiryDays != null ? `${a.tlsExpiryDays} dias` : 'N/D'}</div></div>
-                  <div class="aura-card" style="padding:14px;"><div class="aura-sub">Disponibilidade Observada</div><div class="aura-kpi-sm" style="margin-top:4px;">${a.uptimePct != null ? `${a.uptimePct}%` : 'N/D'}</div></div>
-                </div>
-                <div class="aura-sub">Estágio: ${esc(a.serviceStage || 'PUBLISHED')} · Probes: ${a.totalChecks ?? 0} · Última checagem: ${esc(a.lastCheckAt ? new Date(a.lastCheckAt).toLocaleString('pt-BR') : 'N/D')}</div>
-              `
-            });
+            if (!a) return;
+            const loadDetail = async (range = '24h') => {
+              stage.innerHTML = `<div class="aura-card" style="padding:28px; text-align:center;" class="aura-sub">Carregando inteligência individual de ${esc(a.name)} (${range})...</div>`;
+              let det = null;
+              try { det = await api.get(`/applications/${encodeURIComponent(a.id)}/details?range=${encodeURIComponent(range)}`); } catch {}
+              renderApplicationDetail(stage, det || { application: a, metrics: {}, series: {} }, {
+                range,
+                charts: app.charts,
+                onRangeChange: (nextRange) => loadDetail(nextRange),
+                onBack: () => paint(),
+                onNavigate: (v) => app.navigate(v)
+              });
+            };
+            loadDetail('24h');
           });
         });
       };
@@ -1000,7 +983,7 @@ export const AuraViews = {
   },
 
   // ==========================================================================
-  // 6. DEVOPS COMMAND (Fixed Contract: consumes real pipelines & dora from /devops)
+  // 6. DEVOPS COMMAND — GitHub ALL Auto-Discovery & Honest CI vs DORA Separation
   // ==========================================================================
   devops: {
     title: 'DevOps Command',
@@ -1013,81 +996,108 @@ export const AuraViews = {
       const discoveredCount = d.discoveredReposCount ?? (Array.isArray(d.repositories) ? d.repositories.length : 0);
       const isAllMode = d.repoMode === 'ALL';
       const dora = d.dora || {};
+      const ci = dora.ciMetrics || {};
+      const alerts = Array.isArray(ci.failureAlerts) ? ci.failureAlerts : [];
 
-      stage.innerHTML = `
-        <div class="aura-grid aura-view-enter">
-          <div class="aura-card hero-accent span-12">
-            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
-              <div>
-                <div style="font-size:18px; font-weight:700;">GitHub Actions & Métricas DORA</div>
-                <div class="aura-sub" style="margin-top:3px;">${configured ? `Conectado via API GitHub · Escopo ${isAllMode ? 'ALL (Auto-Descoberta de Públicos, Privados e Futuros)' : 'Projetos Selecionados'} · Rate limit: ${d.rateLimitRemaining ?? 'N/D'}` : 'Integração aguardando PAT fine-grained read-only. Zero pipelines ou métricas DORA sintéticas.'}</div>
-              </div>
-              <div style="display:flex; gap:8px; align-items:center;">
-                ${configured ? `<span class="aura-pill ${isAllMode ? 'jade' : 'iris'}">${isAllMode ? `ALL · ${discoveredCount} REPOS` : `${discoveredCount} REPOS`}</span>` : ''}
-                ${sourcePill(src)}
-                ${app.currentUser?.role === 'ADMIN' ? `<button type="button" class="aura-btn primary" id="devops-open-studio" style="min-height:36px; font-size:12px;">${configured ? 'Gerenciar no Studio' : 'Configurar GitHub no Studio'}</button>` : ''}
+      let catFilter = 'ALL'; // ALL | PRODUCTION | DEVELOPMENT | DEPENDABOT
+      let searchRepo = '';
+
+      const paint = () => {
+        const shown = pipelines.filter(w => {
+          if (catFilter !== 'ALL' && (w.category || 'DEVELOPMENT') !== catFilter) return false;
+          if (searchRepo) {
+            const q = searchRepo.toLowerCase();
+            if (!String(w.repository || w.repo || '').toLowerCase().includes(q) && !String(w.workflow || '').toLowerCase().includes(q)) return false;
+          }
+          return true;
+        });
+
+        stage.innerHTML = `
+          <div class="aura-grid aura-view-enter">
+            <div class="aura-card hero-accent span-12">
+              <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+                <div>
+                  <div style="font-size:18px; font-weight:700;">GitHub Actions · Pipelines Reais & Qualidade de CI</div>
+                  <div class="aura-sub" style="margin-top:3px;">${configured ? `Conectado via API GitHub · Escopo ${isAllMode ? 'ALL (Auto-Descoberta Públicos, Privados e Futuros)' : 'Projetos Selecionados'} · Rate limit: ${d.rateLimitRemaining ?? 'N/D'}` : 'Integração aguardando PAT fine-grained read-only. Zero pipelines sintéticas.'}</div>
+                </div>
+                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                  ${configured ? `<span class="aura-pill ${isAllMode ? 'jade' : 'iris'}">${isAllMode ? `ALL · ${discoveredCount} REPOS` : `${discoveredCount} REPOS`}</span>` : ''}
+                  ${sourcePill(src)}
+                  ${app.currentUser?.role === 'ADMIN' ? `<button type="button" class="aura-btn primary" id="devops-open-studio" style="min-height:36px; font-size:12px;">${configured ? 'Gerenciar no Studio' : 'Configurar GitHub no Studio'}</button>` : ''}
+                </div>
               </div>
             </div>
-          </div>
 
-          <div class="aura-card elevated span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Repositórios</span>${sourcePill(src)}</div><div class="aura-kpi">${discoveredCount}</div><div class="aura-sub">${pipelines.length} run(s) recentes</div></div>
-          <div class="aura-card span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Deploy Freq</span><span class="aura-pill muted">DORA</span></div><div class="aura-kpi-sm">${esc(dora.deploymentFrequency ?? 'N/D')}</div><div class="aura-sub">Amostra real</div></div>
-          <div class="aura-card span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Failure Rate</span><span class="aura-pill muted">DORA</span></div><div class="aura-kpi-sm">${esc(dora.changeFailureRate ?? 'N/D')}</div><div class="aura-sub">CI Runs reais</div></div>
-          <div class="aura-card span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Lead Time</span><span class="aura-pill muted">DORA</span></div><div class="aura-kpi-sm">${esc(dora.leadTime ?? 'N/D')}</div><div class="aura-sub">Sem valores sintéticos</div></div>
+            ${alerts.length > 0 ? `
+              <div class="aura-card span-12" style="padding:12px 16px; border-color:rgba(251,113,133,0.45); background:rgba(251,113,133,0.08);">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                  <div><strong>Alertas de Falha de CI (${alerts.length}):</strong> ${alerts.slice(0, 3).map(a => `${esc(a.repository)} (${esc(a.category)})`).join(' · ')}</div>
+                  <span class="aura-pill crimson">ATENÇÃO CI</span>
+                </div>
+              </div>
+            ` : ''}
 
-          <div class="aura-card span-12">
-            <div class="aura-card-head"><span class="aura-card-title">${icon('devops', 16)} Pipelines GitHub Actions</span>${sourcePill(src)}</div>
-            <table class="aura-table">
-              <thead><tr><th>Repositório</th><th>Branch</th><th>Workflow</th><th>Status</th><th>Atualizado</th></tr></thead>
-              <tbody>
-                ${pipelines.length > 0 ? pipelines.map(w => `
-                  <tr>
-                    <td style="font-weight:600;">${esc(w.repo || w.repository || w.name)}</td>
-                    <td class="aura-mono">${esc(w.branch || w.head_branch || 'N/D')}</td>
-                    <td>${esc(w.workflow || w.name || 'CI')}</td>
-                    <td><span class="aura-pill ${(w.conclusion === 'success' || w.status === 'SUCCESS') ? 'jade' : 'amber'}">${esc((w.conclusion || w.status || 'N/D').toUpperCase())}</span></td>
-                    <td class="aura-sub">${esc(w.updatedAt ? new Date(w.updatedAt).toLocaleString('pt-BR') : 'N/D')}</td>
-                  </tr>
-                `).join('') : `<tr><td colspan="5" class="aura-sub" style="text-align:center; padding:24px;">Nenhum PAT GitHub configurado. Cadastre um token fine-grained read-only diretamente em <strong>Configurações → Integration Studio</strong> (hot-reload imediato).</td></tr>`}
-              </tbody>
-            </table>
+            <div class="aura-card elevated span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Repositórios Autorizados</span>${sourcePill(src)}</div><div class="aura-kpi">${discoveredCount}</div><div class="aura-sub">${pipelines.length} run(s) de CI observados</div></div>
+            <div class="aura-card span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Taxa de Sucesso CI</span><span class="aura-pill glacier">CI</span></div><div class="aura-kpi">${ci.ciSuccessRatePct != null ? `${ci.ciSuccessRatePct}%` : 'N/D'}</div><div class="aura-sub">${ci.succeededRuns ?? 0} OK · ${ci.failedRuns ?? 0} falhas</div></div>
+            <div class="aura-card span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Duração Média CI</span><span class="aura-pill iris">CI</span></div><div class="aura-kpi">${ci.avgDurationSec != null ? `${ci.avgDurationSec}s` : 'N/D'}</div><div class="aura-sub">Prod ${ci.byCategory?.PRODUCTION ?? 0} · Dev ${ci.byCategory?.DEVELOPMENT ?? 0} · Bot ${ci.byCategory?.DEPENDABOT ?? 0}</div></div>
+            <div class="aura-card span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Métricas DORA</span><span class="aura-pill muted">UNAVAILABLE</span></div><div class="aura-kpi-sm">N/D</div><div class="aura-sub">CI ≠ Deployments · Sem DORA sintético</div></div>
+
+            <div class="aura-card span-12">
+              <div class="aura-card-head" style="flex-wrap:wrap; gap:10px;">
+                <span class="aura-card-title">${icon('devops', 16)} Pipelines GitHub Actions (${shown.length})</span>
+                <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                  <div class="aura-segmented">
+                    ${[
+                      ['ALL', `Todos (${pipelines.length})`],
+                      ['PRODUCTION', `Produção (${ci.byCategory?.PRODUCTION ?? 0})`],
+                      ['DEVELOPMENT', `Dev (${ci.byCategory?.DEVELOPMENT ?? 0})`],
+                      ['DEPENDABOT', `Dependabot (${ci.byCategory?.DEPENDABOT ?? 0})`]
+                    ].map(([k, lbl]) => `<button type="button" data-dev-cat="${k}" class="${catFilter === k ? 'active' : ''}">${lbl}</button>`).join('')}
+                  </div>
+                  <input id="dev-search" class="aura-input" placeholder="Filtrar repo/workflow..." value="${esc(searchRepo)}" style="width:180px; padding:6px 10px;">
+                </div>
+              </div>
+              <table class="aura-table">
+                <thead><tr><th>Repositório</th><th>Categoria</th><th>Branch</th><th>Workflow</th><th>Status</th><th>Atualizado</th></tr></thead>
+                <tbody>
+                  ${shown.length > 0 ? shown.map(w => `
+                    <tr>
+                      <td style="font-weight:600;">
+                        ${w.htmlUrl ? `<a href="${esc(w.htmlUrl)}" target="_blank" rel="noopener" style="color:var(--aura-glacier); text-decoration:none;">${esc(w.repository || w.repo || w.name)}</a>` : esc(w.repository || w.repo || w.name)}
+                        ${w.private ? '<span class="aura-pill muted" style="font-size:9px; margin-left:4px;">PRIV</span>' : ''}
+                      </td>
+                      <td><span class="aura-pill ${w.category === 'PRODUCTION' ? 'jade' : (w.category === 'DEPENDABOT' ? 'amber' : 'iris')}">${esc(w.category || 'DEV')}</span></td>
+                      <td class="aura-mono">${esc(w.branch || w.head_branch || 'N/D')}</td>
+                      <td>${esc(w.workflow || w.name || 'CI')}</td>
+                      <td><span class="aura-pill ${(w.conclusion === 'success' || w.status === 'SUCCESS') ? 'jade' : ((w.conclusion === 'failure' || w.status === 'FAILURE') ? 'crimson' : 'amber')}">${esc((w.conclusion || w.status || 'N/D').toUpperCase())}</span></td>
+                      <td class="aura-sub">${esc(w.updatedAt ? new Date(w.updatedAt).toLocaleString('pt-BR') : 'N/D')}</td>
+                    </tr>
+                  `).join('') : `<tr><td colspan="6" class="aura-sub" style="text-align:center; padding:24px;">${configured ? 'Nenhuma execução de CI corresponde ao filtro selecionado.' : 'Nenhum PAT GitHub configurado. Cadastre em Configurações → Integration Studio.'}</td></tr>`}
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
-      `;
-      stage.querySelector('#devops-open-studio')?.addEventListener('click', () => app.navigate('settings'));
+        `;
+        stage.querySelector('#devops-open-studio')?.addEventListener('click', () => app.navigate('settings'));
+        stage.querySelectorAll('[data-dev-cat]').forEach(b => b.addEventListener('click', () => { catFilter = b.dataset.devCat; paint(); }));
+        stage.querySelector('#dev-search')?.addEventListener('input', (e) => { searchRepo = e.target.value; paint(); });
+      };
+      paint();
     }
   },
 
   // ==========================================================================
-  // 7. AI COMMAND CENTER
+  // 7. AI OFFICE — Animated Lightweight SVG/CSS Multi-Agent Virtual Office
   // ==========================================================================
   ai: {
-    title: 'AI Command Center',
-    render: async (stage, { api }) => {
-      let data = { agents: [], status: 'STANDBY', source: 'UNAVAILABLE' };
-      try { data = await api.get('/ai') || data; } catch {}
-      const agents = Array.isArray(data.agents) ? data.agents : [];
-      stage.innerHTML = `
-        <div class="aura-grid aura-view-enter">
-          <div class="aura-card hero-accent span-12">
-            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
-              <div>
-                <div style="font-size:18px; font-weight:700;">Supervisão de Agentes & Automações IA</div>
-                <div class="aura-sub" style="margin-top:3px;">Modo honesto em produção: nenhum agente simulado. Execuções autônomas destrutivas permanecem bloqueadas.</div>
-              </div>
-              ${sourcePill(data.source)}
-            </div>
-          </div>
-          <div class="aura-card elevated span-4"><div class="aura-card-head"><span class="aura-card-title">${icon('ai', 16)} Orquestrador</span>${sourcePill(data.source)}</div><div class="aura-kpi" style="color:var(--aura-iris);">${esc(data.status || 'STANDBY')}</div><div class="aura-sub">Pronto para heartbeats reais</div></div>
-          <div class="aura-card span-4"><div class="aura-card-head"><span class="aura-card-title">Agentes Conectados</span></div><div class="aura-kpi">${agents.length}</div><div class="aura-sub">Ativos via protocolo /ai/events</div></div>
-          <div class="aura-card span-4"><div class="aura-card-head"><span class="aura-card-title">Taxa de Sucesso</span></div><div class="aura-kpi">${esc(data.successRate ?? 'N/D')}</div><div class="aura-sub">Sem métricas inventadas</div></div>
-          <div class="aura-card span-12">
-            <div class="aura-card-head"><span class="aura-card-title">Inventário de Agentes</span><span class="aura-pill muted">${agents.length} Conectado(s)</span></div>
-            ${agents.length > 0 ? `<div class="aura-list">${agents.map(a => `<div class="aura-list-row"><span style="font-weight:600;">${esc(a.name || a.id)}</span><span class="aura-pill jade">${esc(a.status)}</span></div>`).join('')}</div>`
-            : `<div class="aura-sub" style="padding:24px; text-align:center;">STANDBY — Nenhum agente de IA externo conectado no momento. Eventos reais enviados via <code>POST /api/v1/ai/events</code> aparecerão aqui automaticamente.</div>`}
-          </div>
-        </div>
-      `;
+    title: 'AI Office',
+    render: async (stage, { api, app }) => {
+      let data = { providers: [], officeAgents: [], recentEvents: [], stats: {} };
+      try { data = await api.get('/ai/office') || data; } catch {}
+      renderUltimateAiOffice(stage, data, {
+        onNavigate: (v) => app.navigate(v),
+        onRefresh: () => app.navigate('ai')
+      });
     }
   },
 
@@ -1312,43 +1322,24 @@ export const AuraViews = {
   },
 
   // ==========================================================================
-  // 12. STREAM DECK
+  // 12. CONTROL DECK — Stream Deck, Core Audio, GSMTC Now Playing, NVIDIA Capture & Discord
   // ==========================================================================
   deck: {
-    title: 'Stream Deck',
-    render: async (stage, { api }) => {
-      const actions = [
-        { key: 'action.media.mute', label: 'Silenciar Áudio', desc: 'Media' },
-        { key: 'action.focus.toggle', label: 'Modo Foco', desc: 'Contexto' },
-        { key: 'action.workstation.lock', label: 'Bloquear PC', desc: 'Workstation' },
-        { key: 'action.app.launch', label: 'Abrir Steam', desc: 'Gaming' }
-      ];
-      stage.innerHTML = `
-        <div class="aura-grid aura-view-enter">
-          <div class="aura-card span-12">
-            <div class="aura-card-head">
-              <span class="aura-card-title">${icon('deck', 16)} Superfície Tátil de Comandos</span>
-              <span class="aura-pill amber">READ-ONLY ATIVO (HTTP 403)</span>
-            </div>
-            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:12px;">
-              ${actions.map(a => `
-                <button type="button" class="aura-card interactive" data-deck-key="${esc(a.key)}" style="align-items:flex-start; text-align:left; min-height:102px;">
-                  <div class="aura-sub">${esc(a.desc)}</div>
-                  <div style="font-size:15px; font-weight:700; margin-top:6px;">${esc(a.label)}</div>
-                  <div class="aura-sub" style="margin-top:auto; font-size:11px; color:var(--aura-amber);">Bloqueado em Read-Only</div>
-                </button>
-              `).join('')}
-            </div>
-            <div id="deck-feedback" class="aura-sub" style="margin-top:12px; color:var(--aura-amber);"></div>
-          </div>
-        </div>
-      `;
-      stage.querySelectorAll('[data-deck-key]').forEach(btn => {
-        btn.addEventListener('click', async () => {
-          const r = await api.executeAction(btn.dataset.deckKey, {});
-          const fb = stage.querySelector('#deck-feedback');
-          if (fb) fb.textContent = r?.error || 'Ação bloqueada pela política read-only de produção (HTTP 403).';
-        });
+    title: 'Control Deck & Mídia',
+    render: async (stage, { api, app }) => {
+      const [deckData, controlState, discordData] = await Promise.all([
+        api.get('/streamdeck').catch(() => ({ pages: [] })),
+        api.get('/control/state').catch(() => ({})),
+        api.get('/discord').catch(() => ({}))
+      ]);
+      renderUltimateControlDeck(stage, {
+        deckData,
+        controlState,
+        discordData,
+        userRole: app.currentUser?.role || 'VIEWER',
+        api,
+        onRefresh: () => app.navigate('deck'),
+        onNavigate: (v) => app.navigate(v)
       });
     }
   },
@@ -1437,36 +1428,21 @@ export const AuraViews = {
   },
 
   // ==========================================================================
-  // 15. PERSONAL CENTER
+  // 15. PERSONAL WORKSPACE — Trello-Style Kanban & Notes Persisted in PostgreSQL 16
   // ==========================================================================
   personal: {
-    title: 'Espaço Pessoal',
-    render: async (stage) => {
-      const notes = (() => { try { return localStorage.getItem('nexus_scratchpad') || ''; } catch { return ''; } })();
-      stage.innerHTML = `
-        <div class="aura-grid aura-view-enter">
-          <div class="aura-card hero-accent span-12">
-            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
-              <div>
-                <div class="aura-hero-greeting" style="font-size:22px;">${greetingPt()}</div>
-                <div class="aura-sub" style="margin-top:3px;">${datePt()} · Bloco de notas local e conectores pessoais</div>
-              </div>
-              <span class="aura-pill glacier" id="notes-save-pill">Salvo localmente</span>
-            </div>
-          </div>
-          <div class="aura-card span-6"><div class="aura-card-head"><span class="aura-card-title">Ambiente Físico</span><span class="aura-pill muted">UNAVAILABLE</span></div><div class="aura-kpi-sm">N/D</div><div class="aura-sub">Nenhum sensor ambiental IoT pareado</div></div>
-          <div class="aura-card span-6"><div class="aura-card-head"><span class="aura-card-title">Agenda Externa</span><span class="aura-pill muted">UNAVAILABLE</span></div><div class="aura-kpi-sm">N/D</div><div class="aura-sub">Conector de calendário não vinculado</div></div>
-          <div class="aura-card span-12">
-            <div class="aura-card-head"><span class="aura-card-title">${icon('personal', 16)} Notas Rápidas (Autosave Local)</span></div>
-            <textarea id="aura-notes" style="width:100%; height:190px; background:rgba(9,12,22,0.55); border:1px solid var(--aura-border); border-radius:14px; color:var(--aura-pearl); padding:14px; font-family:var(--font-family); font-size:14px; resize:none; outline:none;" placeholder="Toque para registrar notas rápidas...">${esc(notes)}</textarea>
-          </div>
-        </div>
-      `;
-      stage.querySelector('#aura-notes')?.addEventListener('input', e => {
-        try { localStorage.setItem('nexus_scratchpad', e.target.value); } catch {}
-        const pill = stage.querySelector('#notes-save-pill');
-        if (pill) pill.textContent = `Salvo às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
-      });
+    title: 'Personal Workspace · Kanban',
+    render: async (stage, { api, app }) => {
+      const loadKanban = async (boardId = null) => {
+        const qs = boardId ? `?boardId=${encodeURIComponent(boardId)}` : '';
+        const data = await api.get(`/personal/kanban${qs}`).catch(() => ({ boards: [], cards: [], notes: '' }));
+        renderPersonalKanban(stage, data, {
+          api,
+          canWrite: app.currentUser?.role === 'ADMIN' || app.currentUser?.role === 'OPERATOR',
+          onReload: (nextBoardId) => loadKanban(nextBoardId)
+        });
+      };
+      await loadKanban(stage._kbBoardId || null);
     }
   },
 

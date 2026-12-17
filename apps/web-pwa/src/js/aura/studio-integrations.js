@@ -74,6 +74,24 @@ const CATEGORY_META = {
     desc: 'Configure destino externo autorizado (SFTP, S3, B2, REST) com validação antes de qualquer prune.',
     endpointPlaceholder: 'sftp:backup@nas.local:/backups/nexus-restic',
     secretLabel: 'Senha de Criptografia Restic (write-only)'
+  },
+  DISCORD: {
+    label: 'Discord',
+    badge: 'OFFICIAL API',
+    iconKey: 'deck',
+    accent: 'iris',
+    desc: 'Integração autorizada com Discord (Bot oficial com permissões mínimas ou Modo Local Windows). Zero self-bots ou tokens pessoais.',
+    endpointPlaceholder: 'https://discord.com/api/v10',
+    secretLabel: 'Bot Token Oficial Discord (opcional em LOCAL_ONLY · write-only)'
+  },
+  AI_PROVIDER: {
+    label: 'AI Providers',
+    badge: 'AI OFFICE',
+    iconKey: 'ai',
+    accent: 'glacier',
+    desc: 'Cadastre Claude Code, Antigravity, OpenAI Codex, ChatGPT ou agentes customizados para o AI Office via eventos/hooks assinados.',
+    endpointPlaceholder: 'hook://nexus/ai-events',
+    secretLabel: 'Chave de Ingestão X-AI-Provider-Key (write-only)'
   }
 };
 
@@ -278,6 +296,28 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
           <div class="aura-list-row"><span>Retenção</span><span class="aura-mono">${b.retentionDaily ?? 7}d / ${b.retentionWeekly ?? 4}w / ${b.retentionMonthly ?? 6}m</span></div>
         </div>
       `;
+    } else if (activeCat === 'DISCORD') {
+      const dc = eff.discord || {};
+      liveSummaryHtml = `
+        <div class="aura-list">
+          <div class="aura-list-row"><span>Modo Autorizado</span><span class="aura-mono">${esc(dc.mode || 'LOCAL_ONLY')}</span></div>
+          <div class="aura-list-row"><span>Estado · Token Bot</span><span>${statusPill(dc.lastStatus || 'UNCONFIGURED')} <span class="aura-pill ${dc.hasSecret ? 'jade' : 'muted'}">${dc.hasSecret ? 'BOT SALVO' : 'LOCAL ONLY'}</span></span></div>
+          <div class="aura-list-row"><span>Compliance</span><span class="aura-sub">Zero self-bots · Zero gravação de chamadas</span></div>
+        </div>
+      `;
+    } else if (activeCat === 'AI_PROVIDER') {
+      const aps = Array.isArray(eff.aiProviders) ? eff.aiProviders : [];
+      liveSummaryHtml = `
+        <div class="aura-list">
+          ${aps.length ? aps.map(p => `
+            <div class="aura-list-row">
+              <div><strong>${esc(p.name)}</strong> <span class="aura-pill iris">${esc(p.provider)}</span></div>
+              <div>${statusPill(p.lastStatus || 'READY_FOR_EVENTS')}</div>
+            </div>
+          `).join('') : '<div class="aura-sub">Nenhum AI Provider cadastrado. Cadastre Claude Code, Antigravity, OpenAI Codex ou ChatGPT ao lado para ativar o AI Office.</div>'}
+          <div class="aura-list-row"><span>Endpoint de Ingestão</span><span class="aura-mono" style="font-size:11px;">POST /api/v1/ai/events (Header X-AI-Provider-Key)</span></div>
+        </div>
+      `;
     }
 
     // Dynamic form per category — uses in-memory draft when present so TLS discovery/banner updates NEVER wipe inputs!
@@ -405,6 +445,43 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
           <input type="checkbox" id="is-auth-dest" ${authDest ? 'checked' : ''}>
           <span>Confirmo que este destino externo está autorizado para backups Restic (obrigatório antes de prune).</span>
         </label>
+      `;
+    } else if (activeCat === 'DISCORD') {
+      const modeVal = d?.discordMode !== undefined ? d.discordMode : (curCfg.mode || 'LOCAL_ONLY');
+      extraFieldsHtml = `
+        <div>
+          <label class="aura-sub" style="display:block; margin-bottom:4px;">Modo de Integração Oficial</label>
+          <select id="is-discord-mode" class="aura-input">
+            <option value="LOCAL_ONLY" ${modeVal === 'LOCAL_ONLY' ? 'selected' : ''}>LOCAL_ONLY (Abrir app + Mute Mic via Core Audio — sem token)</option>
+            <option value="BOT_API" ${modeVal === 'BOT_API' ? 'selected' : ''}>BOT_API (Bot Oficial Discord com permissões mínimas)</option>
+          </select>
+        </div>
+      `;
+    } else if (activeCat === 'AI_PROVIDER') {
+      const provVal = d?.aiProvider !== undefined ? d.aiProvider : (curCfg.provider || 'CLAUDE_CODE');
+      const wsVal = d?.aiWorkspace !== undefined ? d.aiWorkspace : (curCfg.workspace || 'ipad-viewer');
+      const methVal = d?.aiMethod !== undefined ? d.aiMethod : (curCfg.method || 'WEBHOOK_EVENTS');
+      extraFieldsHtml = `
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+          <div>
+            <label class="aura-sub" style="display:block; margin-bottom:4px;">Provedor de IA</label>
+            <select id="is-ai-provider" class="aura-input">
+              ${['CLAUDE_CODE', 'ANTIGRAVITY', 'OPENAI_CODEX', 'CHATGPT', 'CUSTOM'].map(p => `<option value="${p}" ${provVal === p ? 'selected' : ''}>${p}</option>`).join('')}
+            </select>
+          </div>
+          <div>
+            <label class="aura-sub" style="display:block; margin-bottom:4px;">Método de Telemetria</label>
+            <select id="is-ai-method" class="aura-input">
+              <option value="WEBHOOK_EVENTS" ${methVal === 'WEBHOOK_EVENTS' ? 'selected' : ''}>Eventos / Webhooks (/api/v1/ai/events)</option>
+              <option value="HOOKS" ${methVal === 'HOOKS' ? 'selected' : ''}>Hooks Locais Autorizados</option>
+              <option value="HTTPS_POLL" ${methVal === 'HTTPS_POLL' ? 'selected' : ''}>Endpoint HTTPS Autorizado</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label class="aura-sub" style="display:block; margin-bottom:4px;">Workspace / Projeto Padrão</label>
+          <input id="is-ai-workspace" class="aura-input" placeholder="ex.: ipad-viewer" value="${esc(wsVal)}">
+        </div>
       `;
     }
 
@@ -705,6 +782,13 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
         config.retentionWeekly = Number(container.querySelector('#is-ret-w')?.value || 4);
         config.retentionMonthly = Number(container.querySelector('#is-ret-m')?.value || 6);
         config.authorizedDest = Boolean(container.querySelector('#is-auth-dest')?.checked);
+      } else if (activeCat === 'DISCORD') {
+        config.mode = container.querySelector('#is-discord-mode')?.value || 'LOCAL_ONLY';
+      } else if (activeCat === 'AI_PROVIDER') {
+        config.provider = container.querySelector('#is-ai-provider')?.value || 'CLAUDE_CODE';
+        config.method = container.querySelector('#is-ai-method')?.value || 'WEBHOOK_EVENTS';
+        config.workspace = container.querySelector('#is-ai-workspace')?.value?.trim() || null;
+        config.privacyMetadataOnly = true;
       }
 
       const payload = { id: editingId || undefined, type: activeCat, name, endpoint, enabled: true, config };

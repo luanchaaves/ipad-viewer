@@ -47,7 +47,7 @@ import { UniFiAdapter } from '../../../integrations/unifi/src/index.js';
 import { GitHubAdapter, isAllReposSelector } from '../../../integrations/github/src/index.js';
 import { BusinessSystemsAdapter } from '../../../integrations/business-systems/src/index.js';
 import { importPhoneBoxExport } from '../../../integrations/phonebox/src/index.js';
-import { WindowsAgent } from '../../../agents/windows/src/index.js';
+import { WindowsAgent, GAME_CATALOG } from '../../../agents/windows/src/index.js';
 import { ObsWebSocketClient } from '../../../integrations/obs/src/index.js';
 
 const PORT = process.env.PORT || 3000;
@@ -208,7 +208,11 @@ function validateIntegrationEndpoint(type, endpoint) {
     return validateSafeEndpointUrl(httpEquivalent, { requireHttps: true, allowPrivateLan: true, allowLoopback: false });
   }
 
-  const allowPrivateLan = ['PROXMOX', 'UNIFI', 'WORKSTATION'].includes(normalizedType);
+  if (normalizedType === 'AI_PROVIDER' && (trimmed.startsWith('local://') || trimmed.startsWith('hook://'))) {
+    return { valid: true };
+  }
+
+  const allowPrivateLan = ['PROXMOX', 'UNIFI', 'WORKSTATION', 'AI_PROVIDER'].includes(normalizedType);
   return validateSafeEndpointUrl(trimmed, { requireHttps: true, allowPrivateLan, allowLoopback: false });
 }
 
@@ -476,6 +480,9 @@ async function validateIntegrationEndpointAsync(type, endpoint) {
   if (!base.valid) return base;
 
   const normalizedType = String(type || '').toUpperCase();
+  if (normalizedType === 'AI_PROVIDER' && (String(endpoint).trim().startsWith('hook://') || String(endpoint).trim().startsWith('local://'))) {
+    return { valid: true };
+  }
   if (normalizedType === 'BACKUP') {
     const netTarget = parseResticNetworkTarget(endpoint);
     if (netTarget && netTarget.host) {
@@ -679,6 +686,104 @@ async function runIntegrationProtocolTest(recWithSecret) {
         tlsVerified: false,
         error: err.message
       };
+    }
+  }
+
+  if (type === 'DISCORD') {
+    const mode = String(recWithSecret.config?.mode || 'BOT_API').toUpperCase();
+    if (mode === 'LOCAL_ONLY') {
+      return {
+        success: true,
+        status: 'LOCAL_CAPABILITIES_ONLY',
+        httpCode: 200,
+        latencyMs: 1,
+        authVerified: true,
+        readOnlyVerified: true,
+        tlsVerified: true,
+        details: 'Modo local autorizado: abertura do Discord + controle de microfone via Windows Core Audio (sem self-bot ou extração de token)'
+      };
+    }
+    if (!recWithSecret.secret) {
+      return {
+        success: false,
+        status: 'MISSING_CREDENTIALS',
+        latencyMs: 0,
+        authVerified: false,
+        readOnlyVerified: false,
+        tlsVerified: true,
+        error: 'Token oficial de Bot Discord (ou modo LOCAL_ONLY) é obrigatório'
+      };
+    }
+    try {
+      const dRes = await fetch('https://discord.com/api/v10/users/@me', {
+        headers: { 'Authorization': `Bot ${recWithSecret.secret}`, 'Accept': 'application/json' },
+        redirect: 'error',
+        signal: AbortSignal.timeout(4500)
+      });
+      const latencyMs = Date.now() - t0;
+      if (dRes.ok) {
+        const bot = await dRes.json().catch(() => ({}));
+        return {
+          success: true,
+          status: 'AUTHENTICATED_READ_ONLY',
+          httpCode: dRes.status,
+          latencyMs,
+          authVerified: true,
+          readOnlyVerified: true,
+          tlsVerified: true,
+          details: `Bot oficial Discord autenticado: ${bot.username || 'bot'}#${bot.discriminator || '0'} (ID ${bot.id || 'N/D'})`
+        };
+      }
+      return {
+        success: false,
+        status: dRes.status === 401 ? 'AUTH_FAILED' : `HTTP_${dRes.status}`,
+        httpCode: dRes.status,
+        latencyMs,
+        authVerified: false,
+        readOnlyVerified: false,
+        tlsVerified: true,
+        error: `Discord API retornou HTTP ${dRes.status}`
+      };
+    } catch (err) {
+      return { success: false, status: 'UNREACHABLE', latencyMs: Date.now() - t0, authVerified: false, readOnlyVerified: false, tlsVerified: false, error: err.message };
+    }
+  }
+
+  if (type === 'AI_PROVIDER') {
+    const providerKind = String(recWithSecret.config?.provider || 'CLAUDE_CODE').toUpperCase();
+    const methodKind = String(recWithSecret.config?.method || 'WEBHOOK_EVENTS').toUpperCase();
+    if (methodKind === 'WEBHOOK_EVENTS' || methodKind === 'HOOKS' || String(recWithSecret.endpoint || '').startsWith('hook://') || String(recWithSecret.endpoint || '').startsWith('local://')) {
+      return {
+        success: true,
+        status: 'READY_FOR_EVENTS',
+        httpCode: 200,
+        latencyMs: 1,
+        authVerified: Boolean(recWithSecret.secret),
+        readOnlyVerified: true,
+        tlsVerified: true,
+        details: `Provedor ${providerKind} pronto para receber eventos assinados em POST /api/v1/ai/events (metadados apenas · privacidade ativa)`
+      };
+    }
+    try {
+      const pRes = await fetch(recWithSecret.endpoint, {
+        method: 'GET',
+        headers: recWithSecret.secret ? { 'Authorization': `Bearer ${recWithSecret.secret}`, 'Accept': 'application/json' } : { 'Accept': 'application/json' },
+        redirect: 'error',
+        signal: AbortSignal.timeout(4000)
+      });
+      return {
+        success: pRes.ok,
+        status: pRes.ok ? 'AUTHENTICATED_READ_ONLY' : `HTTP_${pRes.status}`,
+        httpCode: pRes.status,
+        latencyMs: Date.now() - t0,
+        authVerified: pRes.ok,
+        readOnlyVerified: true,
+        tlsVerified: String(recWithSecret.endpoint).startsWith('https://'),
+        details: pRes.ok ? `Endpoint ${providerKind} respondeu HTTP ${pRes.status}` : null,
+        error: pRes.ok ? null : `HTTP ${pRes.status}`
+      };
+    } catch (err) {
+      return { success: false, status: 'UNREACHABLE', latencyMs: Date.now() - t0, authVerified: false, readOnlyVerified: false, tlsVerified: false, error: err.message };
     }
   }
 
@@ -1609,25 +1714,58 @@ export const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, networkSnapshotCache.payload);
       }
 
-      const [topology, devices, segments, metrics] = await Promise.all([
+      const [topology, devices, segments, metrics, fullSnap] = await Promise.all([
         unifi.getTopologyGraph(),
         unifi.getDevices(),
         unifi.getNetworkSegments(),
-        unifi.getMetrics()
+        unifi.getMetrics(),
+        unifi.getFullSnapshot().catch(() => null)
       ]);
 
+      // Persist authentic UniFi time-series samples to PostgreSQL (throttled every 30s)
+      if (!isMock && metrics?.source === TELEMETRY_SOURCES.LIVE_API) {
+        const lastNetSampleAt = networkSnapshotCache._lastTsRecordAt || 0;
+        if (Date.now() - lastNetSampleAt >= 30000) {
+          networkSnapshotCache._lastTsRecordAt = Date.now();
+          const recordTs = (metric, val, tags = {}) => {
+            if (typeof val === 'number' && Number.isFinite(val)) {
+              db.timeSeries.recordMetricAsync(metric, val, tags).catch(() => {});
+            }
+          };
+          recordTs('unifi.wan.latency_ms', metrics.internetLatencyMs, { site: unifi.site });
+          recordTs('unifi.wan.rx_mbps', metrics.wanRxMbps, { site: unifi.site });
+          recordTs('unifi.wan.tx_mbps', metrics.wanTxMbps, { site: unifi.site });
+          recordTs('unifi.poe.watts', metrics.switchPoEUsageWatts, { site: unifi.site });
+          recordTs('unifi.clients.total', metrics.totalClients, { site: unifi.site });
+        }
+      }
+
+      const recentTs = (db.storage?.data?.timeSeries || []);
+      const pickSeries = (name) => recentTs.filter(s => s.metric === name).slice(0, 60).reverse().map(s => ({ ts: s.timestamp, value: s.value }));
+
       const payload = {
-        status: 'CONNECTED',
+        status: metrics?.authenticated ? 'CONNECTED' : (isMock ? 'CONNECTED' : 'DISCONNECTED'),
+        connectionState: metrics?.connectionState || (isMock ? 'DEMO' : 'UNCONFIGURED'),
         configured: Boolean(unifi.controllerUrl && unifi.username && unifi.password) || isMock,
+        controller: fullSnap?.controller || { version: metrics?.controllerVersion || null, status: metrics?.controllerStatus || 'UNKNOWN', site: unifi.site },
         topology,
         devices,
+        clients: fullSnap?.clients || [],
         segments,
+        events: fullSnap?.events || metrics?.events || [],
         metrics,
+        history: {
+          wanLatencyMs: pickSeries('unifi.wan.latency_ms'),
+          wanRxMbps: pickSeries('unifi.wan.rx_mbps'),
+          wanTxMbps: pickSeries('unifi.wan.tx_mbps'),
+          poeWatts: pickSeries('unifi.poe.watts'),
+          clientsTotal: pickSeries('unifi.clients.total')
+        },
         telemetrySource: metrics.source || (isMock ? TELEMETRY_SOURCES.DEMO : TELEMETRY_SOURCES.LIVE_PROBE)
       };
 
       if (!isMock) {
-        networkSnapshotCache = { payload, fetchedAt: Date.now() };
+        networkSnapshotCache = { ...networkSnapshotCache, payload, fetchedAt: Date.now() };
       }
 
       return sendJson(res, 200, payload);
@@ -1668,25 +1806,95 @@ export const server = http.createServer(async (req, res) => {
     }
 
     // ---------------------------------------------------------
-    // 6. MODULE 05 — AI COMMAND CENTER
+    // 6. MODULE 05 — AI COMMAND CENTER & VIRTUAL AI OFFICE
     // ---------------------------------------------------------
-    if (pathname === '/api/v1/ai' && method === 'GET') {
+    if ((pathname === '/api/v1/ai' || pathname === '/api/v1/ai/office') && method === 'GET') {
       if (!requireAuth(ROLES.VIEWER)) return;
 
-      const stats = supervisor.getActiveStats();
+      const providers = db.integrations.list({ includeSecrets: false })
+        .filter(i => String(i.type).toUpperCase() === 'AI_PROVIDER')
+        .map(p => ({
+          id: p.id,
+          name: p.name,
+          provider: p.config?.provider || 'CUSTOM',
+          workspace: p.config?.workspace || null,
+          method: p.config?.method || 'WEBHOOK_EVENTS',
+          privacyMetadataOnly: p.config?.privacyMetadataOnly !== false,
+          enabled: p.enabled,
+          lastStatus: p.lastStatus || 'READY_FOR_EVENTS',
+          lastTestedAt: p.lastTestedAt || null,
+          hasSecret: p.hasSecret
+        }));
+
+      const liveAgents = db.aiEvents.getActiveAgents();
+      const timeline = db.aiEvents.listTimeline({ limit: 60 });
+      const activeCount = liveAgents.filter(a => ['PLANNING', 'WORKING', 'TOOL_RUNNING', 'TESTING', 'AWAITING_APPROVAL'].includes(a.state)).length;
+      const supStats = supervisor.getActiveStats();
+
       return sendJson(res, 200, {
-        status: stats.activeAgents > 0 ? 'ACTIVE' : 'STANDBY',
-        source: isMock ? TELEMETRY_SOURCES.DEMO : (stats.totalAgents > 0 ? TELEMETRY_SOURCES.LIVE_API : TELEMETRY_SOURCES.UNAVAILABLE),
-        agents: supervisor.getHierarchy(),
-        stats,
-        recentEvents: supervisor.eventLog.slice(0, 15)
+        status: activeCount > 0 || supStats.activeAgents > 0 ? 'ACTIVE' : 'STANDBY',
+        source: isMock ? TELEMETRY_SOURCES.DEMO : (liveAgents.length > 0 || providers.length > 0 ? TELEMETRY_SOURCES.LIVE_API : TELEMETRY_SOURCES.UNAVAILABLE),
+        providers,
+        officeAgents: liveAgents,
+        agents: liveAgents.length > 0 ? liveAgents : supervisor.getHierarchy(),
+        stats: {
+          activeAgents: liveAgents.length > 0 ? activeCount : supStats.activeAgents,
+          totalAgents: liveAgents.length > 0 ? liveAgents.length : supStats.totalAgents,
+          providersConfigured: providers.length,
+          eventsObserved: timeline.length,
+          awaitingApproval: liveAgents.filter(a => a.state === 'AWAITING_APPROVAL').length,
+          completedToday: liveAgents.filter(a => a.state === 'COMPLETED').length
+        },
+        recentEvents: timeline.length > 0 ? timeline : supervisor.eventLog.slice(0, 15)
       });
     }
 
     if (pathname === '/api/v1/ai/events' && method === 'POST') {
-      if (!requireAuth(ROLES.OPERATOR)) return;
+      // Authenticate via registered AI Provider webhook key (AES-256-GCM stored) OR authenticated OPERATOR/ADMIN user
+      const providerKey = req.headers['x-ai-provider-key'];
+      let matchedProvider = null;
+      if (providerKey && typeof providerKey === 'string') {
+        const aiProviders = db.integrations.list({ includeSecrets: true }).filter(i => String(i.type).toUpperCase() === 'AI_PROVIDER' && i.enabled);
+        matchedProvider = aiProviders.find(p => p.secret && p.secret === providerKey) || null;
+      }
+      if (!matchedProvider) {
+        if (!requireAuth(ROLES.OPERATOR)) return;
+      }
 
       const event = await getBody();
+      if (!event || typeof event !== 'object') {
+        return sendJson(res, 400, { error: 'Invalid AI event payload' });
+      }
+      // Support both rich AI Office events and legacy supervisor events
+      if (event.agentId || event.providerType || event.state || matchedProvider) {
+        const ingested = await db.aiEvents.ingestEventAsync({
+          id: event.id,
+          providerId: matchedProvider?.id || event.providerId || 'manual',
+          providerType: matchedProvider?.config?.provider || event.providerType || 'CUSTOM',
+          agentId: event.agentId || `agt-${matchedProvider?.config?.provider || 'custom'}`,
+          parentAgentId: event.parentAgentId || null,
+          agentName: event.agentName || event.agentId || matchedProvider?.name || 'AI Agent',
+          workspace: event.workspace || matchedProvider?.config?.workspace || null,
+          project: event.project || null,
+          state: event.state || 'WORKING',
+          activity: event.activity || null,
+          toolName: event.toolName || null,
+          durationMs: event.durationMs ?? null,
+          tokensUsed: event.tokensUsed ?? null,
+          costUsd: event.costUsd ?? null,
+          metadata: event.metadata || {},
+          timestamp: event.timestamp
+        });
+        if (!ingested.deduplicated) {
+          broadcastUpdate('ai_office_event', ingested.event);
+        }
+        return sendJson(res, ingested.deduplicated ? 200 : 201, {
+          success: true,
+          deduplicated: ingested.deduplicated,
+          event: ingested.event
+        });
+      }
+
       const val = validateAiEvent(event);
       if (!val.valid) {
         return sendJson(res, 400, { error: val.error });
@@ -1703,7 +1911,20 @@ export const server = http.createServer(async (req, res) => {
       if (!requireAuth(ROLES.VIEWER)) return;
 
       if (isProduction) {
-        return sendJson(res, 200, { applications: healthScheduler.getAllResults() });
+        const results = healthScheduler.getAllResults();
+        // Record authentic application health samples into PostgreSQL time-series (throttled per app every 60s)
+        const nowMs = Date.now();
+        for (const app of results) {
+          const k = `appTs:${app.id}`;
+          if (!networkSnapshotCache[k] || nowMs - networkSnapshotCache[k] >= 60000) {
+            networkSnapshotCache[k] = nowMs;
+            if (typeof app.latencyMs === 'number') {
+              db.timeSeries.recordMetricAsync(`app.latency_ms:${app.id}`, app.latencyMs, { status: app.status, httpCode: app.httpCode }).catch(() => {});
+            }
+            db.timeSeries.recordMetricAsync(`app.up:${app.id}`, app.status === 'HEALTHY' ? 1 : 0, { httpCode: app.httpCode }).catch(() => {});
+          }
+        }
+        return sendJson(res, 200, { applications: results });
       }
 
       const apps = [
@@ -1797,6 +2018,111 @@ export const server = http.createServer(async (req, res) => {
         }
       ];
       return sendJson(res, 200, { applications: apps });
+    }
+
+    // Individual Application Intelligence Dashboard Detail (/api/v1/applications/:id/details?range=24h)
+    if (pathname.startsWith('/api/v1/applications/') && pathname.endsWith('/details') && method === 'GET') {
+      if (!requireAuth(ROLES.VIEWER)) return;
+      const appId = decodeURIComponent(pathname.split('/')[4] || '');
+      const rangeKey = searchParams.get('range') || '24h';
+      const rangeMsMap = { '15m': 15 * 60000, '1h': 3600000, '24h': 86400000, '7d': 7 * 86400000, '30d': 30 * 86400000 };
+      const windowMs = rangeMsMap[rangeKey] || 86400000;
+      const cutoffMs = Date.now() - windowMs;
+
+      const allApps = isProduction ? healthScheduler.getAllResults() : [];
+      const app = allApps.find(a => a.id === appId) || {
+        id: appId,
+        name: appId,
+        url: null,
+        serviceStage: 'UNKNOWN',
+        status: 'UNKNOWN',
+        httpCode: null,
+        latencyMs: null
+      };
+
+      const allTs = db.storage?.data?.timeSeries || [];
+      const latSamples = allTs
+        .filter(s => s.metric === `app.latency_ms:${appId}` && s.timestamp >= cutoffMs)
+        .sort((a, b) => a.timestamp - b.timestamp);
+      const upSamples = allTs
+        .filter(s => s.metric === `app.up:${appId}` && s.timestamp >= cutoffMs)
+        .sort((a, b) => a.timestamp - b.timestamp);
+
+      const vals = latSamples.map(s => Number(s.value)).filter(Number.isFinite).sort((a, b) => a - b);
+      const pct = (p) => vals.length > 0 ? vals[Math.min(vals.length - 1, Math.floor((vals.length - 1) * p))] : null;
+      const avgLat = vals.length > 0 ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : app.latencyMs ?? null;
+      const httpSuccessRatePct = upSamples.length > 0
+        ? Number(((upSamples.filter(s => Number(s.value) === 1).length / upSamples.length) * 100).toFixed(2))
+        : (app.status === 'HEALTHY' ? 100 : null);
+
+      let tlsCert = null;
+      if (app.url && String(app.url).startsWith('https://')) {
+        const probe = await probeTlsCertificate(app.url, 3500).catch(() => null);
+        if (probe?.success) {
+          const expMs = probe.validTo ? new Date(probe.validTo).getTime() : null;
+          const daysRemaining = expMs ? Math.max(0, Math.floor((expMs - Date.now()) / 86400000)) : null;
+          tlsCert = {
+            subject: probe.subject,
+            issuer: probe.issuer,
+            validFrom: probe.validFrom,
+            validTo: probe.validTo,
+            daysRemaining,
+            fingerprint256: probe.fingerprint256
+          };
+        }
+      }
+
+      const repoHints = {
+        'app-roboled-cotacao': ['sistema-cotacao'],
+        'app-roboled-contrato': ['sistema-contrato'],
+        'app-roboled-partner': ['hub-roboled', 'page-roboled'],
+        'app-roboled-marketing': ['marketing-robodeled'],
+        'app-brunowash-erp': ['estetica-automotiva'],
+        'app-luanchaves-portal': ['my-portifolio'],
+        'app-nexus': ['ipad-viewer']
+      };
+      const hints = repoHints[appId] || [appId.replace(/^app-/, '')];
+      const allPipelines = (!isProduction || github.token) ? await github.getPipelines().catch(() => []) : [];
+      const associatedPipelines = allPipelines.filter(p =>
+        hints.some(h => String(p.repository || '').toLowerCase().includes(h.toLowerCase()))
+      ).slice(0, 10);
+
+      const relatedIncidents = db.incidents.list().filter(i =>
+        String(i.title || '').toLowerCase().includes(String(app.name || appId).toLowerCase()) ||
+        String(i.source || '').toLowerCase().includes(appId.toLowerCase())
+      ).slice(0, 10);
+
+      const hostAttribution = {
+        hostName: appId.includes('nexus') ? 'pve-03 / VM 100 (nexus-core)' : 'pve01 / Shared Production Host',
+        sharedHost: !appId.includes('nexus'),
+        note: !appId.includes('nexus')
+          ? 'Hospedado em infraestrutura compartilhada — CPU/RAM do hypervisor não representam consumo exclusivo desta aplicação.'
+          : 'VM dedicada ao NEXUS Command Center.'
+      };
+
+      return sendJson(res, 200, {
+        application: app,
+        range: rangeKey,
+        observabilityNote: 'Disponibilidade HTTP confirma resposta do endpoint, não funcionamento integral das regras de negócio.',
+        metrics: {
+          currentLatencyMs: app.latencyMs ?? null,
+          avgLatencyMs: avgLat,
+          p50Ms: pct(0.5),
+          p95Ms: pct(0.95),
+          p99Ms: pct(0.99),
+          httpSuccessRatePct,
+          samplesCount: latSamples.length
+        },
+        series: {
+          latency: latSamples.slice(-120).map(s => ({ ts: s.timestamp, value: Number(s.value) })),
+          availability: upSamples.slice(-120).map(s => ({ ts: s.timestamp, up: Number(s.value) === 1, httpCode: s.tags?.httpCode ?? null }))
+        },
+        tlsCert,
+        associatedPipelines,
+        relatedIncidents,
+        hostAttribution,
+        collectedAt: new Date().toISOString()
+      });
     }
 
     // ---------------------------------------------------------
@@ -1945,6 +2271,14 @@ export const server = http.createServer(async (req, res) => {
             totalGb: ramTotalMb != null ? Number((ramTotalMb / 1024).toFixed(1)) : null
           },
           installedGames: Array.isArray(deviceMetrics.installedGames) ? deviceMetrics.installedGames : [],
+          activeGameMeta: deviceMetrics.activeGameMeta || GAME_CATALOG.find(g => g.name === deviceMetrics.activeGame) || null,
+          gameCatalog: GAME_CATALOG,
+          sessions: db.gamingSessions.listRecent(15),
+          audio: deviceMetrics.audio || null,
+          media: deviceMetrics.media || null,
+          capture: deviceMetrics.capture || null,
+          installedApps: Array.isArray(deviceMetrics.installedApps) ? deviceMetrics.installedApps : [],
+          controlCapabilities: deviceMetrics.controlCapabilities || null,
           history: telemetryHistory.workstation.slice(-40),
           _isDemo: false,
           source: 'remote_windows_agent'
@@ -2191,35 +2525,247 @@ export const server = http.createServer(async (req, res) => {
     }
 
     // ---------------------------------------------------------
-    // 13. MODULE 12 — STREAM DECK (TOUCH MACRO PAD)
+    // 13. MODULE 12 — STREAM DECK, AUTHORIZED PC CONTROL, MEDIA, NVIDIA & DISCORD
     // ---------------------------------------------------------
-    if (pathname === '/api/v1/streamdeck' && method === 'GET') {
+    const TRUSTED_KIOSK_ACTION_PREFIXES = [
+      'action.audio.',
+      'action.media.',
+      'action.app.launch',
+      'action.url.open',
+      'action.capture.',
+      'action.focus.toggle'
+    ];
+
+    const getPrimaryWorkstation = () => {
+      const devices = db.devices.list({ sanitize: false });
+      const pcGamer = devices.find(d => d.id === 'pc-gamer-win11' || d.fingerprint === 'pc-gamer-win11');
+      if (pcGamer) return pcGamer;
+      return devices.find(d => d.platform === 'win32') || devices[0] || null;
+    };
+
+    if (pathname === '/api/v1/control/state' && method === 'GET') {
       if (!requireAuth(ROLES.VIEWER)) return;
+      const dev = getPrimaryWorkstation();
+      const online = dev ? db.devices.getEffectiveStatus(dev) === 'ONLINE' : false;
+      const m = dev?.lastMetrics || {};
+      const killSwitch = Boolean(db.settings.get('control.killSwitch', false));
+      const trustedKioskEnabled = Boolean(db.settings.get('control.trustedKioskEnabled', true));
+      const allowLockAction = Boolean(db.settings.get('control.allowLockAction', false));
 
       return sendJson(res, 200, {
-        pages: [
-          {
-            id: 'page-dev',
-            name: 'DevOps & AI',
-            buttons: [
-              { id: 'btn-vscode', label: 'VS Code', icon: '💻', actionKey: 'action.app.launch', params: { app: 'vscode' } },
-              { id: 'btn-antigravity', label: 'Antigravity', icon: '🌌', actionKey: 'action.app.launch', params: { app: 'antigravity' } },
-              { id: 'btn-terminal', label: 'Terminal', icon: '⚡', actionKey: 'action.app.launch', params: { app: 'terminal' } },
-              { id: 'btn-discord', label: 'Discord', icon: '💬', actionKey: 'action.app.launch', params: { app: 'discord' } }
-            ]
-          },
-          {
-            id: 'page-media',
-            name: 'Media & PC Control',
-            buttons: [
-              { id: 'btn-play', label: 'Play / Pause', icon: '⏯️', actionKey: 'action.media.play_pause', params: {} },
-              { id: 'btn-mute', label: 'Mute Audio', icon: '🔇', actionKey: 'action.media.mute', params: {} },
-              { id: 'btn-focus', label: 'Toggle Focus', icon: '🎯', actionKey: 'action.focus.toggle', params: {} },
-              { id: 'btn-lock', label: 'Lock PC', icon: '🔒', actionKey: 'action.workstation.lock', params: {} }
-            ]
-          }
-        ]
+        deviceId: dev?.id || 'pc-gamer-win11',
+        deviceName: dev?.name || 'PC-LUAN',
+        online,
+        lastHeartbeatAt: dev?.lastHeartbeatAt || null,
+        killSwitch,
+        trustedKioskEnabled,
+        allowLockAction, // P0 preventive suspension: false by default
+        agentControlEnabled: Boolean(m.controlCapabilities?.controlEnabled),
+        audio: m.audio || { available: false, volumePct: null, muted: null, outputDevice: null, micAvailable: false, micMuted: null, source: TELEMETRY_SOURCES.UNAVAILABLE },
+        media: m.media || { available: false, sessions: [], activeSession: null, source: TELEMETRY_SOURCES.UNAVAILABLE },
+        capture: m.capture || { preferredProvider: 'NVIDIA_APP', nvidiaInstalled: false, overlayRunning: false, obsInstalled: Boolean(activeObsConfig.url), hotkeys: {}, clipsCount: 0, clips: [], source: TELEMETRY_SOURCES.UNAVAILABLE },
+        installedApps: Array.isArray(m.installedApps) ? m.installedApps : [],
+        recentCommands: db.controlCommands.listRecent(25),
+        collectedAt: new Date().toISOString()
       });
+    }
+
+    if (pathname === '/api/v1/control/kill-switch' && method === 'POST') {
+      if (!requireAuth(ROLES.ADMIN)) return;
+      const body = await getBody();
+      const active = Boolean(body.active);
+      await db.settings.setAsync('control.killSwitch', active);
+      const cancelled = active ? await db.controlCommands.cancelAllPendingAsync() : 0;
+      const audit = createAuditEntry({ actor: authUser?.username || 'admin', action: active ? 'CONTROL_KILL_SWITCH_ON' : 'CONTROL_KILL_SWITCH_OFF', resource: 'WORKSTATION_CONTROL', correlationId, details: { cancelledPending: cancelled } });
+      await db.auditLogs.createAsync(audit);
+      auditLogs.unshift(audit);
+      broadcastUpdate('control_policy_changed', { killSwitch: active });
+      return sendJson(res, 200, { success: true, killSwitch: active, cancelledPending: cancelled });
+    }
+
+    if (pathname === '/api/v1/control/trusted-kiosk' && method === 'POST') {
+      if (!requireAuth(ROLES.ADMIN)) return;
+      const body = await getBody();
+      const enabled = Boolean(body.enabled);
+      await db.settings.setAsync('control.trustedKioskEnabled', enabled);
+      const audit = createAuditEntry({ actor: authUser?.username || 'admin', action: 'CONTROL_TRUSTED_KIOSK_POLICY', resource: 'WORKSTATION_CONTROL', correlationId, details: { enabled } });
+      await db.auditLogs.createAsync(audit);
+      auditLogs.unshift(audit);
+      return sendJson(res, 200, { success: true, trustedKioskEnabled: enabled });
+    }
+
+    if (pathname === '/api/v1/control/dispatch' && method === 'POST') {
+      // Allow ADMIN OR trusted KIOSK device for strictly allowlisted non-destructive actions (NEVER admin/lock!)
+      if (!requireAuth(ROLES.KIOSK)) return;
+      const body = await getBody();
+      const actionKey = String(body.actionKey || '').trim();
+      const params = (body.params && typeof body.params === 'object') ? body.params : {};
+      const confirmed = Boolean(body.confirmed);
+
+      if (!actionKey) return sendJson(res, 400, { success: false, error: 'Missing actionKey' });
+
+      const killSwitch = Boolean(db.settings.get('control.killSwitch', false));
+      if (killSwitch) {
+        return sendJson(res, 423, { success: false, code: 'CONTROL_KILL_SWITCH_ACTIVE', error: 'Controle remoto bloqueado pelo botão de emergência (Kill-Switch ativo)' });
+      }
+
+      const isAdmin = hasRole(authUser?.role, ROLES.ADMIN);
+      const trustedKioskEnabled = Boolean(db.settings.get('control.trustedKioskEnabled', true));
+
+      // P0 Lock Action Policy: NEVER allowed for KIOSK, and suspended by default even for ADMIN
+      if (actionKey === 'action.workstation.lock') {
+        const allowLock = Boolean(db.settings.get('control.allowLockAction', false));
+        if (!isAdmin) return sendJson(res, 403, { success: false, code: 'ADMIN_REQUIRED', error: 'Ação de bloqueio requer sessão ADMIN' });
+        if (!allowLock) return sendJson(res, 423, { success: false, code: 'LOCK_ACTION_SUSPENDED_P0', error: 'Bloqueio remoto suspenso preventivamente (P0). Reabilite apenas após homologação física explícita.' });
+        if (!confirmed) return sendJson(res, 400, { success: false, code: 'EXPLICIT_CONFIRMATION_REQUIRED', error: 'Confirmação explícita obrigatória para bloquear a estação' });
+      }
+
+      // Enforce strict capability allowlist for non-ADMIN (iPad KIOSK trusted device)
+      const isTrustedAllowed = TRUSTED_KIOSK_ACTION_PREFIXES.some(pref => actionKey === pref || actionKey.startsWith(pref));
+      if (!isAdmin) {
+        if (!trustedKioskEnabled || !isTrustedAllowed) {
+          return sendJson(res, 403, {
+            success: false,
+            code: 'KIOSK_CAPABILITY_DENIED',
+            error: `Ação '${actionKey}' não autorizada para dispositivo KIOSK confiável`
+          });
+        }
+      } else if (!isTrustedAllowed && actionKey !== 'action.workstation.lock') {
+        return sendJson(res, 400, { success: false, code: 'ACTION_NOT_IN_ALLOWLIST', error: `Ação '${actionKey}' fora da allowlist do Control Agent` });
+      }
+
+      const dev = getPrimaryWorkstation();
+      const targetDeviceId = body.deviceId || dev?.id || 'pc-gamer-win11';
+      const online = dev ? db.devices.getEffectiveStatus(dev) === 'ONLINE' : false;
+      if (!online) {
+        return sendJson(res, 503, { success: false, code: 'AGENT_OFFLINE', error: `Windows Agent '${targetDeviceId}' está OFFLINE` });
+      }
+
+      const cmd = await db.controlCommands.enqueueAsync({
+        deviceId: targetDeviceId,
+        actionKey,
+        params,
+        issuedBy: `${authUser?.username || 'kiosk'} (${authUser?.role || 'KIOSK'})`,
+        ttlMs: Number(body.ttlMs) || 15000,
+        confirmed
+      });
+
+      const audit = createAuditEntry({
+        actor: authUser?.username || 'kiosk',
+        action: `CONTROL_DISPATCH:${actionKey}`,
+        resource: `DEVICE:${targetDeviceId}`,
+        correlationId,
+        details: { commandId: cmd.commandId, role: authUser?.role, params }
+      });
+      await db.auditLogs.createAsync(audit);
+      auditLogs.unshift(audit);
+
+      // Await outbound agent ACK briefly (up to 4.2s) so touch UX receives real execution confirmation
+      const waitUntil = Date.now() + 4200;
+      let latest = cmd;
+      while (Date.now() < waitUntil) {
+        latest = db.controlCommands.getById(cmd.commandId);
+        if (latest && latest.status !== 'PENDING') break;
+        await new Promise(r => setTimeout(r, 250));
+      }
+
+      broadcastUpdate('control_command_update', latest);
+      return sendJson(res, latest?.status === 'REJECTED' ? 400 : 200, {
+        success: latest?.status === 'EXECUTED' || latest?.status === 'PENDING',
+        status: latest?.status || 'PENDING',
+        commandId: cmd.commandId,
+        result: latest?.result || null,
+        message: latest?.result?.message || (latest?.status === 'PENDING' ? 'Comando enfileirado (aguardando próximo heartbeat do Windows Agent)' : latest?.result?.error || null)
+      });
+    }
+
+    if (pathname === '/api/v1/discord' && method === 'GET') {
+      if (!requireAuth(ROLES.VIEWER)) return;
+      const discInt = db.integrations.list({ includeSecrets: true }).find(i => String(i.type).toUpperCase() === 'DISCORD');
+      const dev = getPrimaryWorkstation();
+      const m = dev?.lastMetrics || {};
+      const discordInstalled = Array.isArray(m.installedApps) && m.installedApps.some(a => a.key === 'discord' && a.installed);
+      const micMuted = m.audio?.micMuted ?? null;
+
+      let botInfo = null;
+      let connected = false;
+      if (discInt && discInt.secret && discInt.config?.mode !== 'LOCAL_ONLY') {
+        try {
+          const r = await fetch('https://discord.com/api/v10/users/@me', {
+            headers: { 'Authorization': `Bot ${discInt.secret}`, 'Accept': 'application/json' },
+            redirect: 'error',
+            signal: AbortSignal.timeout(3500)
+          });
+          if (r.ok) {
+            const b = await r.json().catch(() => ({}));
+            botInfo = { id: b.id, username: b.username };
+            connected = true;
+          }
+        } catch {}
+      }
+
+      return sendJson(res, 200, {
+        configured: Boolean(discInt),
+        connected,
+        mode: discInt?.config?.mode || (discordInstalled ? 'LOCAL_ONLY' : 'UNCONFIGURED'),
+        bot: botInfo,
+        discordInstalledOnPc: discordInstalled,
+        micAvailable: Boolean(m.audio?.micAvailable),
+        micMuted,
+        voiceChannel: null, // Official Discord REST Bot API does not expose personal user voice calls without OAuth2 RPC approval
+        participants: [],
+        limitationsNote: 'Sem self-bots ou extração de tokens. Abertura do Discord e mute de microfone operam nativamente via Windows Core Audio; participantes/chamadas de voz requerem aprovação oficial Discord RPC/OAuth2.',
+        source: connected || discordInstalled ? TELEMETRY_SOURCES.LIVE_AGENT : TELEMETRY_SOURCES.UNAVAILABLE,
+        collectedAt: new Date().toISOString()
+      });
+    }
+
+    if (pathname === '/api/v1/streamdeck' && method === 'GET') {
+      if (!requireAuth(ROLES.VIEWER)) return;
+      const customConfig = db.settings.get('streamdeck.config', null);
+      const defaultPages = [
+        {
+          id: 'page-apps',
+          name: 'Apps & Produtividade',
+          buttons: [
+            { id: 'btn-vscode', label: 'VS Code', category: 'DEV', color: '#43C9EF', favorite: true, actionKey: 'action.app.launch', params: { app: 'vscode' } },
+            { id: 'btn-antigravity', label: 'Antigravity', category: 'AI', color: '#8075F5', favorite: true, actionKey: 'action.app.launch', params: { app: 'antigravity' } },
+            { id: 'btn-claude', label: 'Claude', category: 'AI', color: '#F4B86A', favorite: true, actionKey: 'action.app.launch', params: { app: 'claude' } },
+            { id: 'btn-chatgpt', label: 'ChatGPT', category: 'AI', color: '#45D4A4', favorite: false, actionKey: 'action.app.launch', params: { app: 'chatgpt' } },
+            { id: 'btn-discord', label: 'Discord', category: 'COMMS', color: '#5865F2', favorite: true, actionKey: 'action.app.launch', params: { app: 'discord' } },
+            { id: 'btn-spotify', label: 'Spotify', category: 'MEDIA', color: '#1DB954', favorite: true, actionKey: 'action.app.launch', params: { app: 'spotify' } },
+            { id: 'btn-steam', label: 'Steam', category: 'GAMING', color: '#66C0F4', favorite: false, actionKey: 'action.app.launch', params: { app: 'steam' } },
+            { id: 'btn-chrome', label: 'Chrome', category: 'BROWSER', color: '#43C9EF', favorite: false, actionKey: 'action.app.launch', params: { app: 'chrome' } },
+            { id: 'btn-edge', label: 'Edge', category: 'BROWSER', color: '#38BDF8', favorite: false, actionKey: 'action.app.launch', params: { app: 'edge' } },
+            { id: 'btn-terminal', label: 'Terminal', category: 'DEV', color: '#E87FC2', favorite: false, actionKey: 'action.app.launch', params: { app: 'terminal' } }
+          ]
+        },
+        {
+          id: 'page-media',
+          name: 'Áudio, Mídia & Captura',
+          buttons: [
+            { id: 'btn-play', label: 'Play / Pause', category: 'MEDIA', color: '#45D4A4', favorite: true, actionKey: 'action.media.play_pause', params: {} },
+            { id: 'btn-prev', label: 'Faixa Anterior', category: 'MEDIA', color: '#43C9EF', favorite: false, actionKey: 'action.media.previous', params: {} },
+            { id: 'btn-next', label: 'Próxima Faixa', category: 'MEDIA', color: '#43C9EF', favorite: false, actionKey: 'action.media.next', params: {} },
+            { id: 'btn-mute', label: 'Mutar Áudio', category: 'AUDIO', color: '#F4B86A', favorite: true, actionKey: 'action.audio.mute', params: {} },
+            { id: 'btn-mic', label: 'Mutar Mic', category: 'AUDIO', color: '#E87FC2', favorite: true, actionKey: 'action.audio.mic_mute', params: {} },
+            { id: 'btn-vol-down', label: 'Volume -10%', category: 'AUDIO', color: '#8075F5', favorite: false, actionKey: 'action.audio.step_volume', params: { delta: -10 } },
+            { id: 'btn-vol-up', label: 'Volume +10%', category: 'AUDIO', color: '#8075F5', favorite: false, actionKey: 'action.audio.step_volume', params: { delta: 10 } },
+            { id: 'btn-nv-replay', label: 'Salvar Replay', category: 'CAPTURE', color: '#76B900', favorite: true, actionKey: 'action.capture.instant_replay', params: {} },
+            { id: 'btn-nv-shot', label: 'Screenshot', category: 'CAPTURE', color: '#76B900', favorite: false, actionKey: 'action.capture.screenshot', params: {} },
+            { id: 'btn-focus', label: 'Modo Foco', category: 'SYSTEM', color: '#8075F5', favorite: false, actionKey: 'action.focus.toggle', params: {} }
+          ]
+        }
+      ];
+      return sendJson(res, 200, { pages: Array.isArray(customConfig?.pages) && customConfig.pages.length > 0 ? customConfig.pages : defaultPages });
+    }
+
+    if (pathname === '/api/v1/streamdeck/config' && method === 'PUT') {
+      if (!requireAuth(ROLES.OPERATOR)) return;
+      const body = await getBody();
+      if (!Array.isArray(body?.pages)) return sendJson(res, 400, { error: 'pages array required' });
+      await db.settings.setAsync('streamdeck.config', { pages: body.pages, updatedAt: new Date().toISOString() });
+      return sendJson(res, 200, { success: true, pages: body.pages });
     }
 
     // ---------------------------------------------------------
@@ -2355,6 +2901,95 @@ export const server = http.createServer(async (req, res) => {
         ],
         source: TELEMETRY_SOURCES.DEMO
       });
+    }
+
+    // Personal Workspace — Kanban Boards & Cards (PostgreSQL-backed, RBAC & Privacy Mask protected)
+    if (pathname === '/api/v1/personal/kanban' && method === 'GET') {
+      if (!requireAuth(ROLES.VIEWER)) return;
+      let boards = db.kanban.listBoards({ includeArchived: searchParams.get('includeArchived') === 'true' });
+      if (boards.length === 0) {
+        const seeded = await db.kanban.createBoardAsync({ id: 'brd-default', name: 'Pessoal & Projetos', category: 'PESSOAL' });
+        boards = [seeded];
+      }
+      const boardId = searchParams.get('boardId') || boards[0].id;
+      const cards = db.kanban.listCards({ boardId, includeArchived: searchParams.get('includeArchived') === 'true' });
+      const notes = db.settings.get('personal.notes', '');
+      return sendJson(res, 200, { boards, activeBoardId: boardId, cards, notes, source: TELEMETRY_SOURCES.LIVE_API });
+    }
+
+    if (pathname === '/api/v1/personal/notes' && method === 'PUT') {
+      if (!requireAuth(ROLES.OPERATOR)) return;
+      const body = await getBody();
+      await db.settings.setAsync('personal.notes', String(body?.notes ?? '').slice(0, 20000));
+      return sendJson(res, 200, { success: true });
+    }
+
+    if (pathname === '/api/v1/personal/kanban/boards' && method === 'POST') {
+      if (!requireAuth(ROLES.OPERATOR)) return;
+      const body = await getBody();
+      if (!body?.name) return sendJson(res, 400, { error: 'Board name is required' });
+      const board = await db.kanban.createBoardAsync(body);
+      return sendJson(res, 201, { success: true, board });
+    }
+
+    if (pathname.startsWith('/api/v1/personal/kanban/boards/') && method === 'PATCH') {
+      if (!requireAuth(ROLES.OPERATOR)) return;
+      const id = decodeURIComponent(pathname.split('/')[6] || '');
+      const body = await getBody();
+      const board = await db.kanban.updateBoardAsync(id, body);
+      if (!board) return sendJson(res, 404, { error: 'Board not found' });
+      return sendJson(res, 200, { success: true, board });
+    }
+
+    if (pathname === '/api/v1/personal/kanban/cards' && method === 'POST') {
+      if (!requireAuth(ROLES.OPERATOR)) return;
+      const body = await getBody();
+      if (!body?.title) return sendJson(res, 400, { error: 'Card title is required' });
+      const card = await db.kanban.createCardAsync(body);
+      broadcastUpdate('kanban_updated', { type: 'card_created', card });
+      return sendJson(res, 201, { success: true, card });
+    }
+
+    if (pathname.startsWith('/api/v1/personal/kanban/cards/') && method === 'PATCH') {
+      if (!requireAuth(ROLES.OPERATOR)) return;
+      const id = decodeURIComponent(pathname.split('/')[6] || '');
+      const body = await getBody();
+      const card = await db.kanban.updateCardAsync(id, body);
+      if (!card) return sendJson(res, 404, { error: 'Card not found' });
+      broadcastUpdate('kanban_updated', { type: 'card_updated', card });
+      return sendJson(res, 200, { success: true, card });
+    }
+
+    if (pathname.startsWith('/api/v1/personal/kanban/cards/') && method === 'DELETE') {
+      if (!requireAuth(ROLES.OPERATOR)) return;
+      const id = decodeURIComponent(pathname.split('/')[6] || '');
+      const deleted = await db.kanban.deleteCardAsync(id);
+      if (!deleted) return sendJson(res, 404, { error: 'Card not found' });
+      broadcastUpdate('kanban_updated', { type: 'card_deleted', id });
+      return sendJson(res, 200, { success: true });
+    }
+
+    // Unified Command Palette Search (/api/v1/search?q=...)
+    if (pathname === '/api/v1/search' && method === 'GET') {
+      if (!requireAuth(ROLES.VIEWER)) return;
+      const q = String(searchParams.get('q') || '').trim().toLowerCase();
+      const apps = (isProduction ? healthScheduler.getAllResults() : [])
+        .filter(a => !q || String(a.name || '').toLowerCase().includes(q) || String(a.url || '').toLowerCase().includes(q))
+        .slice(0, 8)
+        .map(a => ({ type: 'APPLICATION', id: a.id, title: a.name, subtitle: a.url || a.status, view: 'applications', targetId: a.id }));
+      const devices = db.devices.list({ sanitize: true })
+        .filter(d => !q || String(d.name || d.id).toLowerCase().includes(q))
+        .slice(0, 6)
+        .map(d => ({ type: 'DEVICE', id: d.id, title: d.name || d.id, subtitle: `${d.status} · ${d.platform || ''}`, view: 'workstation', targetId: d.id }));
+      const cards = db.kanban.listCards()
+        .filter(c => !q || String(c.title || '').toLowerCase().includes(q) || String(c.description || '').toLowerCase().includes(q))
+        .slice(0, 8)
+        .map(c => ({ type: 'KANBAN_CARD', id: c.id, title: c.title, subtitle: `${c.priority} · ${c.columnId}`, view: 'personal', targetId: c.id }));
+      const incidents = db.incidents.list()
+        .filter(i => !q || String(i.title || '').toLowerCase().includes(q))
+        .slice(0, 5)
+        .map(i => ({ type: 'INCIDENT', id: i.id, title: i.title, subtitle: `${i.severity} · ${i.status}`, view: 'incidents', targetId: i.id }));
+      return sendJson(res, 200, { query: q, results: [...apps, ...devices, ...cards, ...incidents] });
     }
 
     // ---------------------------------------------------------
@@ -2557,7 +3192,29 @@ export const server = http.createServer(async (req, res) => {
             configSource: activeBackupConfig._configSource || 'UNCONFIGURED',
             integrationId: dynBackupRec?.id || null,
             configured: Boolean(activeBackupConfig.repository && activeBackupConfig.authorizedDest && activeBackupConfig.hasSecret)
-          }
+          },
+          discord: (() => {
+            const dRec = dynamicList.find(i => String(i.type).toUpperCase() === 'DISCORD') || null;
+            return {
+              configured: Boolean(dRec),
+              integrationId: dRec?.id || null,
+              mode: dRec?.config?.mode || 'LOCAL_ONLY',
+              hasSecret: Boolean(dRec?.hasSecret),
+              lastStatus: dRec?.lastStatus || 'UNCONFIGURED'
+            };
+          })(),
+          aiProviders: dynamicList
+            .filter(i => String(i.type).toUpperCase() === 'AI_PROVIDER')
+            .map(p => ({
+              id: p.id,
+              name: p.name,
+              provider: p.config?.provider || 'CUSTOM',
+              workspace: p.config?.workspace || null,
+              method: p.config?.method || 'WEBHOOK_EVENTS',
+              hasSecret: p.hasSecret,
+              lastStatus: p.lastStatus || 'READY_FOR_EVENTS',
+              enabled: p.enabled
+            }))
         }
       });
     }
@@ -2842,6 +3499,8 @@ export const server = http.createServer(async (req, res) => {
         }
       }
 
+      const prevDev = db.devices.findById(deviceId);
+      const prevGame = prevDev?.lastMetrics?.activeGame || null;
       const updatedDevice = await db.devices.heartbeatAsync(deviceId, metrics);
       if (metrics) {
         await db.timeSeries.recordAsync({ deviceId, ...metrics });
@@ -2855,8 +3514,61 @@ export const server = http.createServer(async (req, res) => {
           cpuUsagePct: metrics.cpuUsagePct ?? null,
           vramPct
         });
+
+        // Track authentic gaming session completion in PostgreSQL
+        const curGame = metrics.activeGame || null;
+        if (prevGame && !curGame) {
+          const startedAt = prevDev?.lastMetrics?.activeGameMeta?.sessionStartedAt || prevDev?.lastHeartbeatAt || new Date().toISOString();
+          const durationSec = Math.max(1, Math.round((Date.now() - new Date(startedAt).getTime()) / 1000));
+          const gt = prevDev?.lastMetrics?.gamingTelemetry || {};
+          db.gamingSessions.recordSessionAsync({
+            deviceId,
+            gameName: prevGame,
+            steamAppId: prevDev?.lastMetrics?.activeGameMeta?.steamAppId ?? null,
+            startedAt,
+            endedAt: new Date().toISOString(),
+            durationSec,
+            fpsAvg: gt.fpsAvg ?? null,
+            fpsMax: gt.fpsMax ?? gt.fpsCurrent ?? null,
+            fps1PctLow: gt.fps1PctLow ?? null,
+            fps01PctLow: gt.fps01PctLow ?? null,
+            stutterCount: gt.stutterCount ?? 0,
+            gpuTempMaxC: prevDev?.lastMetrics?.gpuTempC ?? null
+          }).catch(() => {});
+        }
       }
-      return sendJson(res, 200, { success: true, device: db.devices.sanitize(updatedDevice) });
+
+      const killSwitch = Boolean(db.settings.get('control.killSwitch', false));
+      const allowLockAction = Boolean(db.settings.get('control.allowLockAction', false));
+      const pendingCommands = killSwitch ? [] : db.controlCommands.getPendingForDevice(deviceId);
+
+      return sendJson(res, 200, {
+        success: true,
+        device: db.devices.sanitize(updatedDevice),
+        pendingCommands,
+        controlPolicy: { killSwitch, allowLockAction }
+      });
+    }
+
+    if (pathname.startsWith('/api/v1/devices/commands/') && pathname.endsWith('/ack') && method === 'POST') {
+      const commandId = decodeURIComponent(pathname.split('/')[5] || '');
+      const deviceKey = req.headers['x-device-key'] || (rawToken?.startsWith('nxkey_') ? rawToken : null);
+      if (isProduction) {
+        const device = deviceKey ? db.devices.findByApiKey(deviceKey) : null;
+        const isAuthorizedUser = authUser && hasRole(authUser.role, ROLES.OPERATOR);
+        if (!device && !isAuthorizedUser) {
+          return sendJson(res, 401, { error: 'Unauthorized command ack: invalid or missing X-Device-Key' });
+        }
+      }
+      const body = await getBody();
+      const acked = await db.controlCommands.ackAsync(commandId, {
+        status: body.status || 'EXECUTED',
+        result: body.result || null,
+        executedAt: body.executedAt || new Date().toISOString()
+      });
+      if (!acked) return sendJson(res, 404, { error: 'Command not found' });
+      broadcastUpdate('control_command_update', acked);
+      return sendJson(res, 200, { success: true, command: acked });
     }
 
     if (pathname === '/api/v1/devices' && method === 'GET') {

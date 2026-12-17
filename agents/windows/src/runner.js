@@ -24,10 +24,16 @@ if (!apiKey && fs.existsSync(KEY_FILE)) {
   } catch {}
 }
 
+const controlEnabled = process.env.NEXUS_CONTROL_ENABLED === 'true';
+const allowLockAction = process.env.NEXUS_ALLOW_LOCK_ACTION === 'true'; // P0 default: false (preventively suspended)
+
 const agent = new WindowsAgent({
   nexusUrl,
   deviceId,
-  apiKey
+  apiKey,
+  controlEnabled,
+  allowLockAction,
+  dryRun: false
 });
 
 async function run() {
@@ -83,10 +89,11 @@ async function run() {
 
   // 3. Execução contínua da telemetria de leitura
   console.log(`===============================================================`);
-  console.log(`  NEXUS — WINDOWS WORKSTATION AGENT (TELEMETRIA DE LEITURA)    `);
+  console.log(`  NEXUS — WINDOWS WORKSTATION AGENT (TELEMETRIA + CONTROLE)    `);
   console.log(`===============================================================`);
-  console.log(`[Modo]           Cliente de saída apenas (Sem portas abertas, sem firewall)`);
-  console.log(`[Comandos]       DESABILITADOS (Apenas coleta passiva de telemetria)`);
+  console.log(`[Modo]           Cliente de saída HTTPS (Sem portas abertas, sem firewall)`);
+  console.log(`[Controle PC]    ${controlEnabled ? 'AUTORIZADO (Outbound HTTPS · Allowlist estrita)' : 'DESABILITADO (Telemetria passiva read-only)'}`);
+  console.log(`[Bloqueio P0]    ${allowLockAction ? 'OPT-IN (Exige confirmação explícita)' : 'SUSPENSO PREVENTIVAMENTE (P0)'}`);
   console.log(`[NEXUS URL]      ${nexusUrl}`);
   console.log(`[Device ID]      ${deviceId}`);
   console.log(`[Intervalo]      ${intervalMs}ms`);

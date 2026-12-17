@@ -241,23 +241,43 @@ class NexusAuraApp {
 
   _setupPalette() {
     const input = document.getElementById('aura-palette-input');
-    const renderGrid = (query = '') => {
+    let searchSeq = 0;
+    const renderGrid = async (query = '') => {
       const grid = document.getElementById('aura-palette-grid');
       if (!grid) return;
       const q = query.trim().toLowerCase();
+      const seq = ++searchSeq;
       const list = MODULE_CATALOG.filter(m => !q || m.label.toLowerCase().includes(q) || m.key.includes(q));
-      grid.innerHTML = list.map(m => `
-        <button type="button" class="aura-module-tile ${m.key === this.currentViewKey ? 'active' : ''}" data-pal-view="${m.key}">
-          <span style="color:var(--aura-glacier); display:inline-flex;">${icon(m.icon, 18)}</span>
-          <span>${m.label}</span>
-        </button>
-      `).join('');
-      grid.querySelectorAll('[data-pal-view]').forEach(btn => {
-        btn.addEventListener('click', () => {
-          this.closePalette();
-          this.navigate(btn.dataset.palView);
+      const renderTiles = (extra = []) => {
+        const modHtml = list.map(m => `
+          <button type="button" class="aura-module-tile ${m.key === this.currentViewKey ? 'active' : ''}" data-pal-view="${m.key}">
+            <span style="color:var(--aura-glacier); display:inline-flex;">${icon(m.icon, 18)}</span>
+            <span>${m.label}</span>
+          </button>
+        `).join('');
+        const extraHtml = extra.map(item => `
+          <button type="button" class="aura-module-tile" data-pal-view="${item.view}" style="border-color:rgba(128,117,245,0.35);">
+            <span class="aura-pill iris" style="font-size:9px;">${item.type}</span>
+            <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${item.title}</span>
+          </button>
+        `).join('');
+        grid.innerHTML = modHtml + extraHtml;
+        grid.querySelectorAll('[data-pal-view]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            this.closePalette();
+            this.navigate(btn.dataset.palView);
+          });
         });
-      });
+      };
+      renderTiles([]);
+      if (q.length >= 2) {
+        try {
+          const res = await this.api.get(`/search?q=${encodeURIComponent(q)}`);
+          if (seq === searchSeq && Array.isArray(res?.results) && res.results.length > 0) {
+            renderTiles(res.results.slice(0, 8));
+          }
+        } catch {}
+      }
     };
     this._renderPaletteGrid = renderGrid;
     input?.addEventListener('input', (e) => renderGrid(e.target.value));

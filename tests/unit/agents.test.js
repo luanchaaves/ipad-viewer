@@ -31,10 +31,15 @@ test('Windows Agent — PresentMon CSV Ingestion & Percentiles', () => {
   assert.equal(result.source, 'presentmon_etw_csv');
 });
 
-test('Windows Agent — Action Execution Allowlist', () => {
-  const agent = new WindowsAgent();
+test('Windows Agent — Action Execution Allowlist & P0 Lock Protection', () => {
+  const agent = new WindowsAgent({ dryRun: true });
   const resValid = agent.executeAction('action.media.volume', { level: 50 });
   assert.equal(resValid.success, true);
+  assert.equal(resValid.dryRun, true);
+
+  const resLockBlocked = agent.executeAction('action.workstation.lock', { confirmed: true });
+  assert.equal(resLockBlocked.success, false);
+  assert.equal(resLockBlocked.code, 'LOCK_FORBIDDEN_IN_TEST_MODE');
 
   const resForbidden = agent.executeAction('action.format_c_drive');
   assert.equal(resForbidden.success, false);
