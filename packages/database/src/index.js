@@ -32,12 +32,18 @@ export function getPgConfig(databaseUrl = process.env.DATABASE_URL) {
       password,
       host,
       port,
-      database
+      database,
+      max: 10,
+      idleTimeoutMillis: 1000,
+      connectionTimeoutMillis: 5000
     };
   } catch {
     return {
       connectionString: databaseUrl,
-      user: process.env.PGUSER || 'nexus'
+      user: process.env.PGUSER || 'nexus',
+      max: 10,
+      idleTimeoutMillis: 1000,
+      connectionTimeoutMillis: 5000
     };
   }
 }
@@ -897,8 +903,26 @@ export class NexusDatabase {
       this.pgPool = new Pool(config);
       this.storage.pgPool = this.pgPool;
       this.storage.databaseUrl = databaseUrl;
+      if (this._isClosed) {
+        await this.pgPool.end();
+        this.pgPool = null;
+        this.storage.pgPool = null;
+        return false;
+      }
       await this.runPostgresMigrations(databaseUrl);
+      if (this._isClosed) {
+        await this.pgPool.end();
+        this.pgPool = null;
+        this.storage.pgPool = null;
+        return false;
+      }
       await this.loadFromPostgres();
+      if (this._isClosed) {
+        await this.pgPool.end();
+        this.pgPool = null;
+        this.storage.pgPool = null;
+        return false;
+      }
       console.log(`[NexusDatabase] PostgreSQL 16 operational persistence initialized: ${config.database}@${config.host}`);
       return true;
     } catch (err) {
@@ -1062,6 +1086,7 @@ export class NexusDatabase {
   }
 
   async close() {
+    this._isClosed = true;
     if (this.pgPool) {
       try {
         await this.pgPool.end();

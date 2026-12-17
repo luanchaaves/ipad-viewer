@@ -46,7 +46,19 @@ async function runSuite(suite) {
     proc.stdout.on('data', (data) => { output += data.toString(); });
     proc.stderr.on('data', (data) => { output += data.toString(); });
 
+    const timeoutTimer = setTimeout(() => {
+      try { proc.kill('SIGKILL'); } catch {}
+      resolve({
+        suite,
+        passed: false,
+        duration: Date.now() - startTime,
+        output: output + `\n[TIMEOUT] Test suite ${suite.name} timed out after 45000ms`,
+        code: -1
+      });
+    }, 45000);
+
     proc.on('close', (code) => {
+      clearTimeout(timeoutTimer);
       try {
         if (fs.existsSync(suiteStoragePath)) fs.unlinkSync(suiteStoragePath);
       } catch {}

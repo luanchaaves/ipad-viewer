@@ -56,10 +56,12 @@ const isMock = mode === NEXUS_MODES.DEMO || mode === NEXUS_MODES.TEST;
 // Database Singletons & Storage
 export const db = new NexusDatabase({ storagePath: process.env.NEXUS_STORAGE_PATH });
 
-if (process.env.DATABASE_URL) {
-  db.initPostgres(process.env.DATABASE_URL).catch(err => {
+export let initPostgresPromise = null;
+
+if (process.env.DATABASE_URL && process.env.NODE_ENV !== 'test') {
+  initPostgresPromise = db.initPostgres(process.env.DATABASE_URL).catch(err => {
     console.error(`[NEXUS Core API] Failed to initialize PostgreSQL persistence: ${err.message}`);
-    if (process.env.NODE_ENV === 'production' || (process.env.NEXUS_MODE === 'PRODUCTION' && process.env.NODE_ENV !== 'test')) {
+    if (process.env.NODE_ENV === 'production' || process.env.NEXUS_MODE === 'PRODUCTION') {
       process.exit(1);
     }
   });
