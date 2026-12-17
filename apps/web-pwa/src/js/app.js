@@ -104,6 +104,7 @@ class NexusApp {
       const meRes = await fetch('/api/v1/auth/me', { credentials: 'same-origin' });
       if (meRes.ok) {
         const me = await meRes.json();
+        this.enforceProductionSignatureMode(me.mode);
         if (me.authenticated && me.user) {
           this.handleAuthenticated(me.user);
           return;
@@ -114,6 +115,8 @@ class NexusApp {
           await this.navigate(this.currentViewKey);
           return;
         }
+      } else if (meRes.status === 401) {
+        this.enforceProductionSignatureMode('PRODUCTION');
       }
     } catch (err) {
       console.warn('[NexusApp] Session check failed:', err.message);
@@ -122,6 +125,17 @@ class NexusApp {
     // Production unauthenticated state: do NOT loop RECONN; prompt real login immediately
     this.stream.disconnect('AUTH');
     this.kiosk.showLockScreen({ reason: 'Autentique-se via PIN KIOSK ou Admin Login' });
+  }
+
+  enforceProductionSignatureMode(mode) {
+    this.serverMode = mode || 'PRODUCTION';
+    if (this.serverMode === 'PRODUCTION') {
+      this.activeProposal = 'd';
+      // Restrict static demo proposals A/B/C strictly outside PRODUCTION
+      document.querySelectorAll('.proposal-btn[data-proposal="a"], .proposal-btn[data-proposal="b"], .proposal-btn[data-proposal="c"]').forEach(el => {
+        el.style.display = 'none';
+      });
+    }
   }
 
   handleAuthenticated(user) {
@@ -156,6 +170,9 @@ class NexusApp {
         });
         if (res.status === 401) {
           this.handleSessionExpired();
+        } else if (res.ok) {
+          // Reconnect SSE smoothly with newly rotated HttpOnly session cookie
+          this.stream.connect();
         }
       } catch {}
     }, 6 * 3600 * 1000);

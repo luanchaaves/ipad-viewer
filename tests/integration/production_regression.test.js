@@ -313,7 +313,7 @@ test('Proxmox — Independent Multi-Node HTTP Query & Isolation', async () => {
   assert.equal(nodes[1].node, 'pve-01');
   assert.equal(nodes[1].status, 'DEGRADED');
 
-  assert.equal(s1Requests, 1);
+  assert.ok(s1Requests >= 1, 'Healthy Proxmox host must be queried via authenticated API');
   assert.equal(s2Requests, 1);
 
   await new Promise(r => mockPve1.close(r));
@@ -1290,6 +1290,65 @@ test('Production Mode — 6-Digit Kiosk PIN, HttpOnly Cookie Auth, /auth/me, /au
 
     const postLogoutMe = await fetch(`${baseUrl}/api/v1/auth/me`, { headers: { Cookie: rotatedCookie } });
     assert.equal(postLogoutMe.status, 401);
+  } finally {
+    process.env.NEXUS_KIOSK_PIN = prevPin;
+  }
+});
+
+test('Production Mode — Open SSE Closes Immediately on Logout Revocation, CSRF Cross-Origin Blocked, KIOSK RBAC Enforced', async () => {
+  const prevPin = process.env.NEXUS_KIOSK_PIN;
+  process.env.NEXUS_KIOSK_PIN = '618293';
+  try {
+    // 1. Login as KIOSK
+    const loginRes = await fetch(`${baseUrl}/api/v1/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kioskPin: '618293' })
+    });
+    assert.equal(loginRes.status, 200);
+    const cookiePair = (loginRes.headers.get('set-cookie') || '').split(';')[0];
+
+    // 2. Verify KIOSK cannot administer secrets/settings or integrations (RBAC HTTP 403)
+    const kioskSettingsPut = await fetch(`${baseUrl}/api/v1/settings`, {
+      method: 'PUT',
+      headers: { Cookie: cookiePair, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key: 'tamper', value: 'blocked' })
+    });
+    assert.equal(kioskSettingsPut.status, 403, 'KIOSK role must receive HTTP 403 on admin settings mutation');
+
+    const kioskIntPost = await fetch(`${baseUrl}/api/v1/integrations`, {
+      method: 'POST',
+      headers: { Cookie: cookiePair, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'bad', type: 'proxmox', url: 'https://example.com' })
+    });
+    assert.equal(kioskIntPost.status, 403, 'KIOSK role must receive HTTP 403 on admin integrations mutation');
+
+    // 3. Verify CSRF cross-origin Origin header is rejected with HTTP 403 on cookie-authenticated POST
+    const csrfRes = await fetch(`${baseUrl}/api/v1/auth/refresh`, {
+      method: 'POST',
+      headers: { Cookie: cookiePair, Origin: 'https://evil.example.com' }
+    });
+    assert.equal(csrfRes.status, 403, 'Cross-origin cookie-authenticated POST must be blocked with HTTP 403');
+
+    // 4. Open SSE stream and verify it receives event: session_revoked and closes immediately on logout
+    const sseClosed = await new Promise((resolve, reject) => {
+      const req = http.get(`${baseUrl}/api/v1/stream`, { agent: false, headers: { Cookie: cookiePair } }, (res) => {
+        let buf = '';
+        let loggedOut = false;
+        res.on('data', (chunk) => {
+          buf += chunk.toString('utf8');
+          if (!loggedOut && buf.includes('event: connected')) {
+            loggedOut = true;
+            fetch(`${baseUrl}/api/v1/auth/logout`, { method: 'POST', headers: { Cookie: cookiePair } }).catch(reject);
+          }
+        });
+        res.on('end', () => resolve({ closed: true, buf }));
+      });
+      req.on('error', reject);
+      setTimeout(() => { req.destroy(); reject(new Error('Open SSE stream did not close on session revocation')); }, 3000);
+    });
+    assert.equal(sseClosed.closed, true, 'Open SSE stream must close immediately upon logout');
+    assert.ok(sseClosed.buf.includes('event: session_revoked'), 'Open SSE stream must emit session_revoked event before closing');
   } finally {
     process.env.NEXUS_KIOSK_PIN = prevPin;
   }

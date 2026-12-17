@@ -93,6 +93,11 @@ export class StreamClient {
       this.eventSource.addEventListener('ai_event', (e) => {
         this.dispatch('ai_event', JSON.parse(e.data));
       });
+
+      this.eventSource.addEventListener('session_revoked', () => {
+        this.disconnect('AUTH');
+        if (this.onAuthRequired) this.onAuthRequired();
+      });
     } catch (err) {
       console.warn('[StreamClient] Connection init error:', err);
       this.scheduleReconnect();

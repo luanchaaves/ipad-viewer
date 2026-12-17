@@ -154,6 +154,33 @@ test('PKI — generate-private-ca.sh & rotate-or-revoke-ca.sh preserve Root CA, 
     );
     assert.notEqual(revokedCheck.status, 0, 'Revoked certificate MUST fail openssl verify -crl_check');
     assert.ok((revokedCheck.stdout + revokedCheck.stderr).toLowerCase().includes('revoked'), 'Failure must report certificate revoked');
+
+    // 5. Verify PUBLIC_CERTS_DIR isolates ca.key completely outside Nginx mount
+    const pubDir = path.join(tmpDir, 'certs-public');
+    runBash(`bash "${rotPosix}" refresh-crl`, { PUBLIC_CERTS_DIR: toPosixPath(pubDir) });
+    assert.equal(fs.existsSync(path.join(pubDir, 'ca.crt')), true);
+    assert.equal(fs.existsSync(path.join(pubDir, 'ca.crl')), true);
+    assert.equal(fs.existsSync(path.join(pubDir, 'server.crt')), true);
+    assert.equal(fs.existsSync(path.join(pubDir, 'server.key')), true);
+    assert.equal(fs.existsSync(path.join(pubDir, 'ca.key')), false, 'ca.key MUST NEVER be present in Nginx PUBLIC_CERTS_DIR');
+
+    // 6. Verify partial CA absence (ca.crt without ca.key) fails safely instead of regenerating Root CA
+    const partialDir = path.join(tmpDir, 'partial-ca');
+    fs.mkdirSync(partialDir, { recursive: true });
+    fs.copyFileSync(path.join(certsDir, 'ca.crt'), path.join(partialDir, 'ca.crt'));
+    const partialRes = spawnSync(envTools.bashBin, ['-c', `bash "${genPosix}"`], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        MSYS_NO_PATHCONV: '1',
+        MSYS2_ARG_CONV_EXCL: '*',
+        NEXUS_IP: testIp,
+        NEXUS_DNS: testDns,
+        CERTS_DIR: toPosixPath(partialDir)
+      }
+    });
+    assert.notEqual(partialRes.status, 0, 'Partial Root CA files must fail closed rather than silently regenerating a new Root CA');
+    assert.ok((partialRes.stdout + partialRes.stderr).includes('Partial Root CA files detected'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

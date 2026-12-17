@@ -16,7 +16,22 @@ set -euo pipefail
 
 ACTION="${1:-}"
 CERTS_DIR="${CERTS_DIR:-/opt/nexus/config/certs}"
+PUBLIC_CERTS_DIR="${PUBLIC_CERTS_DIR:-}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+sync_public_certs() {
+  if [ -n "${PUBLIC_CERTS_DIR}" ]; then
+    mkdir -p "${PUBLIC_CERTS_DIR}"
+    chmod 755 "${PUBLIC_CERTS_DIR}"
+    cp -f "${CERTS_DIR}/ca.crt" "${PUBLIC_CERTS_DIR}/ca.crt"
+    cp -f "${CERTS_DIR}/ca.crl" "${PUBLIC_CERTS_DIR}/ca.crl"
+    [ -f "${CERTS_DIR}/server.crt" ] && cp -f "${CERTS_DIR}/server.crt" "${PUBLIC_CERTS_DIR}/server.crt"
+    [ -f "${CERTS_DIR}/server.key" ] && cp -f "${CERTS_DIR}/server.key" "${PUBLIC_CERTS_DIR}/server.key"
+    rm -f "${PUBLIC_CERTS_DIR}/ca.key" "${PUBLIC_CERTS_DIR}/ca.cnf" "${PUBLIC_CERTS_DIR}/index.txt"
+    chmod 644 "${PUBLIC_CERTS_DIR}/ca.crt" "${PUBLIC_CERTS_DIR}/ca.crl" "${PUBLIC_CERTS_DIR}/server.crt" 2>/dev/null || true
+    chmod 640 "${PUBLIC_CERTS_DIR}/server.key" 2>/dev/null || true
+  fi
+}
 
 publish_der_crl() {
   local tmp_pem="${CERTS_DIR}/ca.new.crl.pem"
@@ -36,6 +51,7 @@ publish_der_crl() {
   chmod 644 "${tmp_pem}" "${tmp_der}"
   mv -f "${tmp_pem}" "${CERTS_DIR}/ca.crl.pem"
   mv -f "${tmp_der}" "${CERTS_DIR}/ca.crl"
+  sync_public_certs
   trap - RETURN
 }
 

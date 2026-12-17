@@ -16,6 +16,7 @@ set -euo pipefail
 NEXUS_IP="${NEXUS_IP:?NEXUS_IP must be provided}"
 NEXUS_DNS="${NEXUS_DNS:-nexus.home.arpa}"
 CERTS_DIR="${CERTS_DIR:-/opt/nexus/config/certs}"
+PUBLIC_CERTS_DIR="${PUBLIC_CERTS_DIR:-}"
 CRL_ONLY="${CRL_ONLY:-0}"
 CDP_URL="http://${NEXUS_IP}/ca/nexus-root-ca.crl"
 
@@ -71,6 +72,9 @@ EXISTING_CA_SHA1=""
 if [ -f "${CERTS_DIR}/ca.key" ] && [ -f "${CERTS_DIR}/ca.crt" ]; then
   EXISTING_CA_SHA1="$(openssl x509 -in "${CERTS_DIR}/ca.crt" -noout -fingerprint -sha1 | cut -d= -f2)"
   echo "[1/5] Preserving existing NEXUS Private Root CA (SHA1=${EXISTING_CA_SHA1})"
+elif [ -f "${CERTS_DIR}/ca.key" ] || [ -f "${CERTS_DIR}/ca.crt" ]; then
+  echo "[FATAL] Partial Root CA files detected in ${CERTS_DIR} (ca.crt or ca.key missing). Refusing silent Root CA regeneration!" >&2
+  exit 1
 else
   echo "[1/5] Generating NEXUS Private Root CA (RSA 4096)..."
   openssl genrsa -out "${CERTS_DIR}/ca.key" 4096
@@ -168,6 +172,19 @@ mv -f "${CERTS_DIR}/ca.new.crl" "${CERTS_DIR}/ca.crl"
 chmod 600 "${CERTS_DIR}/ca.key"
 chmod 640 "${CERTS_DIR}/server.key" 2>/dev/null || true
 chmod 644 "${CERTS_DIR}/ca.crt" "${CERTS_DIR}/server.crt" "${CERTS_DIR}/ca.crl" "${CERTS_DIR}/ca.crl.pem"
+
+# Optionally sync ONLY Nginx-required public/leaf files (NEVER ca.key!) to isolated mount directory
+if [ -n "${PUBLIC_CERTS_DIR}" ]; then
+  mkdir -p "${PUBLIC_CERTS_DIR}"
+  chmod 755 "${PUBLIC_CERTS_DIR}"
+  cp -f "${CERTS_DIR}/ca.crt" "${PUBLIC_CERTS_DIR}/ca.crt"
+  cp -f "${CERTS_DIR}/ca.crl" "${PUBLIC_CERTS_DIR}/ca.crl"
+  cp -f "${CERTS_DIR}/server.crt" "${PUBLIC_CERTS_DIR}/server.crt"
+  cp -f "${CERTS_DIR}/server.key" "${PUBLIC_CERTS_DIR}/server.key"
+  rm -f "${PUBLIC_CERTS_DIR}/ca.key" "${PUBLIC_CERTS_DIR}/ca.cnf" "${PUBLIC_CERTS_DIR}/index.txt"
+  chmod 644 "${PUBLIC_CERTS_DIR}/ca.crt" "${PUBLIC_CERTS_DIR}/ca.crl" "${PUBLIC_CERTS_DIR}/server.crt"
+  chmod 640 "${PUBLIC_CERTS_DIR}/server.key"
+fi
 
 echo "[5/5] Active PKI Summary:"
 echo "CA_SHA1=${CURRENT_CA_SHA1}"

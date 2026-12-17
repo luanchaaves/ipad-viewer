@@ -86,7 +86,9 @@ export function calculateHealthScore({
   hosts = [],
   vms = [],
   applications = [],
-  activeIncidents = []
+  activeIncidents = [],
+  unauthenticatedHosts = 0,
+  networkUnavailable = false
 }) {
   let score = 100;
 
@@ -110,15 +112,23 @@ export function calculateHealthScore({
     score = 97;
   }
 
-  // Host availability penalty
+  // Host availability & degraded/unauthenticated penalty (absence of incidents != 100% health)
   const offlineHosts = hosts.filter(h => h.status === 'OFFLINE' || h.status === 'DOWN' || h.status === 'DISCONNECTED');
+  const degradedHosts = hosts.filter(h => h.status === 'DEGRADED');
   if (hosts.length > 0) {
     score -= (offlineHosts.length / hosts.length) * 25;
+    score -= (degradedHosts.length / hosts.length) * 12;
+  }
+  if (unauthenticatedHosts > 0 && hosts.length > 0) {
+    score -= Math.min(12, Math.round((unauthenticatedHosts / hosts.length) * 12));
+  }
+  if (networkUnavailable) {
+    score -= 6;
   }
 
   // Application availability penalty
-  const unhealthyApps = applications.filter(a => 
-    a.status === 'DOWN' || a.status === 'DEGRADED' || 
+  const unhealthyApps = applications.filter(a =>
+    a.status === 'DOWN' || a.status === 'DEGRADED' ||
     a.healthStatus === 'DOWN' || a.healthStatus === 'DEGRADED'
   );
   if (applications.length > 0) {
@@ -184,6 +194,9 @@ export class HealthCheckScheduler {
         clearTimeout(timeoutId);
         code = res.status;
         passed = res.status >= 200 && res.status < 400;
+        if (target.type === 'HTTPS' && passed) {
+          target.tlsExpiryDays = await this._probeTlsExpiry(target.url, Math.min(target.timeoutMs, 3000));
+        }
       } else if (target.type === 'TCP') {
         passed = await this._probeTcp(target.url, target.timeoutMs);
         code = passed ? 200 : 503;
@@ -251,6 +264,33 @@ export class HealthCheckScheduler {
       });
 
       socket.connect(parseInt(port || '80', 10), host);
+    });
+  }
+
+  _probeTlsExpiry(urlStr, timeoutMs = 3000) {
+    return new Promise((resolve) => {
+      try {
+        const u = new URL(urlStr);
+        const port = parseInt(u.port, 10) || 443;
+        const socket = tls.connect({ host: u.hostname, port, servername: u.hostname, rejectUnauthorized: true }, () => {
+          try {
+            const cert = socket.getPeerCertificate();
+            socket.end();
+            if (cert && cert.valid_to) {
+              const days = Math.floor((new Date(cert.valid_to).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+              return resolve(Number.isFinite(days) ? days : null);
+            }
+            resolve(null);
+          } catch {
+            socket.destroy();
+            resolve(null);
+          }
+        });
+        socket.setTimeout(timeoutMs, () => { socket.destroy(); resolve(null); });
+        socket.on('error', () => { socket.destroy(); resolve(null); });
+      } catch {
+        resolve(null);
+      }
     });
   }
 

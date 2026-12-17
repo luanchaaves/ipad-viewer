@@ -289,3 +289,136 @@ test('Proxmox & UniFi — Dedicated Read-Only Token Structure & Privilege Separa
   assert.ok(adapter.nodes[0].tokenId.includes('!'), 'Token must contain separation delimiter between user@realm and token name');
   assert.equal(adapter.nodes[0].pinnedFingerprint, 'B6:BB:05:10:05:52:A2:94:7F:48:4F:47:33:72:7A:51:9A:45:87:9B:CF:D1:46:02:92:31:EA:AA:A8:A2:65:6F');
 });
+
+test('ProxmoxAdapter — Production HTTP 500 Regression: pve-v1->v1, pve-01->pve01, pve-03->pve-03 Discovery, Swap, Storage & Empty Inventory', async () => {
+  const createMockProxmox = ({ realNode, aliasThatReturns500, qemu = [], lxc = [], storage = [] }) => {
+    const requestedPaths = [];
+    const server = http.createServer((req, res) => {
+      requestedPaths.push(req.url);
+      // Reproduce exact production Proxmox VE 8.x HTTP 500 when alias is sent instead of real hostname
+      if (aliasThatReturns500 && req.url.includes(`/nodes/${aliasThatReturns500}/`)) {
+        res.writeHead(500, `hostname lookup '${aliasThatReturns500}' failed - Name or service not known`, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: null }));
+        return;
+      }
+      if (req.url === '/api2/json/nodes') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ node: realNode, status: 'online', cpu: 0.14, maxcpu: 12, mem: 4294967296, maxmem: 17179869184, uptime: 86400 }] }));
+        return;
+      }
+      if (req.url === `/api2/json/nodes/${realNode}/status`) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          data: {
+            cpu: 0.21,
+            cpuinfo: { cpus: 12, model: 'Intel Core i5' },
+            memory: { used: 6442450944, total: 17179869184 },
+            swap: { used: 134217728, total: 8589934592 },
+            uptime: 172800,
+            pveversion: 'pve-manager/8.4.0',
+            kversion: 'Linux 6.8.12'
+          }
+        }));
+        return;
+      }
+      if (req.url === `/api2/json/nodes/${realNode}/qemu`) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: qemu }));
+        return;
+      }
+      if (req.url === `/api2/json/nodes/${realNode}/lxc`) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: lxc }));
+        return;
+      }
+      if (req.url === `/api2/json/nodes/${realNode}/storage`) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: storage }));
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: null }));
+    });
+    return { server, requestedPaths };
+  };
+
+  const sV1 = createMockProxmox({
+    realNode: 'v1',
+    aliasThatReturns500: 'pve-v1',
+    qemu: [{ vmid: 101, name: 'roboled-vm', status: 'running', cpus: 4, mem: 4294967296, maxmem: 8589934592 }],
+    lxc: [{ vmid: 103, name: 'unifi-ct', status: 'running', cpus: 2, mem: 1073741824, maxmem: 2147483648 }],
+    storage: [{ storage: 'local-zfs', type: 'zfspool', total: 240000000000, used: 90000000000, avail: 150000000000, active: 1 }]
+  });
+  const s01 = createMockProxmox({
+    realNode: 'pve01',
+    aliasThatReturns500: 'pve-01',
+    qemu: [], // Intentionally empty — MUST NOT fall back to historical workloads!
+    lxc: [],
+    storage: [{ storage: 'local-lvm', type: 'lvmthin', total: 130000000000, used: 20000000000, avail: 110000000000, active: 1 }]
+  });
+  const s03 = createMockProxmox({
+    realNode: 'pve-03',
+    aliasThatReturns500: null,
+    qemu: [{ vmid: 100, name: 'nexus-core', status: 'running', cpus: 4, mem: 4000000000, maxmem: 8589934592 }],
+    lxc: [],
+    storage: [{ storage: 'local-lvm', type: 'lvmthin', total: 130000000000, used: 15000000000, avail: 115000000000, active: 1 }]
+  });
+
+  await Promise.all([
+    new Promise(r => sV1.server.listen(0, '127.0.0.1', r)),
+    new Promise(r => s01.server.listen(0, '127.0.0.1', r)),
+    new Promise(r => s03.server.listen(0, '127.0.0.1', r))
+  ]);
+
+  try {
+    const adapter = new ProxmoxAdapter({
+      nodes: [
+        { id: 'node-pve-v1', name: 'pve-v1', alias: 'pve-v1', baseUrl: `http://127.0.0.1:${sV1.server.address().port}`, tokenId: 'nexus-monitor@pve!nexus-token', tokenSecret: 'sec-v1' },
+        { id: 'node-pve-01', name: 'pve-01', alias: 'pve-01', baseUrl: `http://127.0.0.1:${s01.server.address().port}`, tokenId: 'nexus-monitor@pve!nexus-token', tokenSecret: 'sec-01' },
+        { id: 'node-pve-03', name: 'pve-03', alias: 'pve-03', baseUrl: `http://127.0.0.1:${s03.server.address().port}`, tokenId: 'nexus-monitor@pve!nexus-token-v2', tokenSecret: 'sec-03' }
+      ]
+    });
+
+    const nodes = await adapter.getNodes();
+    assert.equal(nodes.length, 3, 'All 3 independent Proxmox hosts must be returned without duplicates');
+
+    const nV1 = nodes.find(n => n.id === 'node-pve-v1');
+    const n01 = nodes.find(n => n.id === 'node-pve-01');
+    const n03 = nodes.find(n => n.id === 'node-pve-03');
+
+    assert.equal(nV1.node, 'v1', 'pve-v1 alias must resolve to real hostname v1');
+    assert.equal(nV1.alias, 'pve-v1');
+    assert.equal(nV1.source, TELEMETRY_SOURCES.LIVE_API);
+    assert.equal(nV1.authStatus, 'AUTHENTICATED');
+    assert.equal(nV1.cpu, 0.21);
+    assert.equal(nV1.swap.used, 134217728);
+    assert.equal(nV1.storage.primaryPool, 'local-zfs');
+    assert.equal(sV1.requestedPaths.some(p => p.includes('/nodes/pve-v1/')), false, 'Adapter must NEVER query alias /nodes/pve-v1/status before discovering /nodes');
+
+    assert.equal(n01.node, 'pve01', 'pve-01 alias must resolve to real hostname pve01');
+    assert.equal(n01.alias, 'pve-01');
+    assert.equal(n01.source, TELEMETRY_SOURCES.LIVE_API);
+    assert.equal(s01.requestedPaths.some(p => p.includes('/nodes/pve-01/')), false, 'Adapter must NEVER query alias /nodes/pve-01/status');
+
+    assert.equal(n03.node, 'pve-03');
+    assert.equal(n03.source, TELEMETRY_SOURCES.LIVE_API);
+
+    // Workloads via alias MUST use discovered real hostname & preserve empty inventory without historical fallback
+    const wV1 = await adapter.getWorkloads('pve-v1');
+    assert.equal(wV1.length, 2);
+    assert.equal(wV1[0].source, TELEMETRY_SOURCES.LIVE_API);
+
+    const w01 = await adapter.getWorkloads('pve-01');
+    assert.equal(w01.length, 0, 'Authenticated empty inventory must return [] without historical baseline fallback');
+
+    const w03 = await adapter.getWorkloads('pve-03');
+    assert.equal(w03.length, 1);
+    assert.equal(w03[0].name, 'nexus-core');
+  } finally {
+    await Promise.all([
+      new Promise(r => sV1.server.close(r)),
+      new Promise(r => s01.server.close(r)),
+      new Promise(r => s03.server.close(r))
+    ]);
+  }
+});

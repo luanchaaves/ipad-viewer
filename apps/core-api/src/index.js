@@ -254,8 +254,25 @@ if (isMock) {
   });
 }
 
-// Connected SSE clients for live iPad dashboard stream
-const sseClients = new Set();
+// Connected SSE clients mapped to active session metadata so revoked/expired sessions close immediately
+const sseClients = new Map(); // res -> { sessionId, tokenHash, expiresAtMs, close }
+
+function revokeSseSessions({ sessionId = null, tokenHash = null } = {}) {
+  for (const [clientRes, meta] of sseClients.entries()) {
+    const matchId = sessionId && meta.sessionId && meta.sessionId === sessionId;
+    const matchHash = tokenHash && meta.tokenHash && meta.tokenHash === tokenHash;
+    if (matchId || matchHash) {
+      try {
+        clientRes.write(`event: session_revoked\ndata: ${JSON.stringify({ reason: 'REVOKED', timestamp: new Date().toISOString() })}\n\n`);
+      } catch {}
+      try {
+        if (typeof meta.close === 'function') meta.close();
+        else clientRes.end();
+      } catch {}
+      sseClients.delete(clientRes);
+    }
+  }
+}
 
 function parseCookies(req) {
   const cookieHeader = req.headers.cookie;
@@ -287,10 +304,11 @@ function buildSessionCookie(token, req, maxAgeSeconds = 86400) {
 
 export function broadcastUpdate(event, data) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-  for (const res of sseClients) {
+  for (const [res, meta] of sseClients.entries()) {
     try {
       res.write(payload);
     } catch {
+      try { if (typeof meta?.close === 'function') meta.close(); } catch {}
       sseClients.delete(res);
     }
   }
@@ -333,14 +351,32 @@ export const server = http.createServer(async (req, res) => {
   // NEVER accept query-string ?token= in PRODUCTION to prevent URL/log token leakage)
   let authUser = null;
   let rawToken = null;
+  let authViaCookie = false;
   const cookies = parseCookies(req);
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
     rawToken = authHeader.substring(7);
   } else if (cookies.nexus_session) {
     rawToken = cookies.nexus_session;
+    authViaCookie = true;
   } else if (!isProduction && searchParams.get('token')) {
     rawToken = searchParams.get('token');
+  }
+
+  // CSRF / Origin validation for state-changing requests authenticated via browser cookie in PRODUCTION
+  if (isProduction && authViaCookie && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+    const originHeader = req.headers.origin;
+    if (originHeader) {
+      try {
+        const originHost = new URL(originHeader).host;
+        const reqHost = req.headers['x-forwarded-host'] || req.headers.host;
+        if (reqHost && originHost !== reqHost) {
+          return sendJson(res, 403, { error: 'CSRF_ORIGIN_MISMATCH: Cross-origin state-changing request rejected' });
+        }
+      } catch {
+        return sendJson(res, 403, { error: 'CSRF_ORIGIN_INVALID' });
+      }
+    }
   }
 
   if (rawToken) {
@@ -485,33 +521,55 @@ export const server = http.createServer(async (req, res) => {
         'X-Accel-Buffering': 'no'
       });
       res.write(`event: connected\ndata: ${JSON.stringify({ status: 'CONNECTED', user: authUser?.username || 'demo', role: authUser?.role || 'VIEWER', clientCount: sseClients.size + 1, timestamp: new Date().toISOString() })}\n\n`);
-      sseClients.add(res);
 
-      const hbTimer = setInterval(() => {
+      const sessionId = authUser?.session?.id || null;
+      const tokenHash = authUser?.token ? crypto.createHash('sha256').update(authUser.token).digest('hex') : null;
+      const expiresAtMs = authUser?.session?.expiresAt
+        ? new Date(authUser.session.expiresAt).getTime()
+        : (authUser?.exp ? authUser.exp * 1000 : null);
+
+      let hbTimer = null;
+      let tickTimer = null;
+      const closeStream = () => {
+        if (hbTimer) clearInterval(hbTimer);
+        if (tickTimer) clearInterval(tickTimer);
+        sseClients.delete(res);
+        try { if (!res.writableEnded) res.end(); } catch {}
+      };
+
+      sseClients.set(res, { sessionId, tokenHash, expiresAtMs, close: closeStream });
+
+      hbTimer = setInterval(() => {
+        // Enforce active session expiration & revocation on already-open SSE streams
+        if (isProduction) {
+          const expired = Boolean(expiresAtMs && Date.now() >= expiresAtMs);
+          const sessionRec = tokenHash ? db.storage.data.sessions.find(s => s.tokenHash === tokenHash) : null;
+          if (expired || (sessionRec && sessionRec.revokedAt)) {
+            try {
+              res.write(`event: session_revoked\ndata: ${JSON.stringify({ reason: expired ? 'EXPIRED' : 'REVOKED', timestamp: new Date().toISOString() })}\n\n`);
+            } catch {}
+            closeStream();
+            return;
+          }
+        }
         try {
           res.write(`event: heartbeat\ndata: ${JSON.stringify({ timestamp: new Date().toISOString(), status: 'ALIVE' })}\n\n`);
         } catch {
-          clearInterval(hbTimer);
-          sseClients.delete(res);
+          closeStream();
         }
       }, 15000);
       if (typeof hbTimer.unref === 'function') hbTimer.unref();
 
-      const tickTimer = setInterval(() => {
+      tickTimer = setInterval(() => {
         try {
           res.write(`event: telemetry_tick\ndata: ${JSON.stringify({ timestamp: new Date().toISOString() })}\n\n`);
         } catch {
-          clearInterval(tickTimer);
-          sseClients.delete(res);
+          closeStream();
         }
       }, 30000);
       if (typeof tickTimer.unref === 'function') tickTimer.unref();
 
-      req.on('close', () => {
-        clearInterval(hbTimer);
-        clearInterval(tickTimer);
-        sseClients.delete(res);
-      });
+      req.on('close', closeStream);
       return;
     }
 
@@ -550,6 +608,8 @@ export const server = http.createServer(async (req, res) => {
       if (authUser.session?.id) {
         await db.sessions.revokeAsync(authUser.session.id);
       }
+      const oldTokenHash = authUser.token ? crypto.createHash('sha256').update(authUser.token).digest('hex') : null;
+      revokeSseSessions({ sessionId: authUser.session?.id, tokenHash: oldTokenHash });
       const audit = createAuditEntry({ actor: authUser.username, action: 'REFRESH_SESSION', resource: 'AUTH', correlationId });
       await db.auditLogs.createAsync(audit);
       auditLogs.unshift(audit);
@@ -558,6 +618,7 @@ export const server = http.createServer(async (req, res) => {
         200,
         {
           authenticated: true,
+          refreshed: true,
           token: newToken,
           expiresAt: newSession.expiresAt,
           user: { username: authUser.username, role: authUser.role }
@@ -662,13 +723,15 @@ export const server = http.createServer(async (req, res) => {
       if (!authUser) {
         return sendJson(res, 401, { error: 'Authentication required' });
       }
+      let revokedHash = null;
       if (authUser.session?.id) {
         await db.sessions.revokeAsync(authUser.session.id);
       }
       if (authUser.token) {
-        const hash = crypto.createHash('sha256').update(authUser.token).digest('hex');
-        await db.sessions.revokeAsync(hash);
+        revokedHash = crypto.createHash('sha256').update(authUser.token).digest('hex');
+        await db.sessions.revokeAsync(revokedHash);
       }
+      revokeSseSessions({ sessionId: authUser.session?.id, tokenHash: revokedHash });
       const audit = createAuditEntry({ actor: authUser.username, action: 'LOGOUT', resource: 'AUTH', correlationId });
       await db.auditLogs.createAsync(audit);
       auditLogs.unshift(audit);
@@ -702,7 +765,15 @@ export const server = http.createServer(async (req, res) => {
 
       const activeIncidents = incidentManager.getActiveIncidents();
       const prodApps = apps.filter(a => a.serviceStage !== 'DEVELOPMENT' && a.serviceStage !== 'PLANNED');
-      const healthScore = calculateHealthScore({ hosts: nodes, applications: prodApps, activeIncidents });
+      const unauthenticatedHosts = isMock ? 0 : nodes.filter(n => n.source !== TELEMETRY_SOURCES.LIVE_API).length;
+      const networkUnavailable = !isMock && (!unifi.username || !unifi.password);
+      const healthScore = calculateHealthScore({
+        hosts: nodes,
+        applications: prodApps,
+        activeIncidents,
+        unauthenticatedHosts,
+        networkUnavailable
+      });
       const aiStats = supervisor.getActiveStats();
 
       const onlineCount = nodes.filter(n => n.status === 'online').length;

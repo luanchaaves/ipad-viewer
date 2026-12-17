@@ -1,8 +1,9 @@
 /**
  * NEXUS — Proxmox VE Multi-Instance Integration Adapter
- * Supports authentic Proxmox VE API v2 across independent nodes (pve-v1, pve-01, future pve-03)
- * with robust timeouts, strict read-only security, TLS validation control, and zero synthetic fallbacks.
- * Separates telemetry provenance into LIVE_API, LIVE_PROBE, HISTORICAL, DEMO, and UNAVAILABLE.
+ * Supports authentic Proxmox VE API v2 across independent nodes (PVE 8.x & 9.x)
+ * with authenticated GET /nodes hostname discovery, strict separation between internal ID,
+ * visual alias (e.g. pve-v1), and real Proxmox hostname (e.g. v1), pre-flight TLS pinning,
+ * controlled discovery cache, and zero synthetic/historical fallbacks on authenticated API calls.
  */
 import https from 'node:https';
 import http from 'node:http';
@@ -11,7 +12,7 @@ import { TELEMETRY_SOURCES } from '../../../packages/contracts/src/index.js';
 import { loadBaseline, loadInventory, loadBackups, probeTcpPort } from '../../infra-reborn/src/index.js';
 
 /**
- * Execute HTTPS/HTTP JSON request with configurable TLS validation and strict timeout
+ * Execute HTTPS/HTTP JSON request with pre-flight TLS pinning and strict timeout
  */
 function requestJson(urlStr, options = {}) {
   return new Promise((resolve) => {
@@ -20,7 +21,8 @@ function requestJson(urlStr, options = {}) {
       const isHttps = url.protocol === 'https:';
       const isLoopback = url.hostname === '127.0.0.1' || url.hostname === 'localhost' || url.hostname === '::1';
       const isStrictProd = process.env.NODE_ENV === 'production';
-      // Reject insecure HTTP for authenticated integrations (only allow local loopback test servers outside NODE_ENV=production)
+
+      // Reject insecure HTTP for authenticated integrations (allow loopback test servers only outside NODE_ENV=production)
       if (!isHttps && !(options.allowInsecureHttp || (isLoopback && !isStrictProd))) {
         return resolve({
           ok: false,
@@ -29,6 +31,7 @@ function requestJson(urlStr, options = {}) {
           error: 'INSECURE_HTTP_REJECTED: HTTPS is required for authenticated Proxmox API connections'
         });
       }
+
       const client = isHttps ? https : http;
       const timeoutMs = options.timeoutMs || 4000;
       const pinnedFingerprint = options.pinnedFingerprint ? options.pinnedFingerprint.replace(/:/g, '').toUpperCase() : null;
@@ -41,7 +44,7 @@ function requestJson(urlStr, options = {}) {
         rejectUnauthorized
       };
 
-      // Pre-flight TLS Pinning: evaluate certificate BEFORE transmitting any headers or credentials
+      // Pre-flight TLS Pinning: validate certificate BEFORE transmitting any headers or credentials
       if (isHttps && pinnedFingerprint) {
         reqOptions.createConnection = (connOpts) => {
           const socket = tls.connect(connOpts);
@@ -85,7 +88,7 @@ function requestJson(urlStr, options = {}) {
         const isFpMismatch = err.message && err.message.includes('TLS_FINGERPRINT_MISMATCH');
         resolve({
           ok: false,
-          status: isFpMismatch ? 495 : 500,
+          status: isFpMismatch ? 495 : 503,
           statusText: isFpMismatch ? 'TLS Fingerprint Mismatch' : (err.code || 'Network Error'),
           error: err.message
         });
@@ -101,6 +104,17 @@ function requestJson(urlStr, options = {}) {
   });
 }
 
+function classifyApiError(apiRes) {
+  if (!apiRes) return 'UNAVAILABLE';
+  if (apiRes.status === 401) return 'AUTH_FAILED';
+  if (apiRes.status === 403) return 'FORBIDDEN';
+  if (apiRes.status === 404) return 'NOT_FOUND';
+  if (apiRes.status === 408 || apiRes.error === 'TIMEOUT') return 'TIMEOUT';
+  if (apiRes.status === 495) return 'TLS_MISMATCH';
+  if (apiRes.status === 503) return 'NETWORK_ERROR';
+  return 'API_ERROR';
+}
+
 export class ProxmoxAdapter {
   constructor({
     nodes = null,
@@ -111,23 +125,23 @@ export class ProxmoxAdapter {
     pinnedFingerprint = process.env.PROXMOX_FINGERPRINT || null,
     isMock = false,
     timeoutMs = 4000,
+    discoveryCacheTtlMs = 5 * 60 * 1000,
     allowInsecureTls = false
   } = {}) {
     this.isMock = isMock;
     this.timeoutMs = timeoutMs;
+    this.discoveryCacheTtlMs = discoveryCacheTtlMs;
     this.allowInsecureTls = allowInsecureTls;
     this.pinnedFingerprint = pinnedFingerprint;
+    this._discoveryCache = new Map(); // cacheKey -> { realNode, nodeSummary, discoveredAt }
 
     if (Array.isArray(nodes) && nodes.length > 0) {
-      this.nodes = nodes.map(n => ({
-        ...n,
-        pinnedFingerprint: n.pinnedFingerprint || this.pinnedFingerprint
-      }));
+      this.nodes = nodes.map(n => this._normalizeNodeConfig(n));
     } else if (process.env.PROXMOX_NODES) {
       try {
         const parsed = JSON.parse(process.env.PROXMOX_NODES);
         this.nodes = Array.isArray(parsed)
-          ? parsed.map(n => ({ ...n, pinnedFingerprint: n.pinnedFingerprint || this.pinnedFingerprint }))
+          ? parsed.map(n => this._normalizeNodeConfig(n))
           : [];
       } catch {
         this.nodes = [];
@@ -137,17 +151,31 @@ export class ProxmoxAdapter {
         ? token.split('=')
         : [tokenId || process.env.PROXMOX_TOKEN_ID || '', tokenSecret || process.env.PROXMOX_TOKEN_SECRET || token || ''];
       this.nodes = [
-        {
+        this._normalizeNodeConfig({
+          id: 'node-pve-v1',
           name: 'pve-v1',
+          alias: 'pve-v1',
           baseUrl: host.replace(/\/+$/, ''),
           tokenId: tId,
           tokenSecret: tSecret,
           pinnedFingerprint: this.pinnedFingerprint
-        }
+        })
       ];
     } else {
       this.nodes = [];
     }
+  }
+
+  _normalizeNodeConfig(n) {
+    const alias = n.alias || n.name || n.realNode || 'pve-node';
+    return {
+      ...n,
+      id: n.id || `node-${alias}`,
+      name: n.name || alias,
+      alias,
+      realNode: n.realNode || null,
+      pinnedFingerprint: n.pinnedFingerprint || this.pinnedFingerprint
+    };
   }
 
   /**
@@ -155,14 +183,12 @@ export class ProxmoxAdapter {
    */
   updateNodes(nodes = []) {
     if (!Array.isArray(nodes)) return;
-    this.nodes = nodes.map(n => ({
-      ...n,
-      pinnedFingerprint: n.pinnedFingerprint || this.pinnedFingerprint
-    }));
+    this.nodes = nodes.map(n => this._normalizeNodeConfig(n));
+    this._discoveryCache.clear();
   }
 
   /**
-   * Helper to build clean API v2 URL
+   * Build clean Proxmox API v2 URL
    */
   _buildApiUrl(baseUrl, endpoint) {
     const cleanBase = baseUrl.replace(/\/+$/, '').replace(/\/api2\/json$/, '');
@@ -171,7 +197,7 @@ export class ProxmoxAdapter {
   }
 
   /**
-   * Helper to query a specific Proxmox node API with authentication
+   * Execute authenticated GET against a specific Proxmox node API
    */
   async _queryNodeApi(nodeConfig, endpoint) {
     if (!nodeConfig?.baseUrl || !nodeConfig?.tokenId || !nodeConfig?.tokenSecret) {
@@ -195,7 +221,96 @@ export class ProxmoxAdapter {
   }
 
   /**
-   * Query all Proxmox hypervisor nodes
+   * Strictly resolve configured node entry without falling back to an unrelated host
+   */
+  _findConfiguredNode(identifier, targetIp = null) {
+    if (!identifier && !targetIp) return null;
+    const key = String(identifier || '').toLowerCase();
+
+    // Pass 1: exact identity match (id, name, alias, realNode) — never stolen by shared IP/loopback
+    const byIdentity = this.nodes.find(n => {
+      if (n.id && n.id.toLowerCase() === key) return true;
+      if (n.name && n.name.toLowerCase() === key) return true;
+      if (n.alias && n.alias.toLowerCase() === key) return true;
+      if (n.realNode && n.realNode.toLowerCase() === key) return true;
+      if (key === 'pve-v1' && (n.name === 'v1' || n.realNode === 'v1')) return true;
+      if (key === 'v1' && (n.name === 'pve-v1' || n.alias === 'pve-v1')) return true;
+      if (key === 'pve-01' && (n.name === 'pve01' || n.realNode === 'pve01')) return true;
+      if (key === 'pve01' && (n.name === 'pve-01' || n.alias === 'pve-01')) return true;
+      return false;
+    });
+    if (byIdentity) return byIdentity;
+
+    // Pass 2: non-loopback IP match only when identity match was absent
+    if (targetIp && targetIp !== '127.0.0.1' && targetIp !== 'localhost' && targetIp !== '::1') {
+      return this.nodes.find(n => {
+        if (!n.baseUrl) return false;
+        try { return new URL(n.baseUrl).hostname === targetIp; } catch { return false; }
+      }) || null;
+    }
+    return null;
+  }
+
+  /**
+   * Authenticated real hostname discovery via GET /nodes with controlled TTL cache.
+   * Never guesses visual aliases (like pve-v1) against /nodes/{alias}/status before consulting GET /nodes.
+   */
+  async _discoverRealNode(configuredNode, aliasName, targetHost, { forceRefresh = false } = {}) {
+    const cacheKey = configuredNode.id || configuredNode.baseUrl || aliasName;
+    const now = Date.now();
+    const cached = this._discoveryCache.get(cacheKey);
+    if (!forceRefresh && cached && (now - cached.discoveredAt) < this.discoveryCacheTtlMs) {
+      return { ok: true, realNode: cached.realNode, nodeSummary: cached.nodeSummary, fromCache: true };
+    }
+
+    const clusterRes = await this._queryNodeApi(configuredNode, '/nodes');
+    if (!clusterRes.ok) {
+      return { ok: false, apiResult: clusterRes };
+    }
+
+    const nodesList = Array.isArray(clusterRes.data?.data) ? clusterRes.data.data : [];
+    if (nodesList.length === 0) {
+      return {
+        ok: false,
+        apiResult: { ok: false, status: 404, statusText: 'Empty /nodes list', error: 'NO_NODES_RETURNED' }
+      };
+    }
+
+    // Match the real Proxmox node belonging to this standalone host / alias
+    const normAlias = String(aliasName || '').toLowerCase();
+    const normAliasCompact = normAlias.replace(/^pve-?/, '');
+    const matched =
+      nodesList.find(n => n.node && n.node.toLowerCase() === normAlias) ||
+      nodesList.find(n => configuredNode.realNode && n.node === configuredNode.realNode) ||
+      nodesList.find(n => targetHost && n.ip === targetHost) ||
+      nodesList.find(n => n.node && n.node.toLowerCase() === normAliasCompact) ||
+      nodesList.find(n => n.node && n.node.toLowerCase().replace(/^pve-?/, '') === normAliasCompact) ||
+      (nodesList.length === 1 ? nodesList[0] : null);
+
+    if (!matched?.node) {
+      return {
+        ok: false,
+        apiResult: {
+          ok: false,
+          status: 404,
+          statusText: `Node alias '${aliasName}' not matched in /nodes`,
+          error: 'NODE_ALIAS_UNRESOLVED'
+        }
+      };
+    }
+
+    configuredNode.realNode = matched.node;
+    this._discoveryCache.set(cacheKey, {
+      realNode: matched.node,
+      nodeSummary: matched,
+      discoveredAt: now
+    });
+
+    return { ok: true, realNode: matched.node, nodeSummary: matched, fromCache: false };
+  }
+
+  /**
+   * Query all Proxmox hypervisor nodes (deduplicated, preserving independent host isolation)
    */
   async getNodes() {
     if (this.isMock) {
@@ -203,6 +318,8 @@ export class ProxmoxAdapter {
         {
           id: 'node-pve-v1',
           node: 'pve-v1',
+          realNode: 'v1',
+          alias: 'pve-v1',
           ip: '10.0.12.10',
           status: 'online',
           authStatus: 'AUTHENTICATED',
@@ -210,6 +327,7 @@ export class ProxmoxAdapter {
           maxcpu: 12,
           mem: 14604926976,
           maxmem: 16133980160,
+          swap: { used: 134217728, total: 8589934592 },
           uptime: 3024000,
           latencyMs: 1.8,
           hardware: {
@@ -220,27 +338,24 @@ export class ProxmoxAdapter {
             ramSlots: '1/2 populated (16GB single stick)',
             upgradePlanned: 'Add 1x 16GB DDR4-2667 to enable Dual-Channel 32GB'
           },
-          storage: {
-            primaryPool: 'rpool/data',
-            pools: ['local', 'local-zfs']
-          },
-          snapshots: [
-            { pool: 'rpool/data', type: 'zfs_snapshot', status: 'VERIFIED' }
-          ],
+          storage: { primaryPool: 'rpool/data', pools: ['local', 'local-zfs'] },
+          snapshots: [],
           _isDemo: true,
           source: TELEMETRY_SOURCES.DEMO,
           updatedAt: new Date().toISOString()
         },
         {
           id: 'node-pve-01',
-          node: 'pve-01',
+          node: 'pve01',
+          alias: 'pve-01',
           ip: '10.0.12.18',
           status: 'online',
           authStatus: 'AUTHENTICATED',
           cpu: 0.12,
-          maxcpu: 12,
+          maxcpu: 4,
           mem: 8589934592,
           maxmem: 17179869184,
+          swap: { used: 0, total: 8589934592 },
           uptime: 1814400,
           latencyMs: 2.1,
           hardware: {
@@ -249,10 +364,8 @@ export class ProxmoxAdapter {
             ramInstalled: '16 GB DDR3',
             storage: 'SSD local LVM-thin'
           },
-          storage: {
-            primaryPool: 'local-lvm',
-            pools: ['local', 'local-lvm']
-          },
+          storage: { primaryPool: 'local-lvm', pools: ['local', 'local-lvm'] },
+          snapshots: [],
           _isDemo: true,
           source: TELEMETRY_SOURCES.DEMO,
           updatedAt: new Date().toISOString()
@@ -260,7 +373,6 @@ export class ProxmoxAdapter {
       ];
     }
 
-    // Load verified baseline & inventory specifications for node definitions
     const baseline = loadBaseline();
     const inventory = loadInventory();
     const backups = loadBackups();
@@ -270,21 +382,23 @@ export class ProxmoxAdapter {
       { id: 'node-pve-01', name: 'pve-01', role: 'Homelab Proxmox VE 8.x' }
     ];
 
-    // Merge all dynamically configured Proxmox nodes (e.g., pve-03 or nodes registered via Config Studio)
+    // Deduplicated merge of baseline hosts + dynamically configured nodes (e.g. pve-03)
     const allTargetNodes = [...baselineNodes];
     for (const cn of this.nodes) {
+      let hostIp = null;
+      try { hostIp = cn.baseUrl ? new URL(cn.baseUrl).hostname : null; } catch {}
+
       const alreadyIncluded = allTargetNodes.some(bn =>
         bn.id === cn.id ||
         bn.name === cn.name ||
+        bn.name === cn.alias ||
         (cn.realNode && bn.name === cn.realNode) ||
-        (bn.ip && cn.baseUrl && cn.baseUrl.includes(bn.ip))
+        (bn.ip && hostIp && bn.ip === hostIp)
       );
       if (!alreadyIncluded) {
-        let hostIp = null;
-        try { hostIp = cn.baseUrl ? new URL(cn.baseUrl).hostname : null; } catch {}
         allTargetNodes.push({
-          id: cn.id || `node-${cn.name}`,
-          name: cn.name || cn.realNode || 'pve-node',
+          id: cn.id || `node-${cn.alias || cn.name}`,
+          name: cn.alias || cn.name || cn.realNode || 'pve-node',
           role: cn.role || 'Hypervisor Proxmox VE',
           ip: hostIp
         });
@@ -294,37 +408,36 @@ export class ProxmoxAdapter {
     const results = [];
 
     for (const bNode of allTargetNodes) {
-      const nodeName = bNode.name;
+      const aliasName = bNode.name;
       const invMatch = inventory.data?.physical_hardware?.find(h =>
         h.id === (bNode.id === 'node-pve-v1' ? 'PHYS-01' : 'PHYS-02') ||
-        h.hostname?.includes(nodeName)
+        h.hostname?.includes(aliasName)
       );
 
-      // Find configured node credentials if any
-      const configuredNode = this.nodes.find(n =>
-        n.name === nodeName ||
-        n.realNode === nodeName ||
-        n.id === bNode.id ||
-        (n.baseUrl && bNode.ip && n.baseUrl.includes(bNode.ip))
-      ) || (this.nodes.length === 1 ? this.nodes[0] : null);
+      // Strictly find credentials for THIS host (never fall back to a different host!)
+      const configuredNode = this._findConfiguredNode(aliasName, bNode.ip) ||
+        this._findConfiguredNode(bNode.id, bNode.ip);
 
-      const targetHost = configuredNode?.baseUrl
-        ? new URL(configuredNode.baseUrl).hostname
-        : (bNode.ip || null);
-      const targetPort = configuredNode?.baseUrl
-        ? (parseInt(new URL(configuredNode.baseUrl).port, 10) || 8006)
-        : 8006;
+      let targetHost = bNode.ip || null;
+      let targetPort = 8006;
+      if (configuredNode?.baseUrl) {
+        try {
+          const parsedUrl = new URL(configuredNode.baseUrl);
+          targetHost = parsedUrl.hostname;
+          targetPort = parseInt(parsedUrl.port, 10) || (parsedUrl.protocol === 'https:' ? 8006 : 80);
+        } catch {}
+      }
 
-      // 1. Check reachability via TCP Probe
+      // 1. Live TCP reachability probe
       let liveProbe = { open: false, latencyMs: null, status: 'UNKNOWN' };
       if (targetHost) {
         liveProbe = await probeTcpPort(targetHost, targetPort, 1500);
       }
 
-      // Hardware specifications from verified baseline inventory (Historical)
+      // Historical hardware specifications (strictly tagged HISTORICAL)
       const hardwareSpec = {
         manufacturer: bNode.hardware?.manufacturer || invMatch?.hardware_specs?.manufacturer || 'Unknown',
-        model: bNode.hardware?.model || invMatch?.hardware_specs?.model || nodeName,
+        model: bNode.hardware?.model || invMatch?.hardware_specs?.model || aliasName,
         motherboard: bNode.hardware?.motherboard || invMatch?.hardware_specs?.motherboard || null,
         cpuModel: bNode.hardware?.cpu || invMatch?.hardware_specs?.cpu || null,
         ramInstalledMb: bNode.hardware?.ram_installed_mb || 16384,
@@ -336,76 +449,114 @@ export class ProxmoxAdapter {
         source: TELEMETRY_SOURCES.HISTORICAL
       };
 
-      // 2. If node has API token, query authentic live API v2
+      // 2. If host has API credentials, discover real hostname via GET /nodes FIRST, then query /nodes/{realNode}/status & /storage
       let apiResult = null;
-      let discoveredNodeName = configuredNode?.realNode || null;
+      let discoveredNodeName = null;
+      let discoveredSummary = null;
+      let liveStoragePools = null;
 
       if (configuredNode && configuredNode.tokenId && configuredNode.tokenSecret) {
-        const initialTarget = discoveredNodeName || nodeName;
-        apiResult = await this._queryNodeApi(configuredNode, `/nodes/${initialTarget}/status`);
+        let discovery = await this._discoverRealNode(configuredNode, aliasName, targetHost);
 
-        const nodeNotFound = (!apiResult.ok && (
-          apiResult.status === 404 ||
-          JSON.stringify(apiResult.data || {}).includes('does not exist')
-        )) || (apiResult.ok && Array.isArray(apiResult.data?.data) && apiResult.data.data.length === 0);
+        if (discovery.ok) {
+          discoveredNodeName = discovery.realNode;
+          discoveredSummary = discovery.nodeSummary;
 
-        // If direct query failed because node name is an alias (like 'v1' vs 'pve-v1'), dynamically resolve from /nodes
-        if (nodeNotFound && !discoveredNodeName) {
-          const clusterRes = await this._queryNodeApi(configuredNode, '/nodes');
-          if (clusterRes.ok && Array.isArray(clusterRes.data?.data) && clusterRes.data.data.length > 0) {
-            const matched = clusterRes.data.data.find(n =>
-              n.node === nodeName ||
-              (targetHost && n.ip === targetHost) ||
-              (nodeName === 'pve-v1' && n.node === 'v1') ||
-              (nodeName === 'pve-01' && (n.node === 'pve01' || n.node === 'pve-01'))
-            ) || clusterRes.data.data[0];
+          // Query detailed status using the REAL discovered hostname (never the visual alias)
+          apiResult = await this._queryNodeApi(configuredNode, `/nodes/${encodeURIComponent(discoveredNodeName)}/status`);
 
-            if (matched?.node) {
-              discoveredNodeName = matched.node;
-              configuredNode.realNode = discoveredNodeName;
-              apiResult = await this._queryNodeApi(configuredNode, `/nodes/${discoveredNodeName}/status`);
-              if (!apiResult.ok && matched.status) {
-                apiResult = { ok: true, status: 200, data: { data: matched } };
-              }
+          // If a cached hostname failed with HTTP 404 or 500 (e.g. hostname lookup failed), refresh discovery once
+          if (!apiResult.ok && discovery.fromCache && (apiResult.status === 404 || apiResult.status === 500)) {
+            discovery = await this._discoverRealNode(configuredNode, aliasName, targetHost, { forceRefresh: true });
+            if (discovery.ok) {
+              discoveredNodeName = discovery.realNode;
+              discoveredSummary = discovery.nodeSummary;
+              apiResult = await this._queryNodeApi(configuredNode, `/nodes/${encodeURIComponent(discoveredNodeName)}/status`);
+            } else {
+              apiResult = discovery.apiResult;
             }
           }
+
+          // If /status succeeded, also fetch real storage pools from /nodes/{realNode}/storage
+          if (apiResult.ok && apiResult.data?.data) {
+            const storageRes = await this._queryNodeApi(configuredNode, `/nodes/${encodeURIComponent(discoveredNodeName)}/storage`);
+            if (storageRes.ok && Array.isArray(storageRes.data?.data)) {
+              liveStoragePools = storageRes.data.data.map(s => ({
+                storage: s.storage,
+                type: s.type,
+                content: s.content || null,
+                totalBytes: typeof s.total === 'number' ? s.total : null,
+                usedBytes: typeof s.used === 'number' ? s.used : null,
+                availBytes: typeof s.avail === 'number' ? s.avail : null,
+                active: Boolean(s.active),
+                source: TELEMETRY_SOURCES.LIVE_API
+              }));
+            }
+          } else if (!apiResult.ok && discoveredSummary && discoveredSummary.status === 'online' && apiResult.status !== 401 && apiResult.status !== 403 && apiResult.status !== 495) {
+            // /nodes returned authentic node metrics even if /status was restricted/unavailable
+            apiResult = { ok: true, status: 200, data: { data: discoveredSummary } };
+          }
+        } else {
+          apiResult = discovery.apiResult;
         }
       }
 
       // Case A: Authenticated Live API Response
       if (apiResult && apiResult.ok && apiResult.data?.data) {
         let liveData = apiResult.data.data;
-        const queryTarget = discoveredNodeName || nodeName;
         if (Array.isArray(liveData)) {
-          liveData = liveData.find(n => n.node === queryTarget || n.node === nodeName) || liveData[0] || {};
+          liveData = liveData.find(n => n.node === discoveredNodeName) || liveData[0] || {};
         }
-        const effectiveNodeName = discoveredNodeName || nodeName;
-        const cpuFraction = typeof liveData.cpu === 'number' ? liveData.cpu : null;
-        const memUsed = liveData.memory?.used ?? liveData.mem ?? null;
-        const memTotal = liveData.memory?.total ?? liveData.maxmem ?? (hardwareSpec.ramInstalledMb * 1024 * 1024);
-        const uptimeSec = typeof liveData.uptime === 'number' ? liveData.uptime : null;
+
+        const effectiveRealNode = discoveredNodeName || liveData.node || aliasName;
+        const cpuFraction = typeof liveData.cpu === 'number' ? liveData.cpu : (typeof discoveredSummary?.cpu === 'number' ? discoveredSummary.cpu : null);
+        const memUsed = liveData.memory?.used ?? liveData.mem ?? discoveredSummary?.mem ?? null;
+        const memTotal = liveData.memory?.total ?? liveData.maxmem ?? discoveredSummary?.maxmem ?? null;
+        const swapUsed = liveData.swap?.used ?? null;
+        const swapTotal = liveData.swap?.total ?? null;
+        const uptimeSec = typeof liveData.uptime === 'number' ? liveData.uptime : (typeof discoveredSummary?.uptime === 'number' ? discoveredSummary.uptime : null);
+        const maxCpu = liveData.cpuinfo?.cpus ?? liveData.maxcpu ?? discoveredSummary?.maxcpu ?? null;
+
+        const primaryPool = liveStoragePools?.find(p => p.active && (p.storage === 'local-zfs' || p.storage === 'local-lvm' || p.storage === 'local')) || liveStoragePools?.[0] || null;
 
         results.push({
           id: bNode.id,
-          node: effectiveNodeName,
-          alias: effectiveNodeName !== nodeName ? nodeName : undefined,
-          role: bNode.role || 'Hypervisor Proxmox VE 8.x',
+          node: effectiveRealNode,
+          realNode: effectiveRealNode,
+          alias: aliasName,
+          role: bNode.role || 'Hypervisor Proxmox VE',
           ip: targetHost,
-          status: liveData.status || 'online',
+          status: liveData.status || discoveredSummary?.status || 'online',
           authStatus: 'AUTHENTICATED',
+          pveVersion: liveData.pveversion || null,
+          kernelVersion: liveData.kversion || null,
           latencyMs: liveProbe.latencyMs,
           probePort: targetPort,
           cpu: cpuFraction,
-          maxcpu: liveData.cpuinfo?.cpus ?? liveData.maxcpu ?? (hardwareSpec.cpuModel?.includes('6C/12T') ? 12 : 4),
+          maxcpu: maxCpu,
           mem: memUsed,
           maxmem: memTotal,
+          swap: (swapUsed !== null || swapTotal !== null) ? { used: swapUsed, total: swapTotal } : null,
           uptime: uptimeSec,
-          hardware: hardwareSpec,
-          storage: {
-            primaryPool: nodeName === 'pve-v1' ? 'rpool/data' : 'local-lvm',
-            type: nodeName === 'pve-v1' ? 'zfs' : 'lvm-thin',
-            health: 'ONLINE'
+          hardware: {
+            ...hardwareSpec,
+            cpuModel: liveData.cpuinfo?.model || hardwareSpec.cpuModel
           },
+          storage: primaryPool
+            ? {
+                primaryPool: primaryPool.storage,
+                type: primaryPool.type,
+                health: primaryPool.active ? 'ONLINE' : 'INACTIVE',
+                pools: liveStoragePools,
+                source: TELEMETRY_SOURCES.LIVE_API
+              }
+            : {
+                primaryPool: null,
+                type: null,
+                health: 'UNAVAILABLE',
+                pools: [],
+                source: TELEMETRY_SOURCES.UNAVAILABLE
+              },
           snapshots: [],
           backups: backups.data || [],
           _isDemo: false,
@@ -415,33 +566,41 @@ export class ProxmoxAdapter {
         continue;
       }
 
-      // Case B: Unauthenticated / Port Open (Live Probe reachable, but no API auth or API error)
+      // Case B: Unauthenticated or API Error while Port Open (Live Probe only — ZERO fabricated metrics)
       if (liveProbe.open) {
-        const isApiDegraded = apiResult && !apiResult.ok;
+        const hasCreds = Boolean(configuredNode?.tokenId && configuredNode?.tokenSecret);
+        const errClass = hasCreds ? classifyApiError(apiResult) : 'UNCONFIGURED';
+        const isApiFailure = hasCreds && apiResult && !apiResult.ok;
+
         results.push({
           id: bNode.id,
-          node: nodeName,
-          role: bNode.role || 'Hypervisor Proxmox VE 8.x',
+          node: aliasName,
+          realNode: null,
+          alias: aliasName,
+          role: bNode.role || 'Hypervisor Proxmox VE',
           ip: targetHost,
-          status: isApiDegraded ? 'DEGRADED' : 'online',
-          authStatus: configuredNode?.tokenId ? (isApiDegraded ? 'API_ERROR' : 'AUTH_FAILED') : 'UNCONFIGURED',
-          authNote: configuredNode?.tokenId
-            ? `Proxmox VE API returned HTTP ${apiResult?.status || 500}: requires read-only PVEAuditor API token`
+          status: isApiFailure ? 'DEGRADED' : 'online',
+          authStatus: errClass,
+          authNote: isApiFailure
+            ? `Proxmox VE API error (${errClass}, HTTP ${apiResult.status || 500}): ${apiResult.error || apiResult.statusText || 'API failure'}`
             : 'Proxmox VE API credentials not configured; reporting reachability via live TCP probe',
           latencyMs: liveProbe.latencyMs,
           probePort: targetPort,
-          cpu: null,       // Strictly null: no fake 0.14 or 0.18
-          maxcpu: hardwareSpec.cpuModel?.includes('6C/12T') ? 12 : 4,
-          mem: null,       // Strictly null: sensor unavailable without API auth
-          maxmem: hardwareSpec.ramInstalledMb * 1024 * 1024,
-          uptime: null,    // Strictly null: no fake 3024000
+          cpu: null,
+          maxcpu: null,
+          mem: null,
+          maxmem: null,
+          swap: null,
+          uptime: null,
           hardware: hardwareSpec,
           storage: {
-            primaryPool: nodeName === 'pve-v1' ? 'rpool/data' : 'local-lvm',
-            type: nodeName === 'pve-v1' ? 'zfs' : 'lvm-thin',
-            health: 'PROBE_OPEN'
+            primaryPool: null,
+            type: null,
+            health: 'UNAVAILABLE',
+            pools: [],
+            source: TELEMETRY_SOURCES.UNAVAILABLE
           },
-          snapshots: [],   // Strictly empty: no static synthetic snapshots
+          snapshots: [],
           backups: backups.data || [],
           _isDemo: false,
           source: TELEMETRY_SOURCES.LIVE_PROBE,
@@ -453,23 +612,28 @@ export class ProxmoxAdapter {
       // Case C: Unreachable / Disconnected
       results.push({
         id: bNode.id,
-        node: nodeName,
-        role: bNode.role || 'Hypervisor Proxmox VE 8.x',
+        node: aliasName,
+        realNode: null,
+        alias: aliasName,
+        role: bNode.role || 'Hypervisor Proxmox VE',
         ip: targetHost,
         status: 'DISCONNECTED',
-        authStatus: 'UNAVAILABLE',
+        authStatus: apiResult ? classifyApiError(apiResult) : 'UNAVAILABLE',
         latencyMs: null,
         probePort: targetPort,
         cpu: null,
-        maxcpu: hardwareSpec.cpuModel?.includes('6C/12T') ? 12 : 4,
+        maxcpu: null,
         mem: null,
-        maxmem: hardwareSpec.ramInstalledMb * 1024 * 1024,
+        maxmem: null,
+        swap: null,
         uptime: null,
         hardware: hardwareSpec,
         storage: {
-          primaryPool: nodeName === 'pve-v1' ? 'rpool/data' : 'local-lvm',
-          type: nodeName === 'pve-v1' ? 'zfs' : 'lvm-thin',
-          health: 'UNREACHABLE'
+          primaryPool: null,
+          type: null,
+          health: 'UNREACHABLE',
+          pools: [],
+          source: TELEMETRY_SOURCES.UNAVAILABLE
         },
         snapshots: [],
         backups: backups.data || [],
@@ -483,11 +647,12 @@ export class ProxmoxAdapter {
   }
 
   /**
-   * Query workloads (VMs and LXCs) for a specific node
+   * Query workloads (VMs and LXCs) for a specific node using its real discovered hostname.
+   * When authenticated API calls succeed, returns the real inventory (even if empty — zero historical fallback).
    */
   async getWorkloads(nodeName) {
     if (this.isMock) {
-      if (nodeName === 'pve-v1') {
+      if (nodeName === 'pve-v1' || nodeName === 'v1') {
         return [
           {
             vmid: 101,
@@ -533,43 +698,30 @@ export class ProxmoxAdapter {
           os: 'Ubuntu 26.04 LTS',
           _isDemo: true,
           source: TELEMETRY_SOURCES.DEMO
-        },
-        {
-          vmid: 100,
-          name: 'lab-pessoal',
-          type: 'qemu',
-          status: 'running',
-          liveStatus: 'HEALTHY',
-          cpus: 4,
-          maxmem: 8589934592,
-          mem: 3435973836,
-          ip: '10.0.12.51',
-          os: 'Ubuntu 26.04 LTS',
-          _isDemo: true,
-          source: TELEMETRY_SOURCES.DEMO
         }
       ];
     }
 
-    const configuredNode = this.nodes.find(n =>
-      n.name === nodeName ||
-      n.realNode === nodeName ||
-      (nodeName === 'pve-v1' && (n.name === 'v1' || n.realNode === 'v1')) ||
-      (nodeName === 'pve-01' && (n.name === 'pve01' || n.realNode === 'pve01'))
-    ) || (this.nodes.length === 1 ? this.nodes[0] : null);
+    const configuredNode = this._findConfiguredNode(nodeName);
 
-    const actualNode = configuredNode?.realNode || nodeName;
-
-    // If configured with API token, attempt authentic QEMU and LXC collection
+    // Authenticated LIVE_API collection
     if (configuredNode && configuredNode.tokenId && configuredNode.tokenSecret) {
+      let targetHost = null;
+      try { targetHost = new URL(configuredNode.baseUrl).hostname; } catch {}
+
+      const discovery = await this._discoverRealNode(configuredNode, configuredNode.alias || nodeName, targetHost);
+      if (!discovery.ok) {
+        return [];
+      }
+      const actualNode = discovery.realNode;
+
       try {
         const [qemuRes, lxcRes] = await Promise.all([
-          this._queryNodeApi(configuredNode, `/nodes/${actualNode}/qemu`),
-          this._queryNodeApi(configuredNode, `/nodes/${actualNode}/lxc`)
+          this._queryNodeApi(configuredNode, `/nodes/${encodeURIComponent(actualNode)}/qemu`),
+          this._queryNodeApi(configuredNode, `/nodes/${encodeURIComponent(actualNode)}/lxc`)
         ]);
 
         const workloads = [];
-
         if (qemuRes.ok && Array.isArray(qemuRes.data?.data)) {
           for (const vm of qemuRes.data.data) {
             workloads.push({
@@ -578,10 +730,11 @@ export class ProxmoxAdapter {
               type: 'qemu',
               status: vm.status,
               liveStatus: vm.status === 'running' ? 'HEALTHY' : 'STOPPED',
-              cpus: vm.cpus || vm.maxcpu || null,
-              maxmem: vm.maxmem || null,
-              mem: vm.mem || null,
-              uptime: vm.uptime || null,
+              cpus: vm.cpus ?? vm.maxcpu ?? null,
+              cpu: typeof vm.cpu === 'number' ? vm.cpu : null,
+              maxmem: vm.maxmem ?? null,
+              mem: vm.mem ?? null,
+              uptime: vm.uptime ?? null,
               _isDemo: false,
               source: TELEMETRY_SOURCES.LIVE_API
             });
@@ -596,128 +749,87 @@ export class ProxmoxAdapter {
               type: 'lxc',
               status: ct.status,
               liveStatus: ct.status === 'running' ? 'HEALTHY' : 'STOPPED',
-              cpus: ct.cpus || ct.maxcpu || null,
-              maxmem: ct.maxmem || null,
-              mem: ct.mem || null,
-              uptime: ct.uptime || null,
+              cpus: ct.cpus ?? ct.maxcpu ?? null,
+              cpu: typeof ct.cpu === 'number' ? ct.cpu : null,
+              maxmem: ct.maxmem ?? null,
+              mem: ct.mem ?? null,
+              uptime: ct.uptime ?? null,
               _isDemo: false,
               source: TELEMETRY_SOURCES.LIVE_API
             });
           }
         }
 
-        if (workloads.length > 0) {
+        // Strict integrity: if authenticated API succeeded, return exact inventory (even if empty — ZERO historical fallback!)
+        if (qemuRes.ok || lxcRes.ok) {
           return workloads;
         }
+        return [];
       } catch {
-        // Fall back to baseline probe
+        return [];
       }
     }
 
-    // Baseline inventory reconciliation with read-only TCP probing
-    const baseline = loadBaseline();
-    const nodeData = baseline.data?.nodes?.find(n => n.name === nodeName);
-    if (!nodeData || !nodeData.workloads) return [];
-
-    const workloads = [];
-    for (const wl of nodeData.workloads) {
-      let probe = { open: false, latencyMs: null };
-      if (wl.ip) {
-        const port = wl.vmid === 101 && nodeName === 'pve-v1' ? 3001 :
-                     wl.vmid === 103 ? 8443 :
-                     22;
-        probe = await probeTcpPort(wl.ip, port, 1000);
-      }
-
-      workloads.push({
-        vmid: wl.vmid,
-        name: wl.name,
-        type: wl.type || 'qemu',
-        status: wl.status,
-        liveStatus: probe.open ? 'HEALTHY' : (wl.status === 'running' ? 'UNREACHABLE' : 'OUTAGE'),
-        latencyMs: probe.latencyMs,
-        cpus: wl.cores || wl.cpus || 4,
-        maxmem: (wl.allocated_ram_mb || 4096) * 1024 * 1024,
-        mem: null, // Strictly null when no live API query; historical baseline spec is in allocated_ram_mb
-        ip: wl.ip,
-        os: wl.os,
-        _isDemo: false,
-        source: probe.open ? TELEMETRY_SOURCES.LIVE_PROBE : TELEMETRY_SOURCES.HISTORICAL
-      });
-    }
-
-    return workloads;
+    // Unauthenticated host: never pretend historical baseline workloads are active LIVE workloads
+    return [];
   }
 
   /**
-   * Query storage pools for a specific node
+   * Query storage pools for a specific node using its real discovered hostname
    */
   async getStorage(nodeName) {
-    const configuredNode = this.nodes.find(n =>
-      n.name === nodeName ||
-      n.realNode === nodeName ||
-      (nodeName === 'pve-v1' && (n.name === 'v1' || n.realNode === 'v1')) ||
-      (nodeName === 'pve-01' && (n.name === 'pve01' || n.realNode === 'pve01'))
-    ) || (this.nodes.length === 1 && this.nodes[0].name === nodeName ? this.nodes[0] : null);
-
-    const actualNode = configuredNode?.realNode || nodeName;
-
-    if (configuredNode && configuredNode.tokenId && configuredNode.tokenSecret) {
-      const res = await this._queryNodeApi(configuredNode, `/nodes/${actualNode}/storage`);
-      if (res.ok && Array.isArray(res.data?.data)) {
-        return res.data.data.map(s => ({
-          storage: s.storage,
-          type: s.type,
-          content: s.content,
-          totalBytes: s.total,
-          usedBytes: s.used,
-          availBytes: s.avail,
-          active: Boolean(s.active),
-          source: TELEMETRY_SOURCES.LIVE_API
-        }));
-      }
+    const configuredNode = this._findConfiguredNode(nodeName);
+    if (!configuredNode || !configuredNode.tokenId || !configuredNode.tokenSecret) {
+      return [];
     }
 
-    // Historical baseline storage spec
-    return [
-      {
-        storage: nodeName === 'pve-v1' ? 'rpool/data' : 'local-lvm',
-        type: nodeName === 'pve-v1' ? 'zfspool' : 'lvmthin',
-        totalBytes: null,
-        usedBytes: null,
-        availBytes: null,
-        active: true,
-        source: TELEMETRY_SOURCES.HISTORICAL
-      }
-    ];
+    let targetHost = null;
+    try { targetHost = new URL(configuredNode.baseUrl).hostname; } catch {}
+
+    const discovery = await this._discoverRealNode(configuredNode, configuredNode.alias || nodeName, targetHost);
+    if (!discovery.ok) return [];
+
+    const res = await this._queryNodeApi(configuredNode, `/nodes/${encodeURIComponent(discovery.realNode)}/storage`);
+    if (res.ok && Array.isArray(res.data?.data)) {
+      return res.data.data.map(s => ({
+        storage: s.storage,
+        type: s.type,
+        content: s.content || null,
+        totalBytes: typeof s.total === 'number' ? s.total : null,
+        usedBytes: typeof s.used === 'number' ? s.used : null,
+        availBytes: typeof s.avail === 'number' ? s.avail : null,
+        active: Boolean(s.active),
+        source: TELEMETRY_SOURCES.LIVE_API
+      }));
+    }
+    return [];
   }
 
   /**
    * Query authentic snapshots for a specific workload (VM or LXC)
    */
   async getSnapshots(nodeName, vmid, type = 'qemu') {
-    const configuredNode = this.nodes.find(n =>
-      n.name === nodeName ||
-      n.realNode === nodeName ||
-      (nodeName === 'pve-v1' && (n.name === 'v1' || n.realNode === 'v1')) ||
-      (nodeName === 'pve-01' && (n.name === 'pve01' || n.realNode === 'pve01'))
-    ) || (this.nodes.length === 1 ? this.nodes[0] : null);
-
-    const actualNode = configuredNode?.realNode || nodeName;
-
-    if (configuredNode && configuredNode.tokenId && configuredNode.tokenSecret) {
-      const res = await this._queryNodeApi(configuredNode, `/nodes/${actualNode}/${type}/${vmid}/snapshot`);
-      if (res.ok && Array.isArray(res.data?.data)) {
-        return res.data.data.map(s => ({
-          name: s.name,
-          description: s.description || null,
-          snaptime: s.snaptime || null,
-          vmstate: Boolean(s.vmstate),
-          source: TELEMETRY_SOURCES.LIVE_API
-        }));
-      }
+    const configuredNode = this._findConfiguredNode(nodeName);
+    if (!configuredNode || !configuredNode.tokenId || !configuredNode.tokenSecret) {
+      return [];
     }
 
+    let targetHost = null;
+    try { targetHost = new URL(configuredNode.baseUrl).hostname; } catch {}
+
+    const discovery = await this._discoverRealNode(configuredNode, configuredNode.alias || nodeName, targetHost);
+    if (!discovery.ok) return [];
+
+    const res = await this._queryNodeApi(configuredNode, `/nodes/${encodeURIComponent(discovery.realNode)}/${type}/${vmid}/snapshot`);
+    if (res.ok && Array.isArray(res.data?.data)) {
+      return res.data.data.map(s => ({
+        name: s.name,
+        description: s.description || null,
+        snaptime: s.snaptime || null,
+        vmstate: Boolean(s.vmstate),
+        source: TELEMETRY_SOURCES.LIVE_API
+      }));
+    }
     return [];
   }
 }

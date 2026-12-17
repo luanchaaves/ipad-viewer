@@ -88,7 +88,7 @@ services:
       - "80:80"
       - "443:443"
     volumes:
-      - ${NEXUS_CERTS_DIR:-./data/certs}:/etc/nginx/certs:ro
+      - ${NEXUS_PUBLIC_CERTS_DIR:-${NEXUS_CERTS_DIR:-./data/certs}}:/etc/nginx/certs:ro
     depends_on:
       core-api:
         condition: service_healthy
