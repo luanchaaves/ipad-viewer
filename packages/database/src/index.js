@@ -218,6 +218,22 @@ export class UserRepository {
   }
 
   create(user) {
+    const existing = this.findByUsername(user.username);
+    if (existing) {
+      const updated = this.update(existing.id, {
+        email: user.email !== undefined ? user.email : existing.email,
+        passwordHash: user.passwordHash !== undefined ? user.passwordHash : existing.passwordHash,
+        role: user.role !== undefined ? user.role : existing.role,
+        kioskPin: user.kioskPin !== undefined ? user.kioskPin : existing.kioskPin,
+        isActive: user.isActive !== undefined ? user.isActive : existing.isActive
+      });
+      this.storage.executeSql(
+        'INSERT INTO nexus_users (id, username, email, password_hash, role, kiosk_pin, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (username) DO UPDATE SET email = EXCLUDED.email, password_hash = EXCLUDED.password_hash, role = EXCLUDED.role, kiosk_pin = EXCLUDED.kiosk_pin;',
+        [existing.id, existing.username, user.email || existing.email, user.passwordHash || existing.passwordHash, user.role || existing.role, user.kioskPin || existing.kioskPin, existing.createdAt || new Date().toISOString()]
+      );
+      return updated;
+    }
+
     const record = {
       id: user.id || `usr-${crypto.randomUUID().substring(0, 8)}`,
       username: user.username,
@@ -232,7 +248,7 @@ export class UserRepository {
     this.storage.data.users.push(record);
     this.storage.save();
     this.storage.executeSql(
-      'INSERT INTO nexus_users (id, username, email, password_hash, role, kiosk_pin, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (id) DO UPDATE SET username = EXCLUDED.username, email = EXCLUDED.email, password_hash = EXCLUDED.password_hash, role = EXCLUDED.role, kiosk_pin = EXCLUDED.kiosk_pin;',
+      'INSERT INTO nexus_users (id, username, email, password_hash, role, kiosk_pin, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (username) DO UPDATE SET id = EXCLUDED.id, email = EXCLUDED.email, password_hash = EXCLUDED.password_hash, role = EXCLUDED.role, kiosk_pin = EXCLUDED.kiosk_pin;',
       [record.id, record.username, record.email, record.passwordHash, record.role, record.kioskPin, record.createdAt]
     );
     const { passwordHash, ...safe } = record;
@@ -590,6 +606,10 @@ export class IncidentRepository {
   constructor(storage) { this.storage = storage; }
 
   list() { return this.storage.data.incidents; }
+
+  findById(id) {
+    return this.storage.data.incidents.find(i => i.id === id) || null;
+  }
 
   findActive() {
     return this.storage.data.incidents.filter(i => i.status !== 'RESOLVED');
@@ -1483,8 +1503,12 @@ export class NexusDatabase {
 
     lines.push(`INSERT INTO nexus_meta (id, version, last_backup_at, updated_at) VALUES ('main', '1.2.0', ${escapeSql(timestamp)}, ${escapeSql(timestamp)}) ON CONFLICT (id) DO UPDATE SET updated_at = EXCLUDED.updated_at, last_backup_at = EXCLUDED.last_backup_at;`);
 
+    const seenUsernames = new Set();
     for (const u of this.storage.data.users || []) {
-      lines.push(`INSERT INTO nexus_users (id, username, email, password_hash, role, kiosk_pin, created_at) VALUES (${escapeSql(u.id)}, ${escapeSql(u.username)}, ${escapeSql(u.email)}, ${escapeSql(u.passwordHash)}, ${escapeSql(u.role)}, ${escapeSql(u.kioskPin)}, ${escapeSql(u.createdAt || timestamp)}) ON CONFLICT (id) DO UPDATE SET password_hash = EXCLUDED.password_hash, role = EXCLUDED.role;`);
+      const lower = (u.username || '').toLowerCase();
+      if (seenUsernames.has(lower)) continue;
+      seenUsernames.add(lower);
+      lines.push(`INSERT INTO nexus_users (id, username, email, password_hash, role, kiosk_pin, created_at) VALUES (${escapeSql(u.id)}, ${escapeSql(u.username)}, ${escapeSql(u.email)}, ${escapeSql(u.passwordHash)}, ${escapeSql(u.role)}, ${escapeSql(u.kioskPin)}, ${escapeSql(u.createdAt || timestamp)}) ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash, role = EXCLUDED.role;`);
     }
 
     for (const s of this.storage.data.sessions || []) {
