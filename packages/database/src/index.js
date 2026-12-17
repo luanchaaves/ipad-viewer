@@ -12,6 +12,36 @@ import pg from 'pg';
 
 const { Pool, Client } = pg;
 
+// Ensure pg never defaults to OS user 'root' on Linux runners
+if (!process.env.PGUSER && (process.env.USER === 'root' || !process.env.USER)) {
+  process.env.PGUSER = 'nexus';
+}
+
+export function getPgConfig(databaseUrl = process.env.DATABASE_URL) {
+  if (!databaseUrl) return null;
+  try {
+    const parsed = new URL(databaseUrl);
+    const user = parsed.username || process.env.PGUSER || 'nexus';
+    const password = parsed.password || process.env.PGPASSWORD;
+    const host = parsed.hostname || '127.0.0.1';
+    const port = parseInt(parsed.port || '5432', 10);
+    const database = parsed.pathname.replace(/^\//, '') || 'nexus_db';
+    return {
+      connectionString: databaseUrl,
+      user,
+      password,
+      host,
+      port,
+      database
+    };
+  } catch {
+    return {
+      connectionString: databaseUrl,
+      user: process.env.PGUSER || 'nexus'
+    };
+  }
+}
+
 export class StorageEngine {
   constructor({ storagePath = null } = {}) {
     const isTest = process.env.NODE_ENV === 'test' || process.env.NEXUS_TEST_MODE === 'true';
@@ -20,9 +50,24 @@ export class StorageEngine {
         ? path.resolve(os.tmpdir(), `nexus-test-store-${process.pid}.json`)
         : path.resolve(process.cwd(), 'data', 'nexus-store.json')
     );
+    this.pgPool = null;
+    this.databaseUrl = null;
+    this.isProduction = process.env.NODE_ENV === 'production' || process.env.NEXUS_MODE === 'PRODUCTION';
     this.data = this._initSchema();
     this.ensureDirectory();
     this.load();
+  }
+
+  executeSql(sql, params = []) {
+    if (!this.pgPool) return Promise.resolve(null);
+    return this.pgPool.query(sql, params).catch(err => {
+      if (this.isProduction) {
+        console.error(`[NexusDatabase] FATAL: PostgreSQL mutation failed in PRODUCTION: ${err.message}`);
+        throw new Error(`[NexusDatabase] Production PostgreSQL mutation failed: ${err.message}`);
+      }
+      console.warn(`[NexusDatabase] Asynchronous SQL warning: ${err.message}`);
+      return null;
+    });
   }
 
   ensureDirectory() {
@@ -180,6 +225,10 @@ export class UserRepository {
     };
     this.storage.data.users.push(record);
     this.storage.save();
+    this.storage.executeSql(
+      'INSERT INTO nexus_users (id, username, email, password_hash, role, kiosk_pin, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (id) DO UPDATE SET username = EXCLUDED.username, email = EXCLUDED.email, password_hash = EXCLUDED.password_hash, role = EXCLUDED.role, kiosk_pin = EXCLUDED.kiosk_pin;',
+      [record.id, record.username, record.email, record.passwordHash, record.role, record.kioskPin, record.createdAt]
+    );
     const { passwordHash, ...safe } = record;
     return safe;
   }
@@ -193,6 +242,11 @@ export class UserRepository {
       updatedAt: new Date().toISOString()
     };
     this.storage.save();
+    const u = this.storage.data.users[idx];
+    this.storage.executeSql(
+      'UPDATE nexus_users SET username = $1, email = $2, password_hash = $3, role = $4, kiosk_pin = $5 WHERE id = $6;',
+      [u.username, u.email, u.passwordHash, u.role, u.kioskPin, id]
+    );
     const { passwordHash, ...safe } = this.storage.data.users[idx];
     return safe;
   }
@@ -202,6 +256,7 @@ export class UserRepository {
     if (idx === -1) return false;
     this.storage.data.users.splice(idx, 1);
     this.storage.save();
+    this.storage.executeSql('DELETE FROM nexus_users WHERE id = $1;', [id]);
     return true;
   }
 }
@@ -235,6 +290,10 @@ export class SessionRepository {
     };
     this.storage.data.sessions.push(session);
     this.storage.save();
+    this.storage.executeSql(
+      'INSERT INTO nexus_sessions (id, token_hash, user_id, username, role, created_at, revoked_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (id) DO UPDATE SET revoked_at = EXCLUDED.revoked_at;',
+      [session.id, session.tokenHash, session.userId, session.username, session.role, session.createdAt, session.revokedAt]
+    );
     return session;
   }
 
@@ -253,6 +312,10 @@ export class SessionRepository {
     if (session && !session.revokedAt) {
       session.revokedAt = new Date().toISOString();
       this.storage.save();
+      this.storage.executeSql(
+        'UPDATE nexus_sessions SET revoked_at = $1 WHERE token_hash = $2 OR id = $2;',
+        [session.revokedAt, identifier]
+      );
       return true;
     }
     return false;
@@ -267,7 +330,13 @@ export class SessionRepository {
         modified = true;
       }
     }
-    if (modified) this.storage.save();
+    if (modified) {
+      this.storage.save();
+      this.storage.executeSql(
+        'UPDATE nexus_sessions SET revoked_at = $1 WHERE user_id = $2 AND revoked_at IS NULL;',
+        [now, userId]
+      );
+    }
   }
 
   purgeExpired() {
@@ -325,12 +394,31 @@ export class DeviceRepository {
     return this.storage.data.devices.find(d => d.apiKey === apiKey) || null;
   }
 
+  _syncDeviceToSql(device) {
+    if (!device) return;
+    this.storage.executeSql(
+      'INSERT INTO nexus_devices (id, fingerprint, device_name, platform, status, api_key, last_metrics, last_heartbeat_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (id) DO UPDATE SET device_name = EXCLUDED.device_name, platform = EXCLUDED.platform, status = EXCLUDED.status, api_key = EXCLUDED.api_key, last_metrics = EXCLUDED.last_metrics, last_heartbeat_at = EXCLUDED.last_heartbeat_at;',
+      [
+        device.id,
+        device.fingerprint || device.id,
+        device.name || device.deviceName || 'Device',
+        device.platform || 'unknown',
+        device.status || 'PENDING',
+        device.apiKey || null,
+        JSON.stringify(device.lastMetrics || {}),
+        device.lastHeartbeatAt || device.lastSeenAt || new Date().toISOString(),
+        device.createdAt || new Date().toISOString()
+      ]
+    );
+  }
+
   upsert(deviceData) {
     const fp = deviceData.fingerprint || deviceData.id;
     let device = this.findByFingerprint(fp);
     if (device) {
       Object.assign(device, deviceData, { updatedAt: new Date().toISOString() });
       this.storage.save();
+      this._syncDeviceToSql(device);
       return device;
     }
     return this.register(deviceData);
@@ -372,6 +460,7 @@ export class DeviceRepository {
       this.storage.data.devices.push(device);
     }
     this.storage.save();
+    this._syncDeviceToSql(device);
     return device;
   }
 
@@ -386,6 +475,7 @@ export class DeviceRepository {
     device.pairedAt = new Date().toISOString();
     device.updatedAt = new Date().toISOString();
     this.storage.save();
+    this._syncDeviceToSql(device);
     return { success: true, device: this.sanitize(device) };
   }
 
@@ -397,6 +487,7 @@ export class DeviceRepository {
       device.lastHeartbeatAt = nowIso;
       device.status = 'ONLINE';
       this.storage.save();
+      this._syncDeviceToSql(device);
     }
   }
 
@@ -411,6 +502,7 @@ export class DeviceRepository {
     device.lastHeartbeatAt = nowIso;
     if (metrics) device.lastMetrics = metrics;
     this.storage.save();
+    this._syncDeviceToSql(device);
     return this.sanitize(device);
   }
 
@@ -419,6 +511,7 @@ export class DeviceRepository {
     if (idx !== -1) {
       this.storage.data.devices.splice(idx, 1);
       this.storage.save();
+      this.storage.executeSql('DELETE FROM nexus_devices WHERE id = $1;', [id]);
       return true;
     }
     return false;
@@ -514,6 +607,10 @@ export class IncidentRepository {
     };
     this.storage.data.incidents.unshift(inc);
     this.storage.save();
+    this.storage.executeSql(
+      'INSERT INTO nexus_incidents (id, title, description, severity, source, status, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title, description = EXCLUDED.description, severity = EXCLUDED.severity, source = EXCLUDED.source, status = EXCLUDED.status, updated_at = EXCLUDED.updated_at;',
+      [inc.id, inc.title, inc.description, inc.severity, inc.source, inc.status, inc.createdAt, inc.updatedAt]
+    );
     return inc;
   }
 
@@ -525,6 +622,10 @@ export class IncidentRepository {
     inc.acknowledgedAt = new Date().toISOString();
     inc.updatedAt = new Date().toISOString();
     this.storage.save();
+    this.storage.executeSql(
+      'UPDATE nexus_incidents SET status = $1, acknowledged_by = $2, acknowledged_at = $3, updated_at = $4 WHERE id = $5;',
+      [inc.status, inc.acknowledgedBy, inc.acknowledgedAt, inc.updatedAt, id]
+    );
     return inc;
   }
 
@@ -537,6 +638,10 @@ export class IncidentRepository {
     inc.resolutionNotes = notes;
     inc.updatedAt = new Date().toISOString();
     this.storage.save();
+    this.storage.executeSql(
+      'UPDATE nexus_incidents SET status = $1, resolved_by = $2, resolved_at = $3, resolution_notes = $4, updated_at = $5 WHERE id = $6;',
+      [inc.status, inc.resolvedBy, inc.resolvedAt, inc.resolutionNotes, inc.updatedAt, id]
+    );
     return inc;
   }
 }
@@ -561,6 +666,10 @@ export class AutomationRepository {
     };
     this.storage.data.automations.push(record);
     this.storage.save();
+    this.storage.executeSql(
+      'INSERT INTO nexus_automations (id, name, is_enabled, trigger, condition, action_key, action_params, execution_count, last_executed_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, is_enabled = EXCLUDED.is_enabled, trigger = EXCLUDED.trigger, condition = EXCLUDED.condition, action_key = EXCLUDED.action_key, action_params = EXCLUDED.action_params;',
+      [record.id, record.name, record.isEnabled, JSON.stringify(record.trigger || {}), JSON.stringify(record.condition || {}), record.actionKey, JSON.stringify(record.actionParams || {}), record.executionCount, record.lastExecutedAt, record.createdAt]
+    );
     return record;
   }
 
@@ -569,6 +678,7 @@ export class AutomationRepository {
     if (!rule) return null;
     rule.isEnabled = isEnabled;
     this.storage.save();
+    this.storage.executeSql('UPDATE nexus_automations SET is_enabled = $1 WHERE id = $2;', [isEnabled, id]);
     return rule;
   }
 
@@ -579,6 +689,10 @@ export class AutomationRepository {
       rule.lastExecutedAt = new Date().toISOString();
       rule.lastExecutionSuccess = success;
       this.storage.save();
+      this.storage.executeSql(
+        'UPDATE nexus_automations SET execution_count = $1, last_executed_at = $2 WHERE id = $3;',
+        [rule.executionCount, rule.lastExecutedAt, id]
+      );
     }
   }
 }
@@ -617,7 +731,14 @@ export class DashboardRepository {
       });
     }
     this.storage.save();
-    return this.findBySlug(slug);
+    const dash = this.findBySlug(slug);
+    if (dash) {
+      this.storage.executeSql(
+        'INSERT INTO nexus_dashboards (slug, name, icon, layout, widgets, updated_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name, icon = EXCLUDED.icon, layout = EXCLUDED.layout, widgets = EXCLUDED.widgets, updated_at = EXCLUDED.updated_at;',
+        [dash.slug, dash.name, dash.icon || 'LayoutDashboard', JSON.stringify(dash.layout || {}), JSON.stringify(dash.widgets || []), dash.updatedAt || new Date().toISOString()]
+      );
+    }
+    return dash;
   }
 
   deleteDashboard(slug) {
@@ -625,6 +746,7 @@ export class DashboardRepository {
     if (idx !== -1) {
       this.storage.data.dashboards.splice(idx, 1);
       this.storage.save();
+      this.storage.executeSql('DELETE FROM nexus_dashboards WHERE slug = $1;', [slug]);
       return true;
     }
     return false;
@@ -654,6 +776,10 @@ export class AuditLogRepository {
       this.storage.data.auditLogs.length = 2000;
     }
     this.storage.save();
+    this.storage.executeSql(
+      'INSERT INTO nexus_audit_logs (id, timestamp, actor, action, resource, result, correlation_id, details) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (id) DO NOTHING;',
+      [record.id, record.timestamp, record.actor, record.action, record.resource, record.result, record.correlationId, JSON.stringify(record.details || {})]
+    );
     return record;
   }
 
@@ -691,6 +817,11 @@ export class TimeSeriesRepository {
       this.storage.data.timeSeries.splice(0, 1000);
     }
     this.storage.save();
+    const tsIso = new Date(record.timestamp).toISOString();
+    this.storage.executeSql(
+      'INSERT INTO nexus_time_series (timestamp, metric, value, tags) VALUES ($1, $2, $3, $4);',
+      [tsIso, record.metric, record.value, JSON.stringify(record.tags || {})]
+    );
     return record;
   }
 
@@ -719,6 +850,10 @@ export class SettingsRepository {
   set(key, value) {
     this.storage.data.settings[key] = value;
     this.storage.save();
+    this.storage.executeSql(
+      'INSERT INTO nexus_settings (key, value, updated_at) VALUES ($1, $2, $3) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at;',
+      [key, JSON.stringify(value), new Date().toISOString()]
+    );
     return value;
   }
 
@@ -744,8 +879,191 @@ export class NexusDatabase {
     this.auditLogs = new AuditLogRepository(this.storage);
     this.timeSeries = new TimeSeriesRepository(this.storage);
     this.settings = new SettingsRepository(this.storage);
+    this.pgPool = null;
 
     this._seedDefaults();
+  }
+
+  async initPostgres(databaseUrl = process.env.DATABASE_URL) {
+    const isProd = process.env.NODE_ENV === 'production' || process.env.NEXUS_MODE === 'PRODUCTION';
+    if (!databaseUrl) {
+      if (isProd) {
+        throw new Error('[NexusDatabase] FATAL: DATABASE_URL is required in PRODUCTION mode. Zero silent fallbacks allowed.');
+      }
+      return false;
+    }
+    const config = getPgConfig(databaseUrl);
+    try {
+      this.pgPool = new Pool(config);
+      this.storage.pgPool = this.pgPool;
+      this.storage.databaseUrl = databaseUrl;
+      await this.runPostgresMigrations(databaseUrl);
+      await this.loadFromPostgres();
+      console.log(`[NexusDatabase] PostgreSQL 16 operational persistence initialized: ${config.database}@${config.host}`);
+      return true;
+    } catch (err) {
+      if (isProd) {
+        throw new Error(`[NexusDatabase] FATAL: Failed to initialize PostgreSQL in PRODUCTION: ${err.message}`);
+      }
+      console.warn(`[NexusDatabase] PostgreSQL initialization warning: ${err.message}`);
+      return false;
+    }
+  }
+
+  async loadFromPostgres() {
+    if (!this.pgPool) return;
+    try {
+      // 1. Users
+      const usersRes = await this.pgPool.query('SELECT * FROM nexus_users ORDER BY created_at ASC;');
+      if (usersRes.rows.length > 0) {
+        this.storage.data.users = usersRes.rows.map(r => ({
+          id: r.id,
+          username: r.username,
+          email: r.email,
+          passwordHash: r.password_hash,
+          role: r.role,
+          kioskPin: r.kiosk_pin,
+          createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString()
+        }));
+      }
+
+      // 2. Sessions (active only)
+      const sessionsRes = await this.pgPool.query('SELECT * FROM nexus_sessions WHERE revoked_at IS NULL;');
+      if (sessionsRes.rows.length > 0) {
+        this.storage.data.sessions = sessionsRes.rows.map(r => ({
+          id: r.id,
+          tokenHash: r.token_hash,
+          userId: r.user_id,
+          username: r.username || 'anonymous',
+          role: r.role || 'VIEWER',
+          deviceInfo: 'restored',
+          ipAddress: '127.0.0.1',
+          expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+          createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+          revokedAt: null
+        }));
+      }
+
+      // 3. Devices
+      const devicesRes = await this.pgPool.query('SELECT * FROM nexus_devices ORDER BY created_at ASC;');
+      if (devicesRes.rows.length > 0) {
+        this.storage.data.devices = devicesRes.rows.map(r => ({
+          id: r.id,
+          fingerprint: r.fingerprint,
+          name: r.device_name,
+          platform: r.platform,
+          status: r.status,
+          apiKey: r.api_key,
+          lastMetrics: r.last_metrics || {},
+          lastHeartbeatAt: r.last_heartbeat_at ? new Date(r.last_heartbeat_at).toISOString() : null,
+          lastSeenAt: r.last_heartbeat_at ? new Date(r.last_heartbeat_at).toISOString() : null,
+          createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString()
+        }));
+      }
+
+      // 4. Dashboards
+      const dashboardsRes = await this.pgPool.query('SELECT * FROM nexus_dashboards;');
+      if (dashboardsRes.rows.length > 0) {
+        this.storage.data.dashboards = dashboardsRes.rows.map(r => ({
+          id: `dash-${r.slug}`,
+          slug: r.slug,
+          name: r.name,
+          icon: r.icon,
+          layout: r.layout || {},
+          widgets: r.widgets || [],
+          updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : new Date().toISOString()
+        }));
+      }
+
+      // 5. Settings
+      const settingsRes = await this.pgPool.query('SELECT * FROM nexus_settings;');
+      if (settingsRes.rows.length > 0) {
+        this.storage.data.settings = {};
+        for (const r of settingsRes.rows) {
+          this.storage.data.settings[r.key] = typeof r.value === 'string' ? JSON.parse(r.value) : r.value;
+        }
+      }
+
+      // 6. Incidents
+      const incidentsRes = await this.pgPool.query('SELECT * FROM nexus_incidents ORDER BY created_at DESC;');
+      if (incidentsRes.rows.length > 0) {
+        this.storage.data.incidents = incidentsRes.rows.map(r => ({
+          id: r.id,
+          title: r.title,
+          description: r.description,
+          severity: r.severity,
+          source: r.source,
+          status: r.status,
+          acknowledgedBy: r.acknowledged_by,
+          acknowledgedAt: r.acknowledged_at ? new Date(r.acknowledged_at).toISOString() : null,
+          resolvedBy: r.resolved_by,
+          resolvedAt: r.resolved_at ? new Date(r.resolved_at).toISOString() : null,
+          resolutionNotes: r.resolution_notes,
+          createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+          updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : new Date().toISOString()
+        }));
+      }
+
+      // 7. Automations
+      const autoRes = await this.pgPool.query('SELECT * FROM nexus_automations;');
+      if (autoRes.rows.length > 0) {
+        this.storage.data.automations = autoRes.rows.map(r => ({
+          id: r.id,
+          name: r.name,
+          isEnabled: r.is_enabled,
+          trigger: r.trigger || {},
+          condition: r.condition || null,
+          actionKey: r.action_key,
+          actionParams: r.action_params || {},
+          executionCount: r.execution_count || 0,
+          lastExecutedAt: r.last_executed_at ? new Date(r.last_executed_at).toISOString() : null,
+          createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString()
+        }));
+      }
+
+      // 8. Audit Logs
+      const auditRes = await this.pgPool.query('SELECT * FROM nexus_audit_logs ORDER BY timestamp DESC LIMIT 2000;');
+      if (auditRes.rows.length > 0) {
+        this.storage.data.auditLogs = auditRes.rows.map(r => ({
+          id: r.id,
+          timestamp: r.timestamp ? new Date(r.timestamp).toISOString() : new Date().toISOString(),
+          actor: r.actor,
+          action: r.action,
+          resource: r.resource,
+          result: r.result,
+          correlationId: r.correlation_id,
+          details: r.details || null
+        }));
+      }
+
+      // 9. Time Series
+      const tsRes = await this.pgPool.query('SELECT * FROM nexus_time_series ORDER BY timestamp DESC LIMIT 2000;');
+      if (tsRes.rows.length > 0) {
+        this.storage.data.timeSeries = tsRes.rows.map(r => ({
+          timestamp: r.timestamp ? new Date(r.timestamp).getTime() : Date.now(),
+          metric: r.metric,
+          value: Number(r.value),
+          tags: r.tags || {}
+        }));
+      }
+
+      this.storage.save();
+    } catch (err) {
+      console.warn(`[NexusDatabase] Warning loading from PostgreSQL: ${err.message}`);
+      if (process.env.NODE_ENV === 'production' || process.env.NEXUS_MODE === 'PRODUCTION') {
+        throw err;
+      }
+    }
+  }
+
+  async close() {
+    if (this.pgPool) {
+      try {
+        await this.pgPool.end();
+      } catch {}
+      this.pgPool = null;
+      this.storage.pgPool = null;
+    }
   }
 
   _seedDefaults() {
@@ -833,11 +1151,12 @@ export class NexusDatabase {
     const host = parsedUrl.hostname;
     const port = parseInt(parsedUrl.port || '5432', 10);
     const database = parsedUrl.pathname.replace(/^\//, '');
-    const user = parsedUrl.username;
+    const user = parsedUrl.username || process.env.PGUSER || 'nexus';
 
-    // Authentic PostgreSQL client probe using the pg driver
+    // Authentic PostgreSQL client probe using the pg driver with explicit config
+    const config = getPgConfig(databaseUrl);
     const client = new Client({
-      connectionString: databaseUrl,
+      ...config,
       connectionTimeoutMillis: timeoutMs
     });
 
@@ -873,7 +1192,7 @@ export class NexusDatabase {
 
   async runPostgresMigrations(databaseUrl = process.env.DATABASE_URL) {
     if (!databaseUrl) throw new Error('DATABASE_URL is not configured for migrations');
-    const client = new Client({ connectionString: databaseUrl });
+    const client = new Client(getPgConfig(databaseUrl));
     await client.connect();
     try {
       await client.query('BEGIN;');
@@ -1003,7 +1322,7 @@ export class NexusDatabase {
 
   async queryPostgres(sql, params = [], databaseUrl = process.env.DATABASE_URL) {
     if (!databaseUrl) throw new Error('DATABASE_URL is not configured for queryPostgres');
-    const client = new Client({ connectionString: databaseUrl });
+    const client = new Client(getPgConfig(databaseUrl));
     await client.connect();
     try {
       const res = await client.query(sql, params);
@@ -1208,7 +1527,7 @@ export class NexusDatabase {
 
     if (databaseUrl) {
       try {
-        const client = new Client({ connectionString: databaseUrl, connectionTimeoutMillis: 3000 });
+        const client = new Client({ ...getPgConfig(databaseUrl), connectionTimeoutMillis: 5000 });
         await client.connect();
         try {
           await client.query(sqlContent);
@@ -1216,7 +1535,11 @@ export class NexusDatabase {
           await client.end();
         }
       } catch (err) {
-        // Fall back to memory restore if live DB unreachable
+        if (process.env.NODE_ENV === 'production' || process.env.NEXUS_MODE === 'PRODUCTION') {
+          console.error(`[NexusDatabase] FATAL: PostgreSQL restore failed in PRODUCTION: ${err.message}`);
+          throw new Error(`[NexusDatabase] Production PostgreSQL restore failed: ${err.message}`);
+        }
+        console.warn(`[NexusDatabase] PostgreSQL restore warning: ${err.message}`);
       }
     }
 

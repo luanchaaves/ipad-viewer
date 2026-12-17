@@ -49,12 +49,24 @@ import { WindowsAgent } from '../../../agents/windows/src/index.js';
 import { ObsWebSocketClient } from '../../../integrations/obs/src/index.js';
 
 const PORT = process.env.PORT || 3000;
-const HOST = process.env.HOST || '127.0.0.1';
+const HOST = process.env.HOST || (process.env.NODE_ENV === 'production' || process.env.NEXUS_MODE === 'PRODUCTION' ? '0.0.0.0' : '127.0.0.1');
 const mode = getNexusMode();
 const isMock = mode === NEXUS_MODES.DEMO || mode === NEXUS_MODES.TEST;
 
 // Database Singletons & Storage
 export const db = new NexusDatabase({ storagePath: process.env.NEXUS_STORAGE_PATH });
+
+if (process.env.DATABASE_URL) {
+  db.initPostgres(process.env.DATABASE_URL).catch(err => {
+    console.error(`[NEXUS Core API] Failed to initialize PostgreSQL persistence: ${err.message}`);
+    if (process.env.NODE_ENV === 'production' || (process.env.NEXUS_MODE === 'PRODUCTION' && process.env.NODE_ENV !== 'test')) {
+      process.exit(1);
+    }
+  });
+} else if (process.env.NODE_ENV === 'production') {
+  console.error('[NEXUS Core API] FATAL: DATABASE_URL must be configured in PRODUCTION mode. Zero silent fallbacks allowed.');
+  process.exit(1);
+}
 
 // Rate Limiters
 const loginRateLimiter = new RateLimiter({ windowMs: 60000, maxRequests: 20 });
@@ -133,54 +145,62 @@ export const healthScheduler = new HealthCheckScheduler({
   }
 });
 
-// Register production targets
+// Register production targets with explicit lifecycle stage categorization
 healthScheduler.registerTarget({
   id: 'app-roboled-cotacao',
   name: 'RoboLed Cotação',
   url: 'https://cotacao.roboledpartner.com.br',
-  type: 'HTTPS'
+  type: 'HTTPS',
+  serviceStage: 'PUBLISHED'
 });
 healthScheduler.registerTarget({
   id: 'app-roboled-contrato',
   name: 'RoboLed Contrato',
   url: 'https://contrato.roboledpartner.com.br',
-  type: 'HTTPS'
+  type: 'HTTPS',
+  serviceStage: 'PUBLISHED'
 });
 healthScheduler.registerTarget({
   id: 'app-roboled-marketing',
   name: 'RoboLed Marketing',
   url: 'https://marketing.roboledpartner.com.br',
-  type: 'HTTPS'
+  type: 'HTTPS',
+  serviceStage: 'PUBLISHED'
 });
 healthScheduler.registerTarget({
   id: 'app-brunowash-erp',
   name: 'Bruno Wash ERP',
   url: 'https://brunowash.luanchaves.com.br',
-  type: 'HTTPS'
+  type: 'HTTPS',
+  serviceStage: 'PUBLISHED'
 });
 healthScheduler.registerTarget({
   id: 'app-luanchaves-portal',
   name: 'Luan Chaves Portal',
   url: 'https://luanchaves.com.br',
-  type: 'HTTPS'
+  type: 'HTTPS',
+  serviceStage: 'PUBLISHED'
 });
 healthScheduler.registerTarget({
   id: 'app-growthos',
   name: 'GrowthOS',
   url: 'https://growthos.luanchaves.com.br',
-  type: 'HTTPS'
+  type: 'HTTPS',
+  serviceStage: 'DEVELOPMENT'
 });
 healthScheduler.registerTarget({
   id: 'app-roboled-gestao',
   name: 'RoboLed Gestão',
   url: 'https://gestao.roboledpartner.com.br',
-  type: 'HTTPS'
+  type: 'HTTPS',
+  serviceStage: 'DEVELOPMENT'
 });
 healthScheduler.registerTarget({
   id: 'app-roboled-partner',
   name: 'RoboLed Partner',
   url: 'https://roboledpartner.com.br',
-  type: 'HTTPS'
+  type: 'HTTPS',
+  serviceStage: 'DEVELOPMENT'
 });
 
 // Trigger an initial asynchronous probe without blocking startup
@@ -337,7 +357,8 @@ export const server = http.createServer(async (req, res) => {
         timestamp: new Date().toISOString(),
         version: '1.0.0-foundation',
         database: {
-          store: 'persistent_json_store',
+          store: pgStatus.connected ? 'postgresql_16_operational' : (isProduction ? 'FAIL_FAST_DISCONNECTED' : 'persistent_json_store'),
+          sourceOfTruth: pgStatus.connected ? 'PostgreSQL 16' : (isProduction ? 'DATABASE_DISCONNECTED' : 'Local JSON'),
           postgres: pgStatus
         }
       });
@@ -660,6 +681,7 @@ export const server = http.createServer(async (req, res) => {
           id: 'app-roboled-cotacao',
           name: 'RoboLed Cotação',
           url: 'https://cotacao.roboledpartner.com.br',
+          serviceStage: 'PUBLISHED',
           status: 'HEALTHY',
           httpCode: 200,
           latencyMs: 48,
@@ -670,6 +692,7 @@ export const server = http.createServer(async (req, res) => {
           id: 'app-roboled-contrato',
           name: 'RoboLed Contrato',
           url: 'https://contrato.roboledpartner.com.br',
+          serviceStage: 'PUBLISHED',
           status: 'HEALTHY',
           httpCode: 200,
           latencyMs: 52,
@@ -680,6 +703,7 @@ export const server = http.createServer(async (req, res) => {
           id: 'app-roboled-marketing',
           name: 'RoboLed Marketing',
           url: 'https://marketing.roboledpartner.com.br',
+          serviceStage: 'PUBLISHED',
           status: 'HEALTHY',
           httpCode: 200,
           latencyMs: 64,
@@ -690,6 +714,7 @@ export const server = http.createServer(async (req, res) => {
           id: 'app-brunowash-erp',
           name: 'Bruno Wash ERP',
           url: 'https://brunowash.luanchaves.com.br',
+          serviceStage: 'PUBLISHED',
           status: 'HEALTHY',
           httpCode: 200,
           latencyMs: 78,
@@ -700,6 +725,7 @@ export const server = http.createServer(async (req, res) => {
           id: 'app-luanchaves-portal',
           name: 'Luan Chaves Portal',
           url: 'https://luanchaves.com.br',
+          serviceStage: 'PUBLISHED',
           status: 'HEALTHY',
           httpCode: 200,
           latencyMs: 38,
@@ -710,6 +736,7 @@ export const server = http.createServer(async (req, res) => {
           id: 'app-growthos',
           name: 'GrowthOS',
           url: 'https://growthos.luanchaves.com.br',
+          serviceStage: 'DEVELOPMENT',
           status: 'HEALTHY',
           httpCode: 200,
           latencyMs: 44,
@@ -720,6 +747,7 @@ export const server = http.createServer(async (req, res) => {
           id: 'app-roboled-gestao',
           name: 'RoboLed Gestão',
           url: 'https://gestao.roboledpartner.com.br',
+          serviceStage: 'DEVELOPMENT',
           status: 'HEALTHY',
           httpCode: 200,
           latencyMs: 49,
@@ -730,6 +758,7 @@ export const server = http.createServer(async (req, res) => {
           id: 'app-roboled-partner',
           name: 'RoboLed Partner',
           url: 'https://roboledpartner.com.br',
+          serviceStage: 'DEVELOPMENT',
           status: 'HEALTHY',
           httpCode: 200,
           latencyMs: 36,
@@ -760,22 +789,29 @@ export const server = http.createServer(async (req, res) => {
 
       const baseline = loadBaseline();
       const sanitized = sanitizeBaseline(baseline.data);
+      const findingsObj = loadFindings();
+      const findingsData = findingsObj.data || {};
+      const findingsList = findingsData.findings || [];
+      const total = findingsData.total_findings || findingsList.length;
+      const closed = findingsData.summary_by_status?.CLOSED ?? findingsList.filter(f => f.lifecycle_state === 'CLOSED').length;
+      const acceptedRisks = findingsData.summary_by_status?.ACCEPTED_RISK ?? findingsList.filter(f => f.lifecycle_state === 'ACCEPTED_RISK').length;
 
       return sendJson(res, 200, {
         posture: 'HARDENED',
-        qualityGatesApproved: '24/24',
+        source: TELEMETRY_SOURCES.HISTORICAL,
+        auditDate: findingsData.audit_date || '2026-12-14',
         findingsSummary: {
-          total: 13,
-          closed: 10,
-          acceptedRisks: 3
+          total,
+          closed,
+          acceptedRisks
         },
-        findings: [
-          { id: 'FINDING-SEC-01', title: 'Unauthenticated Redis Exposer', severity: 'CRITICAL', status: 'CLOSED' },
-          { id: 'FINDING-SEC-02', title: 'Database Ports (MySQL/Postgres) Local Exposure', severity: 'HIGH', status: 'CLOSED' },
-          { id: 'RISK-ACC-01', title: 'USG-3P Throughput Hardware Offload Limit', severity: 'MEDIUM', status: 'ACCEPTED_RISK' },
-          { id: 'RISK-ACC-02', title: 'Inter-VLAN Rules 2000-2008 Physical Sign-off Pending', severity: 'MEDIUM', status: 'ACCEPTED_RISK' }
-        ],
-        recentAuditLogs: auditLogs.slice(0, 10),
+        findings: findingsList.map(f => ({
+          id: f.id,
+          title: f.title,
+          severity: f.severity,
+          status: f.lifecycle_state || f.status
+        })),
+        recentAuditLogs: db.auditLogs.query({ limit: 10 }),
         sanitizedBaseline: sanitized
       });
     }

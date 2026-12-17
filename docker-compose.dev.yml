@@ -6,6 +6,7 @@ services:
     container_name: nexus-core-api-dev
     environment:
       - NODE_ENV=development
+      - HOST=0.0.0.0
       - PORT=3000
       - KIOSK_PIN=1337
     volumes:

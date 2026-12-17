@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { NexusDatabase } from '../../packages/database/src/index.js';
+import { NexusDatabase, getPgConfig } from '../../packages/database/src/index.js';
 
 const tempDbPath = path.join(os.tmpdir(), `nexus-test-db-${Date.now()}.json`);
 const backupPath = path.join(os.tmpdir(), `nexus-test-backup-${Date.now()}.json`);
@@ -174,4 +174,63 @@ test('Database & Repository Layer — PostgreSQL 16 DDL Dump & Transaction Valid
     fs.unlinkSync(tempDbPath);
     fs.unlinkSync(pgBackupPath);
   } catch {}
+});
+
+test('Database & Repository Layer — getPgConfig Enforces Explicit User & Prevents root User', () => {
+  // Test with standard URL containing user
+  const conf1 = getPgConfig('postgresql://nexus:secret@127.0.0.1:5432/nexus_db');
+  assert.equal(conf1.user, 'nexus');
+  assert.equal(conf1.database, 'nexus_db');
+  assert.equal(conf1.host, '127.0.0.1');
+
+  // Test with URL without user - must fallback to 'nexus' instead of OS user 'root'
+  const conf2 = getPgConfig('postgresql://127.0.0.1:5432/nexus_db');
+  assert.equal(conf2.user, 'nexus', 'Must enforce nexus user instead of root');
+
+  // Test with null URL
+  const conf3 = getPgConfig(null);
+  assert.equal(conf3, null);
+});
+
+test('Database & Repository Layer — Production Mode Fail-Fast (Zero Silent Fallbacks)', async () => {
+  const prevMode = process.env.NEXUS_MODE;
+  const prevEnv = process.env.NODE_ENV;
+  process.env.NEXUS_MODE = 'PRODUCTION';
+  process.env.NODE_ENV = 'production';
+
+  const isolatedPath = path.join(os.tmpdir(), `nexus-failfast-${Date.now()}.json`);
+  const prodDb = new NexusDatabase({ storagePath: isolatedPath });
+
+  // In production, initPostgres without DATABASE_URL must throw
+  await assert.rejects(
+    async () => {
+      await prodDb.initPostgres(null);
+    },
+    /FATAL: DATABASE_URL is required in PRODUCTION mode/
+  );
+
+  // In production, initPostgres with unreachable DATABASE_URL must throw
+  await assert.rejects(
+    async () => {
+      await prodDb.initPostgres('postgresql://nexus:wrong@127.0.0.1:59999/nonexistent_db');
+    },
+    /FATAL: Failed to initialize PostgreSQL in PRODUCTION/
+  );
+
+  // In production, StorageEngine.executeSql on broken pool must throw
+  prodDb.storage.isProduction = true;
+  prodDb.storage.pgPool = {
+    query: async () => { throw new Error('Database connection reset by peer'); }
+  };
+  await assert.rejects(
+    async () => {
+      await prodDb.storage.executeSql('SELECT 1;');
+    },
+    /Production PostgreSQL mutation failed/
+  );
+
+  // Restore env
+  process.env.NEXUS_MODE = prevMode;
+  process.env.NODE_ENV = prevEnv;
+  try { fs.unlinkSync(isolatedPath); } catch {}
 });

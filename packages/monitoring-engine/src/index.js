@@ -140,12 +140,13 @@ export class HealthCheckScheduler {
     this.onStateTransition = onStateTransition;
   }
 
-  registerTarget({ id, name, url, type = 'HTTPS', intervalMs = 30000, timeoutMs = 5000, maxConsecutiveFailures = 3 }) {
+  registerTarget({ id, name, url, type = 'HTTPS', intervalMs = 30000, timeoutMs = 5000, maxConsecutiveFailures = 3, serviceStage = 'PUBLISHED' }) {
     this.targets.set(id, {
       id,
       name,
       url,
       type, // HTTP, HTTPS, TCP, TLS
+      serviceStage, // PUBLISHED, DEVELOPMENT, UNAVAILABLE
       intervalMs,
       timeoutMs,
       maxConsecutiveFailures,

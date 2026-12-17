@@ -9,6 +9,7 @@ services:
     environment:
       - NODE_ENV=production
       - NEXUS_MODE=PRODUCTION
+      - HOST=0.0.0.0
       - PORT=3000
       - JWT_SECRET=${JWT_SECRET:?JWT_SECRET must be explicitly set in .env}
       - DATABASE_URL=postgresql://${POSTGRES_USER:-nexus}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be explicitly set in .env}@postgres:5432/${POSTGRES_DB:-nexus_db}
