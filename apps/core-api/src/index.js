@@ -7,6 +7,26 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PWA_ROOT = path.resolve(__dirname, '../../web-pwa');
 
+// Automatically load local environment file if available (prioritizing .env.production.local)
+if (process.env.NODE_ENV !== 'test' && typeof process.loadEnvFile === 'function') {
+  const rootDir = path.resolve(__dirname, '../../..');
+  const envCandidates = [
+    path.join(rootDir, '.env.production.local'),
+    path.join(rootDir, '.env.local'),
+    path.join(rootDir, '.env')
+  ];
+  for (const envPath of envCandidates) {
+    if (fs.existsSync(envPath)) {
+      try {
+        process.loadEnvFile(envPath);
+        break;
+      } catch (e) {
+        console.warn(`[WARN] Failed to load ${envPath}:`, e.message);
+      }
+    }
+  }
+}
+
 // Engines & Security
 import { ROLES, validateActionPayload, validateAiEvent, NEXUS_MODES, getNexusMode, INTEGRATION_STATUS, TELEMETRY_SOURCES } from '../../../packages/contracts/src/index.js';
 import { signToken, verifyToken, hasRole, createAuditEntry, RateLimiter, SECURITY_HEADERS, sanitizeLog, verifyPassword, hashPassword } from '../../../packages/security/src/index.js';
@@ -44,6 +64,30 @@ const actionRateLimiter = new RateLimiter({ windowMs: 60000, maxRequests: 60 });
 let proxmoxNodes = [];
 if (process.env.PROXMOX_NODES) {
   try { proxmoxNodes = JSON.parse(process.env.PROXMOX_NODES); } catch {}
+}
+if (proxmoxNodes.length === 0 && (process.env.PROXMOX_NODE_V1_URL || process.env.PROXMOX_NODE_01_URL)) {
+  const defaultTokenId = process.env.PROXMOX_TOKEN_ID || (process.env.PROXMOX_USER ? `${process.env.PROXMOX_USER}!nexus-token` : 'nexus-monitor@pve!nexus-token');
+  const defaultSecret = process.env.PROXMOX_TOKEN_SECRET || process.env.PROXMOX_TOKEN || '';
+  if (process.env.PROXMOX_NODE_V1_URL) {
+    proxmoxNodes.push({
+      id: 'node-pve-v1',
+      name: 'pve-v1',
+      baseUrl: process.env.PROXMOX_NODE_V1_URL,
+      tokenId: process.env.PROXMOX_NODE_V1_TOKEN_ID || defaultTokenId,
+      tokenSecret: process.env.PROXMOX_NODE_V1_TOKEN_SECRET || defaultSecret,
+      pinnedFingerprint: process.env.PROXMOX_NODE_V1_FINGERPRINT || process.env.PROXMOX_FINGERPRINT || 'B6:BB:05:10:05:52:A2:94:7F:48:4F:47:33:72:7A:51:9A:45:87:9B:CF:D1:46:02:92:31:EA:AA:A8:A2:65:6F'
+    });
+  }
+  if (process.env.PROXMOX_NODE_01_URL) {
+    proxmoxNodes.push({
+      id: 'node-pve-01',
+      name: 'pve-01',
+      baseUrl: process.env.PROXMOX_NODE_01_URL,
+      tokenId: process.env.PROXMOX_NODE_01_TOKEN_ID || defaultTokenId,
+      tokenSecret: process.env.PROXMOX_NODE_01_TOKEN_SECRET || defaultSecret,
+      pinnedFingerprint: process.env.PROXMOX_NODE_01_FINGERPRINT || process.env.PROXMOX_FINGERPRINT || '7B:7D:95:F9:37:E8:E4:62:04:A9:26:E0:BE:EB:DB:A5:3F:C5:4C:92:EC:A0:AF:E6:C0:0F:B1:B1:9A:8E:08:BE'
+    });
+  }
 }
 const proxmox = new ProxmoxAdapter({
   isMock,

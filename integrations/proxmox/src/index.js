@@ -6,6 +6,7 @@
  */
 import https from 'node:https';
 import http from 'node:http';
+import tls from 'node:tls';
 import { TELEMETRY_SOURCES } from '../../../packages/contracts/src/index.js';
 import { loadBaseline, loadInventory, loadBackups, probeTcpPort } from '../../infra-reborn/src/index.js';
 
@@ -22,26 +23,30 @@ function requestJson(urlStr, options = {}) {
       const pinnedFingerprint = options.pinnedFingerprint ? options.pinnedFingerprint.replace(/:/g, '').toUpperCase() : null;
       const rejectUnauthorized = pinnedFingerprint ? false : (options.rejectUnauthorized !== false);
 
-      const req = client.request(urlStr, {
+      const reqOptions = {
         method: options.method || 'GET',
         headers: options.headers || {},
         timeout: timeoutMs,
         rejectUnauthorized
-      }, (res) => {
-        if (isHttps && pinnedFingerprint) {
-          const peerCert = res.socket?.getPeerCertificate();
-          const actualFp = (peerCert?.fingerprint256 || '').replace(/:/g, '').toUpperCase();
-          if (actualFp !== pinnedFingerprint) {
-            res.socket?.destroy();
-            return resolve({
-              ok: false,
-              status: 495,
-              statusText: 'TLS Fingerprint Mismatch',
-              error: `TLS_FINGERPRINT_MISMATCH: expected ${pinnedFingerprint}, received ${actualFp}`
-            });
-          }
-        }
+      };
 
+      // Pre-flight TLS Pinning: evaluate certificate BEFORE transmitting any headers or credentials
+      if (isHttps && pinnedFingerprint) {
+        reqOptions.createConnection = (connOpts) => {
+          const socket = tls.connect(connOpts);
+          socket.once('secureConnect', () => {
+            const peerCert = socket.getPeerCertificate();
+            const actualFp = (peerCert?.fingerprint256 || '').replace(/:/g, '').toUpperCase();
+            if (actualFp !== pinnedFingerprint) {
+              const err = new Error(`TLS_FINGERPRINT_MISMATCH: expected ${pinnedFingerprint}, received ${actualFp}`);
+              socket.destroy(err);
+            }
+          });
+          return socket;
+        };
+      }
+
+      const req = client.request(urlStr, reqOptions, (res) => {
         let data = '';
         res.on('data', chunk => { data += chunk; });
         res.on('end', () => {

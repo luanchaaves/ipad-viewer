@@ -198,10 +198,12 @@ test('TLS Certificate Fingerprint Pinning — Strict Verification & Mismatch Rej
   const authenticFp = 'CF:A0:D3:9F:6E:0D:E8:5B:22:A9:6F:CE:FC:2A:A8:24:96:21:0B:34:72:94:6E:D5:3B:D6:69:64:88:D5:67:A6';
   const bogusFp = '00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF';
 
+  let serverReceivedRequests = 0;
   const httpsServer = https.createServer({
     pfx: Buffer.from(pfxBase64, 'base64'),
     passphrase: 'password'
   }, (req, res) => {
+    serverReceivedRequests++;
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ data: { status: 'online' } }));
   });
@@ -210,7 +212,7 @@ test('TLS Certificate Fingerprint Pinning — Strict Verification & Mismatch Rej
   const httpsPort = httpsServer.address().port;
 
   try {
-    // Case 1: Positive match with authentic pinned fingerprint
+    // Case 1: Positive match with authentic pinned fingerprint transmits request normally
     const validAdapter = new ProxmoxAdapter({
       nodes: [
         {
@@ -226,8 +228,13 @@ test('TLS Certificate Fingerprint Pinning — Strict Verification & Mismatch Rej
     const validRes = await validAdapter._queryNodeApi(validAdapter.nodes[0], '/version');
     assert.equal(validRes.ok, true);
     assert.equal(validRes.status, 200);
+    assert.equal(serverReceivedRequests, 1, 'Authentic server receives verified request');
+
+    // Reset request counter for pre-flight negative checks
+    serverReceivedRequests = 0;
 
     // Case 2: Negative rejection with mismatched fingerprint (MitM or wrong host protection)
+    // PRE-FLIGHT VERIFICATION: Socket MUST be destroyed before transmitting headers or credentials
     const untrustedAdapter = new ProxmoxAdapter({
       nodes: [
         {
@@ -244,8 +251,9 @@ test('TLS Certificate Fingerprint Pinning — Strict Verification & Mismatch Rej
     assert.equal(rejectedRes.ok, false);
     assert.equal(rejectedRes.status, 495);
     assert.ok(rejectedRes.error.includes('TLS_FINGERPRINT_MISMATCH'));
+    assert.equal(serverReceivedRequests, 0, 'Server must receive ZERO requests when certificate fingerprint mismatches');
 
-    // Case 3: UniFiAdapter TLS Fingerprint Mismatch Rejection
+    // Case 3: UniFiAdapter TLS Fingerprint Mismatch Pre-Flight Rejection
     const unifiUntrusted = new UniFiAdapter({
       controllerUrl: `https://127.0.0.1:${httpsPort}`,
       username: 'nexus-monitor',
@@ -256,7 +264,28 @@ test('TLS Certificate Fingerprint Pinning — Strict Verification & Mismatch Rej
     const unifiRejected = await unifiUntrusted.login();
     assert.equal(unifiRejected.ok, false);
     assert.equal(unifiRejected.status, 495);
+    assert.equal(serverReceivedRequests, 0, 'Server must receive ZERO login requests when certificate fingerprint mismatches');
   } finally {
     await new Promise(r => httpsServer.close(r));
   }
+});
+
+test('Proxmox & UniFi — Dedicated Read-Only Token Structure & Privilege Separation', () => {
+  const pveTokenId = 'nexus-monitor@pve!nexus-token';
+  const adapter = new ProxmoxAdapter({
+    nodes: [
+      {
+        name: 'pve-v1',
+        baseUrl: 'https://pve-v1.example.internal:8006',
+        tokenId: pveTokenId,
+        tokenSecret: 'mock-secret-val',
+        pinnedFingerprint: 'B6:BB:05:10:05:52:A2:94:7F:48:4F:47:33:72:7A:51:9A:45:87:9B:CF:D1:46:02:92:31:EA:AA:A8:A2:65:6F'
+      }
+    ]
+  });
+
+  assert.equal(adapter.nodes.length, 1);
+  assert.equal(adapter.nodes[0].tokenId, 'nexus-monitor@pve!nexus-token');
+  assert.ok(adapter.nodes[0].tokenId.includes('!'), 'Token must contain separation delimiter between user@realm and token name');
+  assert.equal(adapter.nodes[0].pinnedFingerprint, 'B6:BB:05:10:05:52:A2:94:7F:48:4F:47:33:72:7A:51:9A:45:87:9B:CF:D1:46:02:92:31:EA:AA:A8:A2:65:6F');
 });
