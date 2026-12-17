@@ -7,10 +7,49 @@ import { icon } from './icons.js';
 import { PALETTE } from './charts.js';
 import { LivingInterfaceEngine } from './living-engine.js';
 import { renderIntegrationStudio } from './studio-integrations.js';
-import { renderUltimateNoc } from './ultimate-noc.js';
-import { renderUltimateControlDeck } from './ultimate-control.js';
+import { renderUltimateNoc, updateUltimateNocInPlace } from './ultimate-noc.js';
+import { renderUltimateControlDeck, updateUltimateControlInPlace } from './ultimate-control.js';
 import { renderUltimateAiOffice } from './ultimate-ai-office.js';
-import { renderApplicationDetail, renderPersonalKanban } from './ultimate-apps-kanban.js';
+import { renderApplicationDetail, renderPersonalKanban, appBrandBadge } from './ultimate-apps-kanban.js';
+
+function gameLogoBadge(name, accent = '#43C9EF', secondary = '#8075F5', size = 44) {
+  const n = String(name || '').toLowerCase();
+  let code = 'GM';
+  let shape = `<polygon points="18,6 30,13 30,27 18,34 6,27 6,13" fill="none" stroke="${esc(accent)}" stroke-width="2.2"/><circle cx="18" cy="20" r="4" fill="${esc(accent)}"/>`;
+  if (n.includes('counter-strike') || n.includes('cs2')) {
+    code = 'CS2';
+    shape = `<circle cx="18" cy="18" r="12" fill="none" stroke="${esc(accent)}" stroke-width="2.2"/><path d="M18 3v6M18 27v6M3 18h6M27 18h6" stroke="${esc(accent)}" stroke-width="2.2" stroke-linecap="round"/><circle cx="18" cy="18" r="3" fill="${esc(secondary)}"/>`;
+  } else if (n.includes('cyberpunk')) {
+    code = 'CP77';
+    shape = `<path d="M7 11l11-4 11 4v11l-11 7-11-7z" fill="none" stroke="${esc(accent)}" stroke-width="2.2"/><path d="M12 18h12M15 23h6" stroke="${esc(secondary)}" stroke-width="2.2" stroke-linecap="round"/>`;
+  } else if (n.includes('forza')) {
+    code = 'FH5';
+    shape = `<path d="M7 25c2-7 8-12 15-12h7l-5 12H7z" fill="none" stroke="${esc(accent)}" stroke-width="2.2" stroke-linejoin="round"/><circle cx="13" cy="25" r="2.2" fill="${esc(secondary)}"/><circle cx="24" cy="25" r="2.2" fill="${esc(secondary)}"/>`;
+  } else if (n.includes('elden')) {
+    code = 'ER';
+    shape = `<circle cx="18" cy="18" r="10" fill="none" stroke="${esc(accent)}" stroke-width="2"/><circle cx="14" cy="20" r="5" fill="none" stroke="${esc(secondary)}" stroke-width="1.6"/><circle cx="22" cy="20" r="5" fill="none" stroke="${esc(secondary)}" stroke-width="1.6"/>`;
+  } else if (n.includes('gta') || n.includes('grand theft')) {
+    code = 'GTA';
+    shape = `<rect x="7" y="9" width="22" height="18" rx="4" fill="none" stroke="${esc(accent)}" stroke-width="2.2"/><path d="M12 18h12M18 12v12" stroke="${esc(secondary)}" stroke-width="2" stroke-linecap="round"/>`;
+  } else if (n.includes('valorant')) {
+    code = 'VAL';
+    shape = `<path d="M8 10l9 16h-4L6 14v-4h2zm20 0v4l-5 8h-4l7-12h2z" fill="${esc(accent)}"/>`;
+  } else if (n.includes('apex')) {
+    code = 'APX';
+    shape = `<path d="M18 6l12 22h-6l-6-11-6 11H6L18 6z" fill="none" stroke="${esc(accent)}" stroke-width="2.2" stroke-linejoin="round"/>`;
+  } else if (n.includes('league')) {
+    code = 'LOL';
+    shape = `<path d="M13 8v19h12v-4h-8V8h-4z" fill="${esc(accent)}"/>`;
+  } else {
+    code = String(name || 'PC').replace(/[^a-zA-Z0-9]/g, '').slice(0, 3).toUpperCase() || 'PC';
+  }
+  return `
+    <div style="width:${size}px; height:${size}px; border-radius:12px; flex-shrink:0; display:flex; flex-direction:column; align-items:center; justify-content:center; background:linear-gradient(135deg, ${esc(accent)}26, ${esc(secondary)}20); border:1px solid ${esc(accent)}55; box-shadow:0 6px 18px rgba(0,0,0,0.28);" title="${esc(name || 'Workstation')}">
+      <svg width="${Math.round(size * 0.62)}" height="${Math.round(size * 0.62)}" viewBox="0 0 36 36" aria-hidden="true">${shape}</svg>
+      ${size >= 40 ? `<span style="font-size:8.5px; font-weight:800; letter-spacing:0.06em; color:${esc(accent)}; margin-top:-2px;">${esc(code)}</span>` : ''}
+    </div>
+  `;
+}
 
 function esc(v) {
   return String(v ?? '').replace(/[&<>"']/g, c => ({
@@ -634,17 +673,12 @@ export const AuraViews = {
     render: async (stage, { api, charts, app }) => {
       let net = {};
       try { net = await api.get('/network') || {}; } catch {}
-      renderUltimateNoc(stage, net, {
-        charts,
-        onRefresh: () => app.navigate('noc')
-      });
+      renderUltimateNoc(stage, net, { charts, api, app });
     },
     updateInPlace: async (stage, { api, charts, signal }) => {
       try {
         const net = await api.get('/network', { signal });
-        if (net && stage._nocTab === 'overview') {
-          renderUltimateNoc(stage, net, { charts, onRefresh: null });
-        }
+        if (net) updateUltimateNocInPlace(stage, net, { charts });
       } catch {}
     }
   },
@@ -679,18 +713,21 @@ export const AuraViews = {
 
       stage.innerHTML = `
         <div class="aura-grid aura-view-enter" style="--gam-accent:${esc(dynAccent)}; --gam-sec:${esc(dynSec)};">
-          <!-- Hero Gaming Status Banner with Dynamic Game Theme Palette -->
-          <div class="aura-card hero-accent span-12 ${isPlaying ? 'gaming-active-hero' : ''}" id="gam-hero-card" style="${isPlaying ? `border-color:${esc(dynAccent)}66; background:linear-gradient(135deg, ${esc(dynAccent)}1E, ${esc(dynSec)}16, rgba(15,23,42,0.82));` : ''}">
+          <!-- Hero Gaming Status Banner with Dynamic Game Theme Palette & Local SVG Emblem -->
+          <div class="aura-card hero-accent span-12 ${isPlaying ? 'gaming-active-hero' : ''}" id="gam-hero-card" style="${isPlaying ? `border-color:${esc(dynAccent)}66; background:linear-gradient(135deg, ${esc(dynAccent)}22, ${esc(dynSec)}18, rgba(15,23,42,0.86));` : ''}">
             <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:14px;">
-              <div>
-                <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-                  <span class="aura-pill ${connected ? 'jade' : 'crimson'}" id="gam-conn-pill">${connected ? 'LIVE_AGENT · ONLINE' : 'OFFLINE'}</span>
-                  <span class="aura-pill ${isPlaying ? 'jade' : 'muted'}" id="gam-state-pill" style="${isPlaying ? `border-color:${esc(dynAccent)}; color:${esc(dynAccent)};` : ''}">${isPlaying ? `EM JOGO · ${esc(activeGame)}` : 'Sessão Ociosa · Monitoramento de Hardware'}</span>
-                  ${isPlaying && gameMeta?.steamAppId ? `<span class="aura-pill muted aura-mono">Steam #${gameMeta.steamAppId}</span>` : ''}
-                  ${sessElapsedSec != null ? `<span class="aura-pill iris aura-mono" id="gam-stopwatch">⏱ ${fmtUptime(sessElapsedSec)}</span>` : ''}
+              <div style="display:flex; align-items:center; gap:14px; min-width:0;">
+                ${gameLogoBadge(isPlaying ? activeGame : 'PC-LUAN', dynAccent, dynSec, 56)}
+                <div style="min-width:0;">
+                  <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                    <span class="aura-pill ${connected ? 'jade' : 'crimson'}" id="gam-conn-pill">${connected ? 'LIVE_AGENT · ONLINE' : 'OFFLINE'}</span>
+                    <span class="aura-pill ${isPlaying ? 'jade' : 'muted'}" id="gam-state-pill" style="${isPlaying ? `border-color:${esc(dynAccent)}; color:${esc(dynAccent)};` : ''}">${isPlaying ? `EM JOGO · ${esc(activeGame)}` : 'Sessão Ociosa · Monitoramento de Hardware'}</span>
+                    ${isPlaying && gameMeta?.steamAppId ? `<span class="aura-pill muted aura-mono">Steam #${gameMeta.steamAppId}</span>` : ''}
+                    ${sessElapsedSec != null ? `<span class="aura-pill iris aura-mono" id="gam-stopwatch">⏱ ${fmtUptime(sessElapsedSec)}</span>` : ''}
+                  </div>
+                  <div style="font-size:20px; font-weight:700; margin-top:8px;">${isPlaying ? `${esc(activeGame)} · ` : ''}${esc(gpu.model || 'Workstation PC-LUAN')}</div>
+                  <div class="aura-sub">${esc((cpu.model || 'CPU N/D').trim())} · ${cpu.cores ?? 'N/D'}C / ${cpu.threads ?? 'N/D'}T · ${ram.totalGb != null ? `${ram.totalGb} GB RAM` : 'RAM N/D'}</div>
                 </div>
-                <div style="font-size:20px; font-weight:700; margin-top:8px;">${isPlaying ? `${esc(activeGame)} · ` : ''}${esc(gpu.model || 'Workstation PC-LUAN')}</div>
-                <div class="aura-sub">${esc((cpu.model || 'CPU N/D').trim())} · ${cpu.cores ?? 'N/D'}C / ${cpu.threads ?? 'N/D'}T · ${ram.totalGb != null ? `${ram.totalGb} GB RAM` : 'RAM N/D'}</div>
               </div>
 
               <div style="display:flex; gap:18px; align-items:baseline;">
@@ -745,10 +782,18 @@ export const AuraViews = {
           <!-- Dynamic Theme Catalog & Authentic PostgreSQL Gaming Sessions History -->
           <div class="aura-card span-5">
             <div class="aura-card-head"><span class="aura-card-title">Catálogo Dynamic Theme</span><span class="aura-pill muted">${catalog.length} títulos</span></div>
-            <div style="display:flex; flex-wrap:wrap; gap:6px;">
-              ${catalog.map(c => `<span class="aura-pill" style="border-color:${esc(c.accent)}55; color:${esc(c.accent)}; background:${esc(c.accent)}14; font-size:11px;">${esc(c.name)}${c.steamAppId ? ` · #${c.steamAppId}` : ''}</span>`).join('')}
+            <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:8px;">
+              ${catalog.map(c => `
+                <div style="display:flex; align-items:center; gap:9px; padding:7px 9px; border-radius:10px; border:1px solid ${esc(c.accent)}40; background:linear-gradient(135deg, ${esc(c.accent)}14, ${esc(c.secondary || c.accent)}08);">
+                  ${gameLogoBadge(c.name, c.accent, c.secondary || '#8075F5', 30)}
+                  <div style="min-width:0;">
+                    <div style="font-size:11.5px; font-weight:700; color:var(--aura-pearl); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(c.name)}</div>
+                    <div class="aura-sub aura-mono" style="font-size:10px; color:${esc(c.accent)};">${c.steamAppId ? `Steam #${c.steamAppId}` : 'Local SVG Theme'}</div>
+                  </div>
+                </div>
+              `).join('')}
             </div>
-            <div class="aura-sub" style="margin-top:10px;">Paleta e órbitas adaptam-se automaticamente quando o executável real é detectado pelo Windows Agent + PresentMon 2.6.1.</div>
+            <div class="aura-sub" style="margin-top:10px;">Paleta, emblema e órbitas adaptam-se automaticamente quando o executável real é detectado pelo Windows Agent + PresentMon 2.6.1.</div>
           </div>
 
           <div class="aura-card span-7">
@@ -925,8 +970,13 @@ export const AuraViews = {
                     <span class="aura-pill ${isDev ? 'iris' : 'muted'}">${isDev ? 'DEV' : 'PROD'}</span>
                     <span class="aura-pill ${pillCls}">${esc(a.status || 'UNKNOWN')}</span>
                   </div>
-                  <div style="font-size:16px; font-weight:700;">${esc(a.name)}</div>
-                  <div class="aura-sub" style="margin-top:3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(a.url || '')}</div>
+                  <div style="display:flex; align-items:center; gap:12px;">
+                    ${appBrandBadge(a.name, a.id)}
+                    <div style="min-width:0;">
+                      <div style="font-size:15.5px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(a.name)}</div>
+                      <div class="aura-sub" style="margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(a.url || '')}</div>
+                    </div>
+                  </div>
                   <div style="display:flex; justify-content:space-between; margin-top:14px; padding-top:10px; border-top:1px solid var(--aura-border); font-size:12px;" class="aura-mono">
                     <span style="color:var(--aura-glacier);">${a.latencyMs != null ? `${a.latencyMs} ms` : 'N/D'}</span>
                     <span style="color:var(--aura-muted);">HTTP ${a.httpCode ?? 'N/D'}</span>
@@ -1338,9 +1388,15 @@ export const AuraViews = {
         discordData,
         userRole: app.currentUser?.role || 'VIEWER',
         api,
-        onRefresh: () => app.navigate('deck'),
+        app,
         onNavigate: (v) => app.navigate(v)
       });
+    },
+    updateInPlace: async (stage, { api, signal }) => {
+      try {
+        const cs = await api.get('/control/state', { signal });
+        if (cs) updateUltimateControlInPlace(stage, cs);
+      } catch {}
     }
   },
 

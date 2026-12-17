@@ -21,6 +21,10 @@ class NexusAuraApp {
     this.gamingPollTimer = null;
     this._navSeq = 0;
     this._navController = null;
+    this._activeViewController = null;
+    this._activeViewRoot = null;
+    this._activeViewKey = null;
+    this._activeViewDisposers = [];
     this._inPlaceBusy = false;
     this.viewState = {}; // Persistent per-view filter/range/mode state across updates
     this.perfProfile = this._loadPref('nexus_aura_perf', 'balanced');
@@ -42,6 +46,26 @@ class NexusAuraApp {
     });
 
     this.api = {
+      request: async (endpoint, opts = {}) => {
+        const headers = { ...(opts.headers || {}) };
+        if (opts.body && !headers['Content-Type']) {
+          headers['Content-Type'] = 'application/json';
+        }
+        const res = await fetch(`/api/v1${endpoint}`, {
+          credentials: 'same-origin',
+          ...opts,
+          headers
+        });
+        if (res.status === 401) {
+          this.handleSessionExpired();
+          throw new Error('HTTP 401');
+        }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok && opts.throwOnError) {
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        return data;
+      },
       get: async (endpoint, { signal } = {}) => {
         const res = await fetch(`/api/v1${endpoint}`, { credentials: 'same-origin', signal });
         if (res.status === 401) {
@@ -51,10 +75,11 @@ class NexusAuraApp {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
       },
-      post: async (endpoint, payload = {}) => {
+      post: async (endpoint, payload = {}, { signal } = {}) => {
         const res = await fetch(`/api/v1${endpoint}`, {
           method: 'POST',
           credentials: 'same-origin',
+          signal,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
@@ -64,10 +89,39 @@ class NexusAuraApp {
         }
         return res.json();
       },
-      del: async (endpoint) => {
+      put: async (endpoint, payload = {}, { signal } = {}) => {
+        const res = await fetch(`/api/v1${endpoint}`, {
+          method: 'PUT',
+          credentials: 'same-origin',
+          signal,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (res.status === 401) {
+          this.handleSessionExpired();
+          throw new Error('HTTP 401');
+        }
+        return res.json();
+      },
+      patch: async (endpoint, payload = {}, { signal } = {}) => {
+        const res = await fetch(`/api/v1${endpoint}`, {
+          method: 'PATCH',
+          credentials: 'same-origin',
+          signal,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (res.status === 401) {
+          this.handleSessionExpired();
+          throw new Error('HTTP 401');
+        }
+        return res.json();
+      },
+      del: async (endpoint, { signal } = {}) => {
         const res = await fetch(`/api/v1${endpoint}`, {
           method: 'DELETE',
-          credentials: 'same-origin'
+          credentials: 'same-origin',
+          signal
         });
         if (res.status === 401) {
           this.handleSessionExpired();
@@ -384,6 +438,8 @@ class NexusAuraApp {
     try { window.dispatchEvent(new CustomEvent('nexus:session-ended')); } catch {}
     try { await fetch('/api/v1/auth/logout', { method: 'POST', credentials: 'same-origin' }); } catch {}
     this.currentUser = null;
+    this._unmountActiveView();
+    this.charts.disposeAll();
     this._clearTimers();
     this.ambient.stopModuleRotation();
     if (this.ambient.active) this.ambient.close();
@@ -391,22 +447,49 @@ class NexusAuraApp {
     this.kiosk.showLockScreen({ reason: 'Sessão encerrada com segurança.' });
   }
 
+  registerViewDisposer(fn) {
+    if (typeof fn === 'function') this._activeViewDisposers.push(fn);
+  }
+
+  _unmountActiveView() {
+    if (this.gamingPollTimer) { clearInterval(this.gamingPollTimer); this.gamingPollTimer = null; }
+    if (this._activeViewController) {
+      try { this._activeViewController.abort(); } catch {}
+      this._activeViewController = null;
+    }
+    const prevKey = this._activeViewKey;
+    const prevRoot = this._activeViewRoot;
+    const prevView = prevKey ? AuraViews[prevKey] : null;
+    if (prevView && typeof prevView.unmount === 'function' && prevRoot) {
+      try { prevView.unmount(prevRoot, { app: this, charts: this.charts }); } catch {}
+    }
+    for (const fn of this._activeViewDisposers) {
+      try { fn(); } catch {}
+    }
+    this._activeViewDisposers = [];
+    this._activeViewRoot = null;
+    this._activeViewKey = null;
+  }
+
   async refreshCurrentViewInPlace() {
     if (this._inPlaceBusy) return;
     const view = AuraViews[this.currentViewKey];
-    const stage = document.getElementById('nexus-stage');
-    if (!view || !stage || typeof view.updateInPlace !== 'function') return;
+    const root = this._activeViewRoot;
+    if (!view || !root || !root.isConnected || typeof view.updateInPlace !== 'function') return;
 
     this._inPlaceBusy = true;
     const expectedView = this.currentViewKey;
+    const expectedRoot = root;
+    const signal = this._activeViewController?.signal;
     try {
-      await view.updateInPlace(stage, {
+      await view.updateInPlace(root, {
         api: this.api,
         charts: this.charts,
         kiosk: this.kiosk,
         app: this,
         living: this.living,
-        signal: this._navController?.signal
+        signal,
+        isCurrent: () => this._activeViewRoot === expectedRoot && expectedRoot.isConnected
       });
     } catch (err) {
       if (err?.name !== 'AbortError' && err?.message !== 'HTTP 401') {
@@ -425,17 +508,16 @@ class NexusAuraApp {
     const view = AuraViews[viewKey] || AuraViews.executive;
     const resolvedKey = AuraViews[viewKey] ? viewKey : 'executive';
 
-    // Cancel any obsolete in-flight requests from rapid previous navigation (zero race conditions!)
+    // 1. PREPARE — cancel any obsolete in-flight navigation requests (zero race conditions!)
     if (this._navController) {
       try { this._navController.abort(); } catch {}
     }
     this._navController = new AbortController();
-    const signal = this._navController.signal;
+    const navSignal = this._navController.signal;
+    const viewController = new AbortController();
     const seq = ++this._navSeq;
 
     this.currentViewKey = resolvedKey;
-
-    if (this.gamingPollTimer) { clearInterval(this.gamingPollTimer); this.gamingPollTimer = null; }
 
     document.querySelectorAll('#aura-dock .aura-dock-btn[data-view]').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.view === resolvedKey);
@@ -465,60 +547,76 @@ class NexusAuraApp {
       stage.innerHTML = `<div style="display:flex; align-items:center; justify-content:center; height:60%; color:var(--aura-muted); font-size:13px;">Carregando ${view.title}...</div>`;
     }
 
-    // Scoped API helper that binds the navigation AbortSignal automatically
+    // Create persistent view root element — this EXACT element is mounted into #nexus-stage
+    // so all view closures, paint() calls, event listeners & ECharts refs remain connected to the live DOM!
+    const viewRoot = document.createElement('div');
+    viewRoot.className = 'aura-view-root';
+    viewRoot.dataset.view = resolvedKey;
+
     const scopedApi = {
       ...this.api,
-      get: (endpoint, opts = {}) => this.api.get(endpoint, { ...opts, signal: opts.signal || signal })
+      get: (endpoint, opts = {}) => this.api.get(endpoint, { ...opts, signal: opts.signal || (viewRoot.isConnected ? viewController.signal : navSignal) }),
+      post: (endpoint, payload = {}, opts = {}) => this.api.post(endpoint, payload, { ...opts, signal: opts.signal || viewController.signal }),
+      put: (endpoint, payload = {}, opts = {}) => this.api.put(endpoint, payload, { ...opts, signal: opts.signal || viewController.signal }),
+      patch: (endpoint, payload = {}, opts = {}) => this.api.patch(endpoint, payload, { ...opts, signal: opts.signal || viewController.signal }),
+      del: (endpoint, opts = {}) => this.api.del(endpoint, { ...opts, signal: opts.signal || viewController.signal }),
+      request: (endpoint, opts = {}) => this.api.request(endpoint, { ...opts, signal: opts.signal || viewController.signal })
+    };
+
+    const viewCtx = {
+      api: scopedApi,
+      charts: this.charts,
+      kiosk: this.kiosk,
+      app: this,
+      living: this.living,
+      signal: navSignal,
+      viewSignal: viewController.signal,
+      isCurrent: () => seq === this._navSeq && !viewController.signal.aborted,
+      onDispose: (fn) => this.registerViewDisposer(fn)
     };
 
     try {
-      // Render off-screen in a detached container if the view supports pre-fetching, OR dispose right before paint
-      // Here we dispose previous view charts right before mounting the new view after data resolves cleanly
-      const mountStage = document.createElement('div');
-      await view.render(mountStage, {
-        api: scopedApi,
-        charts: this.charts,
-        kiosk: this.kiosk,
-        app: this,
-        living: this.living,
-        signal
-      });
+      // 2. RENDER INTO PERSISTENT VIEW ROOT (while keeping previous view visible until ready)
+      await view.render(viewRoot, viewCtx);
 
       // Discard stale navigation if user already clicked another tab while awaiting
-      if (seq !== this._navSeq || signal.aborted) {
+      if (seq !== this._navSeq || navSignal.aborted) {
+        viewController.abort();
         return;
       }
 
-      // Now cleanly swap DOM & transfer rendered view with zero blank flash!
+      // 3. UNMOUNT PREVIOUS VIEW & DISPOSE OLD CHARTS/TIMERS/LISTENERS
       const pending = [...this.charts._pendingMounts];
+      this._unmountActiveView();
       this.charts.disposeAll();
       this.charts._pendingMounts = pending;
-      stage.innerHTML = '';
-      while (mountStage.firstChild) {
-        stage.appendChild(mountStage.firstChild);
-      }
+
+      // 4. MOUNT THE EXACT viewRoot ELEMENT ITSELF INTO #nexus-stage (ZERO DETACHED CLOSURES!)
+      stage.replaceChildren(viewRoot);
+      this._activeViewRoot = viewRoot;
+      this._activeViewKey = resolvedKey;
+      this._activeViewController = viewController;
       stage.classList.remove('aura-stage-loading');
       stage.scrollTop = 0;
 
-      // Flush ECharts mounts onto live connected DOM with exact pixel dimensions
+      // 5. FLUSH ECHARTS MOUNTS ONTO LIVE CONNECTED DOM & DECORATE LIVING ORBITS
       this.charts.flushPendingMounts();
-      // Attach GPU-composited counter-rotating orbital dots, hero backlights & living accents across ALL modules
-      this.living.decorateLivingStage(stage);
+      this.living.decorateLivingStage(viewRoot);
 
-      // Mount ECharts directly onto the live visible DOM so dimensions are 100% accurate
       if (typeof view.afterMount === 'function') {
-        await view.afterMount(stage, { api: scopedApi, charts: this.charts, kiosk: this.kiosk, app: this, living: this.living, signal });
+        await view.afterMount(viewRoot, viewCtx);
       }
 
-      // Live incremental refresh every 4s on Cockpit Gamer (updates ECharts & KPIs in place)
-      if (resolvedKey === 'gaming') {
+      // Live incremental refresh every 4s on Cockpit Gamer & Control Deck (strictly in-place, never resets interactions)
+      if (resolvedKey === 'gaming' || resolvedKey === 'deck') {
         this.gamingPollTimer = setInterval(() => {
-          if (!document.hidden && this.currentViewKey === 'gaming' && this.currentUser && !this.kiosk.isLocked) {
+          if (!document.hidden && this.currentViewKey === resolvedKey && this.currentUser && !this.kiosk.isLocked) {
             this.refreshCurrentViewInPlace();
           }
         }, 4000);
       }
     } catch (err) {
+      viewController.abort();
       if (err?.name === 'AbortError' || seq !== this._navSeq) return;
       stage.classList.remove('aura-stage-loading');
       if (err.message !== 'HTTP 401') {

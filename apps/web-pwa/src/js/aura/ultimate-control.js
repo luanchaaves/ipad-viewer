@@ -1,7 +1,12 @@
 /**
- * NEXUS AURA — Control Deck, Now Playing (GSMTC), Discord Center & NVIDIA Capture Center
- * Operates strictly over the hardened outbound HTTPS Control Channel (never opens ports on Windows,
- * respects Kill-Switch, P0 Lock suspension, Trusted iPad Kiosk capabilities, and real OS states).
+ * NEXUS AURA — Control Deck, Now Playing (GSMTC), Discord Center & NVIDIA Capture
+ * Rebuilt to match the NEXUS Control Deck executive layout:
+ * - Permanent Now Playing hero widget on main screen
+ * - 4x2 Quick Controls touch grid with SVG icons & semantic accent bars
+ * - Compact Windows Core Audio slider (protected from heartbeat overwrite while dragging!)
+ * - Balanced Favorite Apps grid with crisp local SVG logos
+ * - Real command ACK state machine: PENDING -> DISPATCHED -> EXECUTED | FAILED | EXPIRED | REJECTED
+ * - Non-destructive updateUltimateControlInPlace()
  */
 import { esc, pill } from './utils.js';
 
@@ -12,170 +17,306 @@ function fmtTimeSec(s) {
   return `${m}:${String(sec).padStart(2, '0')}`;
 }
 
-export function renderUltimateControlDeck(stage, { deckData, controlState, discordData, userRole, api, onRefresh, onNavigate }) {
-  const cs = controlState || {};
-  const audio = cs.audio || {};
-  const media = cs.media || {};
-  const capture = cs.capture || {};
-  const disc = discordData || {};
-  const pages = Array.isArray(deckData?.pages) ? deckData.pages : [];
+const DECK_ICONS = {
+  audio: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>',
+  audioMuted: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>',
+  mic: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>',
+  micMuted: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6"/><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>',
+  record: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>',
+  replay: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><polygon points="10 9 15 12 10 15 10 9"/></svg>',
+  screenshot: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>',
+  discord: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>',
+  focus: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
+  lock: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
+  music: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>',
+  prev: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/></svg>',
+  next: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>',
+  play: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>',
+  pause: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>'
+};
+
+// Crisp local SVG app badges (zero external hotlinks, iPadOS 16 native)
+function appLogoSvg(appKey) {
+  const badges = {
+    vscode: { bg: '#007ACC', glyph: '<path d="M16.5 4.5L9 11.2 5.2 8.3 3.5 9.6 7 12l-3.5 2.4 1.7 1.3L9 12.8l7.5 6.7 3.5-1.6V6.1z" fill="#fff"/>' },
+    discord: { bg: '#5865F2', glyph: '<path d="M8.5 9.5a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6zm7 0a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6z" fill="#fff"/><path d="M18.2 6.8A13 13 0 0 0 15 5.8l-.4.8a11 11 0 0 0-5.2 0L9 5.8a13 13 0 0 0-3.2 1C3.8 9.8 3.3 12.7 3.5 15.6a13 13 0 0 0 4 2l.9-1.4a8 8 0 0 1-1.3-.6l.3-.3a9.2 9.2 0 0 0 9.2 0l.3.3a8 8 0 0 1-1.3.6l.9 1.4a13 13 0 0 0 4-2c.3-3.3-.5-6.2-2.3-8.8z" stroke="#fff" stroke-width="1.3" fill="none"/>' },
+    steam: { bg: '#1B2838', glyph: '<circle cx="15" cy="9" r="3" stroke="#66C0F4" stroke-width="1.8" fill="none"/><circle cx="9.5" cy="15" r="2.2" stroke="#fff" stroke-width="1.8" fill="none"/><line x1="11.3" y1="13.5" x2="13.2" y2="11.2" stroke="#66C0F4" stroke-width="2"/>' },
+    spotify: { bg: '#1DB954', glyph: '<path d="M6.5 9.5c3.5-1 7.8-.8 11 .8M7.3 13c2.9-.8 6.4-.6 9.1.7M8.2 16.2c2.2-.5 4.9-.4 7 .6" stroke="#090C16" stroke-width="1.9" stroke-linecap="round" fill="none"/>' },
+    antigravity: { bg: '#8075F5', glyph: '<circle cx="12" cy="12" r="5.5" stroke="#fff" stroke-width="1.6" fill="none"/><ellipse cx="12" cy="12" rx="9" ry="3.4" transform="rotate(-25 12 12)" stroke="#43C9EF" stroke-width="1.5" fill="none"/>' },
+    claude: { bg: '#D97757', glyph: '<path d="M12 5v14M5 12h14M7 7l10 10M17 7L7 17" stroke="#fff" stroke-width="1.9" stroke-linecap="round"/>' },
+    chatgpt: { bg: '#10A37F', glyph: '<circle cx="12" cy="12" r="5.5" stroke="#fff" stroke-width="1.7" fill="none"/><path d="M12 6.5v11M7.2 9.2l9.6 5.6M16.8 9.2l-9.6 5.6" stroke="#fff" stroke-width="1.4"/>' },
+    chrome: { bg: '#4285F4', glyph: '<circle cx="12" cy="12" r="3.4" fill="#fff"/><circle cx="12" cy="12" r="6.8" stroke="#F4B86A" stroke-width="1.9" fill="none"/>' },
+    edge: { bg: '#0EA5E9', glyph: '<path d="M17.5 14.5A6 6 0 1 1 12 6a5.2 5.2 0 0 1 5.2 5.2H11" stroke="#fff" stroke-width="2" stroke-linecap="round" fill="none"/>' },
+    terminal: { bg: '#334155', glyph: '<polyline points="7 9 10.5 12 7 15" stroke="#45D4A4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><line x1="12.5" y1="15" x2="17" y2="15" stroke="#fff" stroke-width="2" stroke-linecap="round"/>' }
+  };
+  const b = badges[appKey] || { bg: '#475569', glyph: '<rect x="7" y="7" width="10" height="10" rx="2" fill="#fff"/>' };
+  return `<span style="width:40px; height:40px; border-radius:12px; background:${b.bg}; display:inline-flex; align-items:center; justify-content:center; box-shadow:0 4px 12px ${b.bg}44; flex-shrink:0;"><svg width="24" height="24" viewBox="0 0 24 24">${b.glyph}</svg></span>`;
+}
+
+const CMD_STATUS_META = {
+  PENDING:    { label: 'PENDENTE (NA FILA)', tone: 'amber' },
+  DISPATCHED: { label: 'ENVIADO AO AGENTE', tone: 'glacier' },
+  EXECUTED:   { label: 'EXECUTADO E CONFIRMADO', tone: 'jade' },
+  FAILED:     { label: 'FALHOU', tone: 'crimson' },
+  EXPIRED:    { label: 'EXPIRADO (TTL)', tone: 'amber' },
+  REJECTED:   { label: 'REJEITADO', tone: 'crimson' }
+};
+
+export function renderUltimateControlDeck(stage, { deckData, controlState, discordData, userRole, api, app, onNavigate }) {
+  let cs = controlState || {};
+  let disc = discordData || {};
+  const pages = Array.isArray(deckData?.pages) && deckData.pages.length > 0 ? deckData.pages : [];
   const isAdmin = userRole === 'ADMIN';
 
-  let activeSection = stage._ctrlSec || 'deck';
-  let activePageIdx = stage._ctrlPageIdx || 0;
-  let selectedSessionId = stage._ctrlMediaSess || media.activeSession?.sessionId || null;
-  let banner = null;
+  const persisted = app?.viewState || {};
+  let activeSection = persisted.ctrlSec || stage._ctrlSec || 'deck';
+  let selectedSessionId = persisted.ctrlMediaSess || stage._ctrlMediaSess || cs.media?.activeSession?.sessionId || null;
+  let lastCmd = null; // { status, label, message, commandId, at }
+
+  const refreshStateInBackground = async () => {
+    try {
+      const fresh = await api.get('/control/state');
+      if (fresh) {
+        cs = fresh;
+        stage._lastControlState = fresh;
+      }
+    } catch {}
+  };
 
   const dispatchControl = async (actionKey, params = {}, label = actionKey) => {
-    banner = { type: 'info', text: `Enviando '${label}' ao PC-LUAN...` };
+    lastCmd = { status: 'DISPATCHED', label, message: `Enviando '${label}' ao PC-LUAN via HTTPS...`, commandId: null, at: new Date().toLocaleTimeString('pt-BR') };
     paint();
     try {
       const r = await api.post('/control/dispatch', { actionKey, params });
-      banner = {
-        type: r.success ? 'ok' : 'err',
-        text: r.message || r.error || (r.success ? `Executado: ${label}` : `Rejeitado: ${label}`)
+      const rawSt = String(r?.status || (r?.success ? 'EXECUTED' : 'REJECTED')).toUpperCase();
+      let finalStatus = CMD_STATUS_META[rawSt] ? rawSt : (r?.success ? 'EXECUTED' : 'FAILED');
+      let finalMsg = r?.message || r?.error || '';
+      const cmdId = r?.commandId || null;
+
+      // If still PENDING in queue, poll control/state up to 4 times (1s apart) to observe real agent ACK
+      if (finalStatus === 'PENDING' && cmdId) {
+        lastCmd = { status: 'PENDING', label, message: `Comando na fila (${cmdId}) — aguardando ACK do agente...`, commandId: cmdId, at: new Date().toLocaleTimeString('pt-BR') };
+        paint();
+        for (let attempt = 0; attempt < 4; attempt++) {
+          await new Promise(res => setTimeout(res, 950));
+          if (!stage.isConnected) return;
+          await refreshStateInBackground();
+          const rec = (cs.recentCommands || []).find(c => c.commandId === cmdId);
+          if (rec && rec.status && rec.status !== 'PENDING') {
+            finalStatus = CMD_STATUS_META[rec.status] ? rec.status : 'EXECUTED';
+            finalMsg = rec.result?.message || rec.result?.error || `Confirmado (${rec.status})`;
+            break;
+          }
+        }
+      } else {
+        await refreshStateInBackground();
+      }
+
+      lastCmd = {
+        status: finalStatus,
+        label,
+        message: finalMsg || (finalStatus === 'EXECUTED' ? `Confirmado pelo PC-LUAN: ${label}` : `Estado: ${finalStatus}`),
+        commandId: cmdId,
+        at: new Date().toLocaleTimeString('pt-BR')
       };
-      if (onRefresh) setTimeout(() => onRefresh(), 350);
     } catch (err) {
-      banner = { type: 'err', text: err.message || 'Falha de comunicação' };
+      lastCmd = { status: 'FAILED', label, message: err.message || 'Falha de comunicação com Core API', commandId: null, at: new Date().toLocaleTimeString('pt-BR') };
     }
-    paint();
+    if (stage.isConnected) paint();
   };
 
   const paint = () => {
     stage._ctrlSec = activeSection;
-    stage._ctrlPageIdx = activePageIdx;
     stage._ctrlMediaSess = selectedSessionId;
+    if (app?.viewState) {
+      app.viewState.ctrlSec = activeSection;
+      app.viewState.ctrlMediaSess = selectedSessionId;
+    }
 
+    const audio = cs.audio || {};
+    const media = cs.media || {};
+    const capture = cs.capture || {};
     const online = Boolean(cs.online);
     const killOn = Boolean(cs.killSwitch);
     const canExec = online && !killOn;
-    const activePage = pages[activePageIdx] || pages[0] || { name: 'Deck', buttons: [] };
     const sessions = Array.isArray(media.sessions) ? media.sessions : [];
     const curMedia = sessions.find(s => s.sessionId === selectedSessionId) || media.activeSession || sessions[0] || null;
     const caps = curMedia?.capabilities || {};
+    const mediaPct = curMedia && curMedia.durationSec > 0 ? Math.min(100, Math.round((curMedia.positionSec / curMedia.durationSec) * 100)) : 0;
+    const hks = capture.hotkeys || {};
+    const appsPage = pages[0] || { name: 'Favoritos', buttons: [] };
+    const favApps = (appsPage.buttons || []).filter(b => b.actionKey === 'action.app.launch');
 
-    let contentHtml = '';
+    const cmdBarHtml = lastCmd ? (() => {
+      const sm = CMD_STATUS_META[lastCmd.status] || CMD_STATUS_META.PENDING;
+      return `
+        <div id="ctrl-cmd-status" class="aura-card" style="padding:10px 14px; margin-bottom:12px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; border-color:${sm.tone === 'jade' ? 'rgba(69,212,164,0.45)' : (sm.tone === 'crimson' ? 'rgba(251,113,133,0.5)' : 'rgba(67,201,239,0.4)')};">
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+            ${pill(sm.label, sm.tone)}
+            <span style="font-size:13px;"><strong>${esc(lastCmd.label)}:</strong> ${esc(lastCmd.message)}</span>
+          </div>
+          <span class="aura-sub aura-mono" style="font-size:11px;">${esc(lastCmd.at)}${lastCmd.commandId ? ` · ${esc(lastCmd.commandId)}` : ''}</span>
+        </div>
+      `;
+    })() : '';
+
+    const quickTiles = [
+      { id: 'qt-audio', label: audio.muted ? 'Áudio Mutado' : 'Áudio', icon: audio.muted ? DECK_ICONS.audioMuted : DECK_ICONS.audio, accent: audio.muted ? '#FB7185' : '#43C9EF', actionKey: 'action.audio.mute', params: {}, disabled: !canExec || !audio.available },
+      { id: 'qt-mic', label: audio.micMuted ? 'Mic Mutado' : 'Microfone', icon: audio.micMuted ? DECK_ICONS.micMuted : DECK_ICONS.mic, accent: audio.micMuted ? '#FB7185' : '#45D4A4', actionKey: 'action.audio.mic_mute', params: {}, disabled: !canExec || !audio.micAvailable },
+      { id: 'qt-rec', label: 'Gravar', icon: DECK_ICONS.record, accent: '#E87FC2', actionKey: 'action.capture.record_toggle', params: {}, disabled: !canExec || !hks.recordToggle },
+      { id: 'qt-replay', label: 'Replay', icon: DECK_ICONS.replay, accent: '#84CC16', actionKey: 'action.capture.instant_replay', params: {}, disabled: !canExec || !hks.instantReplaySave },
+      { id: 'qt-shot', label: 'Screenshot', icon: DECK_ICONS.screenshot, accent: '#8075F5', actionKey: 'action.capture.screenshot', params: {}, disabled: !canExec || !hks.screenshot },
+      { id: 'qt-disc', label: 'Discord', icon: DECK_ICONS.discord, accent: '#6366F1', actionKey: 'action.app.launch', params: { app: 'discord' }, disabled: !canExec },
+      { id: 'qt-focus', label: 'Modo foco', icon: DECK_ICONS.focus, accent: '#F4B86A', actionKey: 'action.focus.toggle', params: {}, disabled: !canExec },
+      { id: 'qt-lock', label: 'Bloquear PC', sub: 'Suspenso (P0)', icon: DECK_ICONS.lock, accent: '#64748B', actionKey: 'action.workstation.lock', params: {}, disabled: true }
+    ];
+
+    let sectionHtml = '';
     if (activeSection === 'deck') {
-      contentHtml = `
-        <div class="aura-card" style="margin-bottom:14px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
-            <div>
-              <div style="font-weight:700;">Windows Core Audio — ${esc(audio.outputDevice || 'Saída Padrão')}</div>
-              <div class="aura-sub">Microfone: ${esc(audio.inputDevice || 'N/D')} · Origem: ${esc(audio.source || 'UNAVAILABLE')}</div>
-            </div>
-            <div style="display:flex; gap:8px; flex-wrap:wrap;">
-              <button type="button" id="ctrl-mute-btn" class="aura-btn ${audio.muted ? 'danger' : ''}" ${!canExec ? 'disabled' : ''}>${audio.muted ? 'Áudio Mutado' : 'Mutar Áudio'}</button>
-              <button type="button" id="ctrl-mic-btn" class="aura-btn ${audio.micMuted ? 'danger' : ''}" ${!canExec ? 'disabled' : ''}>${audio.micMuted ? 'Mic Mutado' : 'Mutar Mic'}</button>
-            </div>
-          </div>
-          <div style="display:flex; align-items:center; gap:12px;">
-            <span class="aura-sub" style="min-width:64px;">Volume</span>
-            <input id="ctrl-vol-slider" type="range" min="0" max="100" value="${audio.volumePct ?? 50}" ${!canExec ? 'disabled' : ''} style="flex:1; accent-color:var(--aura-glacier); height:28px;">
-            <span id="ctrl-vol-val" class="aura-mono" style="min-width:44px; text-align:right; font-weight:700;">${audio.volumePct != null ? `${audio.volumePct}%` : 'N/D'}</span>
-          </div>
-        </div>
-
-        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
-          <div class="aura-segmented">
-            ${pages.map((p, idx) => `<button type="button" data-deck-page="${idx}" class="aura-seg-btn ${idx === activePageIdx ? 'active' : ''}">${esc(p.name)}</button>`).join('')}
-          </div>
-          <div class="aura-sub">P0 Segurança: Bloqueio remoto suspenso preventivamente</div>
-        </div>
-
-        <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(146px, 1fr)); gap:12px;">
-          ${(activePage.buttons || []).map((btn, idx) => {
-            const appMeta = btn.actionKey === 'action.app.launch'
-              ? (cs.installedApps || []).find(a => a.key === btn.params?.app)
-              : null;
-            const appUnavailable = appMeta && !appMeta.available;
-            const disabled = !canExec || appUnavailable;
-            return `
-              <div class="aura-card" style="padding:14px; border-top:3px solid ${esc(btn.color || '#8075F5')}; opacity:${disabled ? '0.52' : '1'}; display:flex; flex-direction:column; justify-content:space-between; min-height:112px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-                  <span class="aura-pill muted" style="font-size:10px;">${esc(btn.category || 'DECK')}</span>
-                  ${isAdmin ? `
-                    <div style="display:flex; gap:4px;">
-                      ${idx > 0 ? `<button type="button" data-move-btn="${idx}:-1" class="aura-btn" style="padding:2px 6px; font-size:10px;" title="Mover esquerda">◀</button>` : ''}
-                      ${idx < (activePage.buttons.length - 1) ? `<button type="button" data-move-btn="${idx}:1" class="aura-btn" style="padding:2px 6px; font-size:10px;" title="Mover direita">▶</button>` : ''}
-                    </div>
-                  ` : ''}
+      sectionHtml = `
+        <div id="ctrl-panel-deck" style="display:flex; flex-direction:column; gap:14px;">
+          <!-- PERMANENT NOW PLAYING HERO WIDGET -->
+          <div class="aura-card elevated" style="padding:16px 20px; background:linear-gradient(135deg, rgba(69,212,164,0.08), rgba(15,23,42,0.86));">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap;">
+              <div style="display:flex; align-items:center; gap:14px; min-width:0; flex:1;">
+                <div style="width:58px; height:58px; border-radius:12px; overflow:hidden; background:rgba(255,255,255,0.06); display:flex; align-items:center; justify-content:center; border:1px solid rgba(255,255,255,0.1); flex-shrink:0; color:var(--aura-jade);">
+                  ${curMedia?.thumbnail ? `<img src="${esc(curMedia.thumbnail)}" alt="Capa" style="width:100%; height:100%; object-fit:cover;">` : DECK_ICONS.music}
                 </div>
-                <button type="button" data-exec-idx="${idx}" ${disabled ? 'disabled' : ''} style="background:none; border:none; color:var(--aura-pearl); text-align:left; padding:8px 0 0; cursor:${disabled ? 'not-allowed' : 'pointer'};">
-                  <div style="font-weight:700; font-size:15px;">${esc(btn.label)}</div>
-                  <div class="aura-sub" style="font-size:11px; margin-top:2px;">${!online ? 'Agente offline' : (killOn ? 'Kill-Switch ativo' : (appUnavailable ? 'Não instalado no PC' : 'Toque para executar'))}</div>
-                </button>
+                <div style="min-width:0;">
+                  <div style="font-size:10px; font-weight:700; letter-spacing:0.08em; color:var(--aura-jade); text-transform:uppercase;">
+                    ${curMedia ? `NOW PLAYING · ${esc(curMedia.playbackStatus)}` : 'NOW PLAYING · STANDBY'}
+                  </div>
+                  <div id="ctrl-np-title" style="font-size:17px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:2px;">
+                    ${curMedia ? esc(curMedia.title || 'Mídia em reprodução') : 'Nenhuma sessão multimídia ativa'}
+                  </div>
+                  <div id="ctrl-np-sub" class="aura-sub" style="font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                    ${curMedia ? `${esc(curMedia.artist || 'N/D')} · ${esc(curMedia.appName)}` : 'Spotify ou YouTube no PC-LUAN aparecerão automaticamente via GSMTC'}
+                  </div>
+                </div>
               </div>
-            `;
-          }).join('')}
+              <div style="display:flex; align-items:center; gap:12px;">
+                <button type="button" data-media-op="previous" class="aura-btn" style="min-width:44px; min-height:44px; padding:0;" title="Faixa anterior" ${(!canExec || !curMedia || !caps.canPrev) ? 'disabled' : ''}>${DECK_ICONS.prev}</button>
+                <button type="button" data-media-op="play_pause" style="width:48px; height:48px; border-radius:50%; border:none; background:${curMedia && canExec ? '#45D4A4' : 'rgba(255,255,255,0.1)'}; color:${curMedia && canExec ? '#090C16' : 'var(--aura-muted)'}; display:inline-flex; align-items:center; justify-content:center; cursor:${curMedia && canExec ? 'pointer' : 'not-allowed'};" title="Play / Pause" ${(!canExec || !curMedia) ? 'disabled' : ''}>${curMedia?.playbackStatus === 'PLAYING' ? DECK_ICONS.pause : DECK_ICONS.play}</button>
+                <button type="button" data-media-op="next" class="aura-btn" style="min-width:44px; min-height:44px; padding:0;" title="Próxima faixa" ${(!canExec || !curMedia || !caps.canNext) ? 'disabled' : ''}>${DECK_ICONS.next}</button>
+              </div>
+            </div>
+            <div style="margin-top:12px; height:4px; border-radius:999px; background:rgba(255,255,255,0.1); overflow:hidden;">
+              <div id="ctrl-np-bar" style="width:${mediaPct}%; height:100%; background:linear-gradient(90deg, #45D4A4, #43C9EF); transition:width 350ms linear;"></div>
+            </div>
+          </div>
+
+          <!-- CONTROLES RÁPIDOS — BALANCED 4x2 TOUCH GRID -->
+          <div>
+            <div class="aura-sub" style="font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; margin-bottom:8px;">CONTROLES RÁPIDOS</div>
+            <div style="display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:10px;">
+              ${quickTiles.map(t => `
+                <button type="button" id="${t.id}" data-quick-action="${esc(t.actionKey)}" data-quick-params='${esc(JSON.stringify(t.params))}' data-quick-label="${esc(t.label)}" ${t.disabled ? 'disabled' : ''} class="aura-card interactive" style="
+                  align-items:center; justify-content:center; text-align:center; gap:7px; padding:14px 8px 12px; min-height:92px;
+                  opacity:${t.disabled ? '0.45' : '1'}; cursor:${t.disabled ? 'not-allowed' : 'pointer'}; position:relative;
+                ">
+                  <span style="color:${t.accent}; display:inline-flex;">${t.icon}</span>
+                  <span style="font-size:13px; font-weight:600; color:var(--aura-pearl);">${esc(t.label)}</span>
+                  ${t.sub ? `<span style="font-size:10px; color:var(--aura-amber);">${esc(t.sub)}</span>` : ''}
+                  <span style="width:26px; height:3px; border-radius:999px; background:${t.accent}; opacity:0.85;"></span>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+
+          <!-- VOLUME DO SISTEMA — COMPACT PROFESSIONAL AUDIO WIDGET -->
+          <div class="aura-card" style="padding:14px 18px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:8px;">
+              <div style="display:flex; align-items:center; gap:8px; font-weight:600; font-size:14px;">
+                <span style="color:var(--aura-glacier); display:inline-flex;">${DECK_ICONS.audio}</span>
+                <span>Volume do sistema</span>
+              </div>
+              <span id="ctrl-vol-val" class="aura-mono" style="font-weight:700; color:var(--aura-glacier); font-size:15px;">${audio.volumePct != null ? `${audio.volumePct}%` : 'N/D'}</span>
+            </div>
+            <input id="ctrl-vol-slider" type="range" min="0" max="100" value="${audio.volumePct ?? 50}" ${(!canExec || !audio.available) ? 'disabled' : ''} style="width:100%; accent-color:#43C9EF; height:28px; cursor:pointer;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-top:4px; flex-wrap:wrap; gap:6px;">
+              <span class="aura-sub" style="font-size:12px;">${esc(audio.outputDevice || 'Saída padrão indisponível')}</span>
+              <span class="aura-sub" style="font-size:12px;">Microfone: ${esc(audio.inputDevice || 'N/D')} (${audio.micMuted ? 'Mutado' : 'Ativo'})</span>
+            </div>
+          </div>
+
+          <!-- APLICATIVOS FAVORITOS — BALANCED LOGO GRID -->
+          <div>
+            <div class="aura-sub" style="font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; margin-bottom:8px;">APLICATIVOS FAVORITOS</div>
+            <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(156px, 1fr)); gap:10px;">
+              ${favApps.map(btn => {
+                const appKey = btn.params?.app || '';
+                const meta = (cs.installedApps || []).find(a => a.key === appKey);
+                const unavailable = meta && !meta.available;
+                const dis = !canExec || unavailable;
+                return `
+                  <button type="button" data-quick-action="action.app.launch" data-quick-params='${esc(JSON.stringify({ app: appKey }))}' data-quick-label="${esc(btn.label)}" ${dis ? 'disabled' : ''} class="aura-card interactive" style="
+                    flex-direction:column; align-items:center; justify-content:center; gap:8px; padding:14px 10px; min-height:94px;
+                    opacity:${dis ? '0.45' : '1'}; cursor:${dis ? 'not-allowed' : 'pointer'};
+                  ">
+                    ${appLogoSvg(appKey)}
+                    <span style="font-size:13px; font-weight:600; color:var(--aura-pearl);">${esc(btn.label)}</span>
+                    ${unavailable ? '<span style="font-size:10px; color:var(--aura-muted);">Não instalado</span>' : ''}
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          </div>
         </div>
       `;
     } else if (activeSection === 'media') {
-      const pct = curMedia && curMedia.durationSec > 0 ? Math.min(100, Math.round((curMedia.positionSec / curMedia.durationSec) * 100)) : 0;
-      contentHtml = `
-        <div class="aura-card" style="padding:22px; background:linear-gradient(135deg, rgba(128,117,245,0.14), rgba(67,201,239,0.08), rgba(15,23,42,0.75));">
+      sectionHtml = `
+        <div id="ctrl-panel-media" class="aura-card elevated" style="padding:22px;">
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:16px;">
-            <div style="font-weight:700; font-size:16px;">Now Playing · Windows GSMTC</div>
+            <div style="font-weight:700; font-size:16px;">Now Playing · Sessões GSMTC (${sessions.length})</div>
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
-              ${sessions.map(s => `<button type="button" data-media-sess="${esc(s.sessionId)}" class="aura-btn ${s.sessionId === curMedia?.sessionId ? 'primary' : ''}" style="padding:5px 10px; font-size:11px;">${esc(s.appName)} (${esc(s.playbackStatus)})</button>`).join('')}
+              ${sessions.map(s => `<button type="button" data-media-sess="${esc(s.sessionId)}" class="aura-btn ${s.sessionId === curMedia?.sessionId ? 'primary' : ''}" style="min-height:36px; font-size:12px;">${esc(s.appName)} (${esc(s.playbackStatus)})</button>`).join('')}
             </div>
           </div>
           ${curMedia ? `
             <div style="display:grid; grid-template-columns:132px 1fr; gap:18px; align-items:center;">
               <div style="width:132px; height:132px; border-radius:16px; overflow:hidden; background:rgba(255,255,255,0.06); display:flex; align-items:center; justify-content:center; border:1px solid rgba(255,255,255,0.12);">
-                ${curMedia.thumbnail ? `<img src="${esc(curMedia.thumbnail)}" alt="Capa" style="width:100%; height:100%; object-fit:cover;">` : '<span class="aura-sub">Sem capa</span>'}
+                ${curMedia.thumbnail ? `<img src="${esc(curMedia.thumbnail)}" alt="Capa" style="width:100%; height:100%; object-fit:cover;">` : DECK_ICONS.music}
               </div>
               <div>
-                <div style="display:flex; gap:8px; align-items:center; margin-bottom:6px;">
-                  ${pill(curMedia.appName, 'glacier')}
-                  ${pill(curMedia.playbackStatus, curMedia.playbackStatus === 'PLAYING' ? 'jade' : 'amber')}
+                <div style="display:flex; gap:8px; margin-bottom:6px;">${pill(curMedia.appName, 'glacier')} ${pill(curMedia.playbackStatus, curMedia.playbackStatus === 'PLAYING' ? 'jade' : 'amber')}</div>
+                <div style="font-size:21px; font-weight:700;">${esc(curMedia.title || 'Faixa desconhecida')}</div>
+                <div class="aura-sub" style="margin-top:4px;">${esc(curMedia.artist || 'N/D')}${curMedia.album ? ` · ${esc(curMedia.album)}` : ''}</div>
+                <div style="margin:12px 0;">
+                  <div style="height:6px; border-radius:999px; background:rgba(255,255,255,0.12); overflow:hidden;"><div style="width:${mediaPct}%; height:100%; background:linear-gradient(90deg, #45D4A4, #43C9EF);"></div></div>
+                  <div style="display:flex; justify-content:space-between; font-size:11px; margin-top:4px;" class="aura-mono aura-sub"><span>${fmtTimeSec(curMedia.positionSec)}</span><span>${fmtTimeSec(curMedia.durationSec)}</span></div>
                 </div>
-                <div style="font-size:22px; font-weight:700; line-height:1.2;">${esc(curMedia.title || 'Faixa desconhecida')}</div>
-                <div class="aura-sub" style="font-size:14px; margin-top:4px;">${esc(curMedia.artist || 'N/D')}${curMedia.album ? ` · ${esc(curMedia.album)}` : ''}</div>
-                <div style="margin:14px 0 6px;">
-                  <div style="height:6px; border-radius:999px; background:rgba(255,255,255,0.12); overflow:hidden;">
-                    <div style="width:${pct}%; height:100%; background:linear-gradient(90deg, var(--aura-iris), var(--aura-glacier));"></div>
-                  </div>
-                  <div style="display:flex; justify-content:space-between; font-size:11px; margin-top:4px;" class="aura-mono aura-sub">
-                    <span>${fmtTimeSec(curMedia.positionSec)}</span>
-                    <span>${fmtTimeSec(curMedia.durationSec)}</span>
-                  </div>
-                </div>
-                <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:12px;">
-                  <button type="button" data-media-op="previous" class="aura-btn" ${(!canExec || !caps.canPrev) ? 'disabled' : ''}>⏮ Anterior</button>
-                  <button type="button" data-media-op="play_pause" class="aura-btn primary" ${(!canExec || (!caps.canPlayPause && !caps.canPlay && !caps.canPause)) ? 'disabled' : ''}>${curMedia.playbackStatus === 'PLAYING' ? '⏸ Pausar' : '▶ Reproduzir'}</button>
-                  <button type="button" data-media-op="next" class="aura-btn" ${(!canExec || !caps.canNext) ? 'disabled' : ''}>⏭ Próxima</button>
-                  ${caps.canShuffle ? `<button type="button" data-media-op="shuffle" class="aura-btn" ${!canExec ? 'disabled' : ''}>🔀 Shuffle</button>` : ''}
-                  ${caps.canRepeat ? `<button type="button" data-media-op="repeat" class="aura-btn" ${!canExec ? 'disabled' : ''}>🔁 Repeat</button>` : ''}
+                <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                  <button type="button" data-media-op="previous" class="aura-btn" ${(!canExec || !caps.canPrev) ? 'disabled' : ''}>Anterior</button>
+                  <button type="button" data-media-op="play_pause" class="aura-btn primary" ${!canExec ? 'disabled' : ''}>${curMedia.playbackStatus === 'PLAYING' ? 'Pausar' : 'Reproduzir'}</button>
+                  <button type="button" data-media-op="next" class="aura-btn" ${(!canExec || !caps.canNext) ? 'disabled' : ''}>Próxima</button>
+                  ${caps.canShuffle ? `<button type="button" data-media-op="shuffle" class="aura-btn" ${!canExec ? 'disabled' : ''}>Shuffle</button>` : ''}
+                  ${caps.canRepeat ? `<button type="button" data-media-op="repeat" class="aura-btn" ${!canExec ? 'disabled' : ''}>Repeat</button>` : ''}
                 </div>
               </div>
             </div>
           ` : `
             <div style="padding:28px 12px; text-align:center;">
-              <div style="font-size:16px; font-weight:600; margin-bottom:6px;">Nenhuma sessão multimídia ativa no Windows</div>
-              <div class="aura-sub">Reproduza Spotify, YouTube no Chrome/Edge ou qualquer player compatível com GSMTC no PC-LUAN para controlar ao vivo aqui.</div>
+              <div style="font-weight:600; margin-bottom:6px;">Nenhuma sessão multimídia ativa no Windows</div>
+              <div class="aura-sub">Reproduza Spotify, YouTube (Chrome/Edge) ou qualquer player compatível com Windows GSMTC no PC-LUAN.</div>
             </div>
           `}
         </div>
       `;
     } else if (activeSection === 'capture') {
-      const hks = capture.hotkeys || {};
       const clips = Array.isArray(capture.clips) ? capture.clips : [];
-      contentHtml = `
-        <div class="aura-grid-2">
-          <div class="aura-card">
+      sectionHtml = `
+        <div id="ctrl-panel-capture" class="aura-grid">
+          <div class="aura-card span-6">
             <div class="aura-card-head">
               <div class="aura-card-title">NVIDIA App & Overlay Capture</div>
               ${pill(capture.nvidiaInstalled ? (capture.overlayRunning ? 'OVERLAY ATIVO' : 'INSTALADO') : 'INDISPONÍVEL', capture.overlayRunning ? 'jade' : 'amber')}
             </div>
-            <div class="aura-sub" style="margin-bottom:12px;">
-              Atalhos lidos diretamente do registro real <span class="aura-mono">NVSPCAPS</span> do PC-LUAN. Estado de gravação nunca é presumido sem confirmação de arquivo.
-            </div>
+            <div class="aura-sub" style="margin-bottom:12px;">Atalhos lidos do registro <span class="aura-mono">NVSPCAPS</span> do PC-LUAN. Diferencia envio de hotkey, gravação confirmada e arquivo criado.</div>
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:14px;">
-              <button type="button" data-cap-act="action.capture.instant_replay" class="aura-btn primary" ${(!canExec || !hks.instantReplaySave) ? 'disabled' : ''}>Salvar Replay (${esc(hks.instantReplaySave?.label || 'N/D')})</button>
-              <button type="button" data-cap-act="action.capture.screenshot" class="aura-btn" ${(!canExec || !hks.screenshot) ? 'disabled' : ''}>Screenshot (${esc(hks.screenshot?.label || 'N/D')})</button>
-              <button type="button" data-cap-act="action.capture.record_toggle" class="aura-btn" ${(!canExec || !hks.recordToggle) ? 'disabled' : ''}>Gravar / Parar (${esc(hks.recordToggle?.label || 'N/D')})</button>
-              <button type="button" data-cap-act="action.capture.open_gallery" class="aura-btn" ${!canExec ? 'disabled' : ''}>Abrir Galeria Local</button>
+              <button type="button" data-quick-action="action.capture.instant_replay" data-quick-params="{}" data-quick-label="Salvar Replay" class="aura-btn primary" ${(!canExec || !hks.instantReplaySave) ? 'disabled' : ''}>Salvar Replay (${esc(hks.instantReplaySave?.label || 'N/D')})</button>
+              <button type="button" data-quick-action="action.capture.screenshot" data-quick-params="{}" data-quick-label="Screenshot" class="aura-btn" ${(!canExec || !hks.screenshot) ? 'disabled' : ''}>Screenshot (${esc(hks.screenshot?.label || 'N/D')})</button>
+              <button type="button" data-quick-action="action.capture.record_toggle" data-quick-params="{}" data-quick-label="Gravar / Parar" class="aura-btn" ${(!canExec || !hks.recordToggle) ? 'disabled' : ''}>Gravar / Parar (${esc(hks.recordToggle?.label || 'N/D')})</button>
+              <button type="button" data-quick-action="action.capture.open_gallery" data-quick-params="{}" data-quick-label="Abrir Galeria" class="aura-btn" ${!canExec ? 'disabled' : ''}>Abrir Galeria Local</button>
             </div>
             <div class="aura-list">
               <div class="aura-list-row"><span>Provedor Preferencial</span><span class="aura-mono">${esc(capture.preferredProvider || 'NVIDIA_APP')}</span></div>
@@ -183,8 +324,8 @@ export function renderUltimateControlDeck(stage, { deckData, controlState, disco
               <div class="aura-list-row"><span>Estado de Gravação</span><span class="aura-mono">${esc(capture.recordingState || 'UNVERIFIED_IDLE')}</span></div>
             </div>
           </div>
-          <div class="aura-card">
-            <div class="aura-card-head"><div class="aura-card-title">Clipes & Capturas Locais (${clips.length})</div><span class="aura-sub">Videos\\NVIDIA (somente metadados)</span></div>
+          <div class="aura-card span-6">
+            <div class="aura-card-head"><div class="aura-card-title">Clipes & Capturas Locais (${clips.length})</div><span class="aura-sub">Videos\\NVIDIA (metadados)</span></div>
             <div class="aura-list" style="max-height:260px; overflow-y:auto;">
               ${clips.length ? clips.map(c => `
                 <div class="aura-list-row" style="font-size:12px;">
@@ -197,97 +338,97 @@ export function renderUltimateControlDeck(stage, { deckData, controlState, disco
         </div>
       `;
     } else if (activeSection === 'discord') {
-      contentHtml = `
-        <div class="aura-grid-2">
-          <div class="aura-card">
+      sectionHtml = `
+        <div id="ctrl-panel-discord" class="aura-grid">
+          <div class="aura-card span-6">
             <div class="aura-card-head">
               <div class="aura-card-title">Discord Command Center</div>
               ${pill(disc.connected ? 'BOT AUTENTICADO' : (disc.discordInstalledOnPc ? 'MODO LOCAL' : 'NÃO CONFIGURADO'), disc.connected ? 'jade' : 'iris')}
             </div>
             <div class="aura-list" style="margin-bottom:14px;">
               <div class="aura-list-row"><span>Discord no PC-LUAN</span><span>${pill(disc.discordInstalledOnPc ? 'INSTALADO' : 'N/D', disc.discordInstalledOnPc ? 'jade' : 'muted')}</span></div>
-              <div class="aura-list-row"><span>Microfone (Core Audio)</span><span>${disc.micAvailable ? pill(disc.micMuted ? 'MUTADO' : 'ATIVO', disc.micMuted ? 'rose' : 'jade') : pill('N/D', 'muted')}</span></div>
-              <div class="aura-list-row"><span>Canal de Voz / Participantes</span><span class="aura-sub">${disc.voiceChannel ? esc(disc.voiceChannel) : 'Indisponível (requer aprovação RPC/OAuth2)'}</span></div>
+              <div class="aura-list-row"><span>Microfone do Windows (Core Audio)</span><span>${disc.micAvailable ? pill(audio.micMuted ? 'MUTADO (WINDOWS)' : 'ATIVO (WINDOWS)', audio.micMuted ? 'crimson' : 'jade') : pill('N/D', 'muted')}</span></div>
+              <div class="aura-list-row"><span>Mute Interno / Deafen Discord</span><span class="aura-sub">Indisponível (requer aprovação RPC/OAuth2)</span></div>
+              <div class="aura-list-row"><span>Canal de Voz / Participantes</span><span class="aura-sub">Indisponível (requer aprovação RPC/OAuth2)</span></div>
             </div>
             <div style="display:flex; gap:10px; flex-wrap:wrap;">
-              <button type="button" id="disc-open-btn" class="aura-btn primary" ${(!canExec || !disc.discordInstalledOnPc) ? 'disabled' : ''}>Abrir Discord</button>
-              <button type="button" id="disc-mic-btn" class="aura-btn ${disc.micMuted ? 'danger' : ''}" ${(!canExec || !disc.micAvailable) ? 'disabled' : ''}>${disc.micMuted ? 'Desmutar Microfone' : 'Mutar Microfone'}</button>
+              <button type="button" data-quick-action="action.app.launch" data-quick-params='{"app":"discord"}' data-quick-label="Abrir Discord" class="aura-btn primary" ${(!canExec || !disc.discordInstalledOnPc) ? 'disabled' : ''}>Abrir Discord</button>
+              <button type="button" data-quick-action="action.audio.mic_mute" data-quick-params="{}" data-quick-label="Mutar Mic do Windows" class="aura-btn ${audio.micMuted ? 'danger' : ''}" ${(!canExec || !disc.micAvailable) ? 'disabled' : ''}>${audio.micMuted ? 'Desmutar Mic (Windows)' : 'Mutar Mic (Windows)'}</button>
               <button type="button" id="disc-studio-btn" class="aura-btn">Configurar no Studio</button>
             </div>
           </div>
-          <div class="aura-card">
-            <div class="aura-card-head"><div class="aura-card-title">Política de Privacidade & Limitações Oficiais</div>${pill('COMPLIANCE', 'glacier')}</div>
-            <div class="aura-sub" style="line-height:1.6;">
-              ${esc(disc.limitationsNote || 'Sem self-bots, cookies ou extração de token pessoal. Chamadas de voz não são gravadas.')}
+          <div class="aura-card span-6">
+            <div class="aura-card-head"><div class="aura-card-title">Separação Clara de Capacidades</div>${pill('COMPLIANCE', 'glacier')}</div>
+            <div class="aura-sub" style="line-height:1.65;">
+              O botão de microfone controla diretamente o <strong>Microfone do Windows (Core Audio)</strong> e não simula confirmação de mute interno ou deafen do cliente Discord. Sem self-bots, extração de tokens ou gravação de chamadas.
             </div>
+          </div>
+        </div>
+      `;
+    } else if (activeSection === 'customize') {
+      const btns = appsPage.buttons || [];
+      sectionHtml = `
+        <div id="ctrl-panel-customize" class="aura-card">
+          <div class="aura-card-head">
+            <div class="aura-card-title">Reordenar Aplicativos Favoritos (Persistido em PostgreSQL)</div>
+            <span class="aura-sub">${isAdmin ? 'Use as setas para reordenar' : 'Requer sessão ADMIN/OPERATOR'}</span>
+          </div>
+          <div class="aura-list">
+            ${btns.map((b, idx) => `
+              <div class="aura-list-row">
+                <div style="display:flex; align-items:center; gap:10px;">${appLogoSvg(b.params?.app || '')}<strong>${esc(b.label)}</strong> <span class="aura-pill muted">${esc(b.category || 'APP')}</span></div>
+                ${isAdmin ? `
+                  <div style="display:flex; gap:6px;">
+                    <button type="button" data-move-btn="${idx}:-1" class="aura-btn" style="min-height:36px; padding:0 10px;" ${idx === 0 ? 'disabled' : ''}>↑</button>
+                    <button type="button" data-move-btn="${idx}:1" class="aura-btn" style="min-height:36px; padding:0 10px;" ${idx === btns.length - 1 ? 'disabled' : ''}>↓</button>
+                  </div>
+                ` : ''}
+              </div>
+            `).join('')}
           </div>
         </div>
       `;
     }
 
     stage.innerHTML = `
-      <div class="aura-hero" style="padding:18px 22px; margin-bottom:14px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+      <div class="aura-card hero-accent" style="padding:16px 20px; margin-bottom:14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
           <div>
-            <div style="font-size:18px; font-weight:700;">Control Deck & Mídia · ${esc(cs.deviceName || 'PC-LUAN')}</div>
-            <div class="aura-sub">Canal outbound HTTPS autenticado (sem portas abertas no Windows) · Allowlist estrita · TTL & Anti-Replay</div>
+            <div style="font-size:18px; font-weight:700;">NEXUS Control Deck</div>
+            <div class="aura-sub" id="ctrl-sub-sync">${esc(cs.deviceName || 'PC-LUAN')} · Central de controle · Sync: ${cs.lastHeartbeatAt ? esc(new Date(cs.lastHeartbeatAt).toLocaleTimeString('pt-BR')) : 'N/D'}</div>
           </div>
           <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-            ${pill(online ? 'AGENTE ONLINE' : 'AGENTE OFFLINE', online ? 'jade' : 'rose')}
-            ${killOn ? pill('KILL-SWITCH ATIVO', 'rose') : pill(cs.agentControlEnabled ? 'CONTROLE ATIVO' : 'READ-ONLY', cs.agentControlEnabled ? 'glacier' : 'amber')}
-            ${isAdmin ? `<button type="button" id="ctrl-kill-btn" class="aura-btn ${killOn ? 'primary' : 'danger'}">${killOn ? 'Reativar Controles' : 'Emergência: Kill-Switch'}</button>` : ''}
+            <span id="ctrl-pill-online">${pill(online ? 'AGENTE ONLINE' : 'AGENTE OFFLINE', online ? 'jade' : 'crimson')}</span>
+            <span id="ctrl-pill-mode">${killOn ? pill('KILL-SWITCH ATIVO', 'crimson') : pill(cs.agentControlEnabled ? 'CONTROLE ATIVO' : 'READ-ONLY', cs.agentControlEnabled ? 'glacier' : 'amber')}</span>
+            ${isAdmin ? `<button type="button" id="ctrl-kill-btn" class="aura-btn ${killOn ? 'primary' : ''}" style="min-height:34px; font-size:12px;">${killOn ? 'Reativar Controles' : 'Kill-Switch'}</button>` : ''}
           </div>
         </div>
       </div>
 
-      ${banner ? `<div class="aura-card" style="padding:10px 14px; margin-bottom:12px; border-color:${banner.type === 'ok' ? 'var(--aura-jade)' : (banner.type === 'err' ? '#FB7185' : 'var(--aura-glacier)')};">${esc(banner.text)}</div>` : ''}
+      ${cmdBarHtml}
 
       <div class="aura-segmented" style="margin-bottom:14px; flex-wrap:wrap;">
         ${[
-          ['deck', 'Stream Deck & Áudio'],
+          ['deck', 'Deck Principal'],
           ['media', `Now Playing (${sessions.length})`],
           ['capture', 'NVIDIA Capture'],
-          ['discord', 'Discord Center']
+          ['discord', 'Discord Center'],
+          ['customize', 'Personalizar']
         ].map(([k, lbl]) => `<button type="button" data-ctrl-sec="${k}" class="aura-seg-btn ${activeSection === k ? 'active' : ''}">${lbl}</button>`).join('')}
       </div>
 
-      ${contentHtml}
+      ${sectionHtml}
     `;
 
     stage.querySelectorAll('[data-ctrl-sec]').forEach(b => b.addEventListener('click', () => { activeSection = b.dataset.ctrlSec; paint(); }));
-    stage.querySelectorAll('[data-deck-page]').forEach(b => b.addEventListener('click', () => { activePageIdx = Number(b.dataset.deckPage); paint(); }));
     stage.querySelectorAll('[data-media-sess]').forEach(b => b.addEventListener('click', () => { selectedSessionId = b.dataset.mediaSess; paint(); }));
-    stage.querySelector('#ctrl-mute-btn')?.addEventListener('click', () => dispatchControl('action.audio.mute', {}, 'Alternar Mute Áudio'));
-    stage.querySelector('#ctrl-mic-btn')?.addEventListener('click', () => dispatchControl('action.audio.mic_mute', {}, 'Alternar Mute Microfone'));
-    stage.querySelector('#disc-open-btn')?.addEventListener('click', () => dispatchControl('action.app.launch', { app: 'discord' }, 'Abrir Discord'));
-    stage.querySelector('#disc-mic-btn')?.addEventListener('click', () => dispatchControl('action.audio.mic_mute', {}, 'Mutar/Desmutar Microfone'));
     stage.querySelector('#disc-studio-btn')?.addEventListener('click', () => onNavigate && onNavigate('settings'));
 
-    const slider = stage.querySelector('#ctrl-vol-slider');
-    const volLbl = stage.querySelector('#ctrl-vol-val');
-    if (slider) {
-      slider.addEventListener('input', () => { if (volLbl) volLbl.textContent = `${slider.value}%`; });
-      slider.addEventListener('change', () => dispatchControl('action.audio.set_volume', { level: Number(slider.value) }, `Volume ${slider.value}%`));
-    }
-
-    stage.querySelectorAll('[data-exec-idx]').forEach(b => {
+    stage.querySelectorAll('[data-quick-action]').forEach(b => {
       b.addEventListener('click', () => {
-        const btn = (activePage.buttons || [])[Number(b.dataset.execIdx)];
-        if (btn) dispatchControl(btn.actionKey, btn.params || {}, btn.label);
-      });
-    });
-
-    stage.querySelectorAll('[data-move-btn]').forEach(b => {
-      b.addEventListener('click', async () => {
-        const [idxStr, dirStr] = b.dataset.moveBtn.split(':');
-        const idx = Number(idxStr); const dir = Number(dirStr);
-        const list = [...(activePage.buttons || [])];
-        const target = idx + dir;
-        if (target < 0 || target >= list.length) return;
-        [list[idx], list[target]] = [list[target], list[idx]];
-        pages[activePageIdx] = { ...activePage, buttons: list };
-        await api.request('/streamdeck/config', { method: 'PUT', body: JSON.stringify({ pages }) }).catch(() => {});
-        paint();
+        let params = {};
+        try { params = JSON.parse(b.dataset.quickParams || '{}'); } catch {}
+        dispatchControl(b.dataset.quickAction, params, b.dataset.quickLabel || b.dataset.quickAction);
       });
     });
 
@@ -295,15 +436,80 @@ export function renderUltimateControlDeck(stage, { deckData, controlState, disco
       b.addEventListener('click', () => dispatchControl(`action.media.${b.dataset.mediaOp}`, { sessionId: curMedia?.sessionId || null }, `Mídia: ${b.dataset.mediaOp}`));
     });
 
-    stage.querySelectorAll('[data-cap-act]').forEach(b => {
-      b.addEventListener('click', () => dispatchControl(b.dataset.capAct, {}, b.textContent.trim()));
+    const slider = stage.querySelector('#ctrl-vol-slider');
+    const volLbl = stage.querySelector('#ctrl-vol-val');
+    if (slider) {
+      const startDrag = () => { stage._sliderDragging = true; };
+      const endDrag = () => { stage._sliderDragging = false; };
+      slider.addEventListener('pointerdown', startDrag);
+      slider.addEventListener('touchstart', startDrag, { passive: true });
+      slider.addEventListener('pointerup', endDrag);
+      slider.addEventListener('touchend', endDrag);
+      slider.addEventListener('input', () => {
+        stage._sliderDragging = true;
+        if (volLbl) volLbl.textContent = `${slider.value}%`;
+      });
+      slider.addEventListener('change', () => {
+        stage._sliderDragging = false;
+        dispatchControl('action.audio.set_volume', { level: Number(slider.value) }, `Volume ${slider.value}%`);
+      });
+    }
+
+    stage.querySelectorAll('[data-move-btn]').forEach(b => {
+      b.addEventListener('click', async () => {
+        const [idxStr, dirStr] = b.dataset.moveBtn.split(':');
+        const idx = Number(idxStr); const dir = Number(dirStr);
+        const list = [...(appsPage.buttons || [])];
+        const target = idx + dir;
+        if (target < 0 || target >= list.length) return;
+        [list[idx], list[target]] = [list[target], list[idx]];
+        pages[0] = { ...appsPage, buttons: list };
+        await api.put('/streamdeck/config', { pages }).catch(() => {});
+        paint();
+      });
     });
 
     stage.querySelector('#ctrl-kill-btn')?.addEventListener('click', async () => {
       await api.post('/control/kill-switch', { active: !killOn }).catch(() => {});
-      if (onRefresh) onRefresh();
+      await refreshStateInBackground();
+      paint();
     });
   };
 
   paint();
+}
+
+/**
+ * Strictly non-destructive in-place update on telemetry tick:
+ * NEVER rebuilds DOM, NEVER overwrites slider while user is dragging, preserves active tab!
+ */
+export function updateUltimateControlInPlace(stage, cs) {
+  if (!stage || !stage.isConnected || !cs) return;
+  const audio = cs.audio || {};
+  const media = cs.media || {};
+  const curMedia = media.activeSession || (media.sessions || [])[0] || null;
+  const online = Boolean(cs.online);
+
+  const subSync = stage.querySelector('#ctrl-sub-sync');
+  if (subSync) {
+    subSync.textContent = `${cs.deviceName || 'PC-LUAN'} · Central de controle · Sync: ${cs.lastHeartbeatAt ? new Date(cs.lastHeartbeatAt).toLocaleTimeString('pt-BR') : 'N/D'}`;
+  }
+  const pillOn = stage.querySelector('#ctrl-pill-online');
+  if (pillOn) pillOn.innerHTML = pill(online ? 'AGENTE ONLINE' : 'AGENTE OFFLINE', online ? 'jade' : 'crimson');
+
+  if (!stage._sliderDragging && audio.volumePct != null) {
+    const slider = stage.querySelector('#ctrl-vol-slider');
+    const volLbl = stage.querySelector('#ctrl-vol-val');
+    if (slider) slider.value = String(audio.volumePct);
+    if (volLbl) volLbl.textContent = `${audio.volumePct}%`;
+  }
+
+  const npTitle = stage.querySelector('#ctrl-np-title');
+  const npSub = stage.querySelector('#ctrl-np-sub');
+  const npBar = stage.querySelector('#ctrl-np-bar');
+  if (npTitle) npTitle.textContent = curMedia ? (curMedia.title || 'Mídia em reprodução') : 'Nenhuma sessão multimídia ativa';
+  if (npSub) npSub.textContent = curMedia ? `${curMedia.artist || 'N/D'} · ${curMedia.appName}` : 'Spotify ou YouTube no PC-LUAN aparecerão automaticamente via GSMTC';
+  if (npBar && curMedia && curMedia.durationSec > 0) {
+    npBar.style.width = `${Math.min(100, Math.round((curMedia.positionSec / curMedia.durationSec) * 100))}%`;
+  }
 }

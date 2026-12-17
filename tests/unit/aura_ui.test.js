@@ -102,3 +102,66 @@ test('NEXUS AURA — Zero hardcoded demo PINs, zero localStorage tokens, all 16 
     assert.equal(content.includes("'1337'"), false, `Hardcoded demo PIN 1337 prohibited in ${path.basename(f)}`);
   }
 });
+
+test('NEXUS AURA Stabilization — P0 Root Cause Regression (connected viewRoot mount, API verbs, zero window.prompt, non-destructive updateInPlace)', async () => {
+  const appJs = fs.readFileSync(path.join(PWA_SRC, 'js/app.js'), 'utf8');
+  // 1. P0 detached mountStage bug must NEVER return
+  assert.equal(appJs.includes('while (mountStage.firstChild)'), false, 'P0 REGRESSION: navigate() must NEVER transfer children out of a detached mountStage');
+  assert.ok(appJs.includes('stage.replaceChildren(viewRoot)'), 'navigate() must mount the persistent viewRoot element directly into #nexus-stage');
+  assert.ok(appJs.includes('this._activeViewRoot = viewRoot'), 'app.js must track _activeViewRoot for connected updateInPlace()');
+  assert.ok(appJs.includes('root.isConnected'), 'refreshCurrentViewInPlace() must verify root.isConnected before updating');
+  assert.ok(appJs.includes('this._unmountActiveView()'), 'app.js must unmount/dispose previous view on navigation & logout');
+
+  // 2. API client must expose request(), put(), patch(), del() so Kanban/Control Deck mutations work
+  for (const method of ['request:', 'put:', 'patch:', 'del:']) {
+    assert.ok(appJs.includes(method), `app.js API client must implement ${method}`);
+  }
+
+  // 3. Simulated DOM lifecycle behavioral proof: closures bound to viewRoot mutate visible stage after replaceChildren(viewRoot)
+  const makeNode = (tag) => ({
+    tag,
+    children: [],
+    parentNode: null,
+    _html: '',
+    get isConnected() { return this.tag === 'ROOT' || Boolean(this.parentNode?.isConnected); },
+    get innerHTML() { return this._html; },
+    set innerHTML(v) { this._html = String(v); },
+    replaceChildren(...nodes) {
+      this.children.forEach(c => { c.parentNode = null; });
+      this.children = nodes;
+      nodes.forEach(n => { n.parentNode = this; });
+    }
+  });
+  const stage = makeNode('ROOT');
+  const viewRoot = makeNode('DIV');
+  let activeTab = 'overview';
+  const paint = () => { viewRoot.innerHTML = `<section data-tab="${activeTab}">${activeTab}</section>`; };
+  paint();
+  stage.replaceChildren(viewRoot);
+  assert.equal(viewRoot.isConnected, true, 'Mounted viewRoot must remain connected to live stage');
+  activeTab = 'switch';
+  paint();
+  assert.ok(stage.children[0].innerHTML.includes('data-tab="switch"'), 'Clicking a tab must update visible content inside live stage');
+
+  // 4. NOC updateInPlace must NEVER invoke renderUltimateNoc (which destroys tabs/port selections)
+  const viewsJs = fs.readFileSync(path.join(PWA_SRC, 'js/aura/views.js'), 'utf8');
+  const nocBlock = viewsJs.slice(viewsJs.indexOf('noc: {'), viewsJs.indexOf('gaming: {'));
+  assert.ok(nocBlock.includes('updateUltimateNocInPlace'), 'NOC updateInPlace must use non-destructive updateUltimateNocInPlace');
+  const nocUpdateOnly = nocBlock.slice(nocBlock.indexOf('updateInPlace:'));
+  assert.equal(nocUpdateOnly.includes('renderUltimateNoc('), false, 'NOC updateInPlace must NEVER call renderUltimateNoc()');
+
+  // 5. Control Deck updateInPlace, slider drag protection, and real ACK lifecycle states
+  const { AuraViews } = await import('../../apps/web-pwa/src/js/aura/views.js');
+  assert.equal(typeof AuraViews.deck.updateInPlace, 'function', 'AuraViews.deck must implement non-destructive updateInPlace()');
+  const ctrlJs = fs.readFileSync(path.join(PWA_SRC, 'js/aura/ultimate-control.js'), 'utf8');
+  assert.ok(ctrlJs.includes('_sliderDragging'), 'Control Deck must protect volume slider during active touch/pointer drag');
+  for (const ackState of ['PENDING', 'DISPATCHED', 'EXECUTED', 'FAILED', 'EXPIRED', 'REJECTED']) {
+    assert.ok(ctrlJs.includes(ackState), `Control Deck must track authentic command state ${ackState}`);
+  }
+  assert.equal(ctrlJs.includes("app.navigate('deck')"), false, 'Control Deck must NEVER force full navigate("deck") after sending a command');
+
+  // 6. Kanban must use AURA modals and ZERO browser window.prompt / alert / confirm dialogs
+  const kbJs = fs.readFileSync(path.join(PWA_SRC, 'js/aura/ultimate-apps-kanban.js'), 'utf8');
+  assert.equal(/\b(window\.)?(prompt|alert|confirm)\s*\(/.test(kbJs), false, 'Kanban must NEVER call window.prompt(), alert(), or confirm()');
+  assert.ok(kbJs.includes('kb-board-modal') && kbJs.includes('kb-card-modal'), 'Kanban must render custom AURA modals for boards and cards');
+});

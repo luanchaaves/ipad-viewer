@@ -119,13 +119,13 @@ body[data-perf="eco"] {
 }
 body[data-perf="balanced"] {
   --float-amp: 3.5px;
-  --halo-opacity: 0.88;
-  --orbit-opacity: 0.92;
+  --halo-opacity: 0.62;
+  --orbit-opacity: 0.90;
 }
 body[data-perf="high"] {
   --float-amp: 5px;
-  --halo-opacity: 1;
-  --orbit-opacity: 1;
+  --halo-opacity: 0.74;
+  --orbit-opacity: 0.96;
 }
 body[data-perf="eco"] .aura-halo,
 body[data-perf="eco"] .aura-orbit-cw,
@@ -234,30 +234,30 @@ html, body {
 }
 
 .aura-halo-violet {
-  width: 62vw;
-  height: 58vh;
-  top: -14vh;
-  left: -8vw;
-  background: radial-gradient(circle, rgba(128, 117, 245, 0.28) 0%, rgba(128, 117, 245, 0.09) 46%, transparent 72%);
-  animation: auraGlideViolet 16s ease-in-out infinite alternate;
+  width: 48vw;
+  height: 44vh;
+  top: -16vh;
+  left: -10vw;
+  background: radial-gradient(ellipse at center, rgba(128, 117, 245, 0.14) 0%, rgba(128, 117, 245, 0.05) 42%, transparent 68%);
+  animation: auraGlideViolet 18s ease-in-out infinite alternate;
 }
 
 .aura-halo-cyan {
-  width: 58vw;
-  height: 56vh;
-  bottom: -14vh;
-  right: -8vw;
-  background: radial-gradient(circle, rgba(67, 201, 239, 0.25) 0%, rgba(69, 212, 164, 0.07) 48%, transparent 72%);
-  animation: auraGlideCyan 21s ease-in-out infinite alternate;
+  width: 46vw;
+  height: 42vh;
+  bottom: -16vh;
+  right: -10vw;
+  background: radial-gradient(ellipse at center, rgba(67, 201, 239, 0.12) 0%, rgba(69, 212, 164, 0.04) 44%, transparent 68%);
+  animation: auraGlideCyan 22s ease-in-out infinite alternate;
 }
 
 .aura-halo-blue {
-  width: 52vw;
-  height: 50vh;
-  top: 24vh;
-  left: 30vw;
-  background: radial-gradient(circle, rgba(59, 130, 246, 0.22) 0%, rgba(128, 117, 245, 0.06) 50%, transparent 74%);
-  animation: auraGlideBlue 13s ease-in-out infinite alternate;
+  width: 40vw;
+  height: 38vh;
+  top: 26vh;
+  left: 34vw;
+  background: radial-gradient(ellipse at center, rgba(59, 130, 246, 0.10) 0%, rgba(128, 117, 245, 0.03) 46%, transparent 70%);
+  animation: auraGlideBlue 15s ease-in-out infinite alternate;
 }
 
 @keyframes auraGlideViolet {
