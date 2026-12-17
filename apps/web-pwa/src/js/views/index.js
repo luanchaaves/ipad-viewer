@@ -89,7 +89,7 @@ export const Views = {
             <div class="metric-box">
               <div class="metric-value" style="color: var(--cyan);">${nodes.length > 0 ? `${onlineNodes.length} / ${nodes.length}` : 'N/D'}</div>
               <div class="metric-label">${esc(nodes.map(n => n.node || n.alias).join(', ') || 'No nodes')}</div>
-              <div class="metric-sub">${nodes.filter(n => n.telemetrySource === 'LIVE_API').length} LIVE_API • ${nodes.filter(n => n.telemetrySource === 'LIVE_PROBE').length} LIVE_PROBE</div>
+              <div class="metric-sub">${nodes.filter(n => (n.source || n.telemetrySource) === 'LIVE_API').length} LIVE_API • ${nodes.filter(n => (n.source || n.telemetrySource) === 'LIVE_PROBE').length} LIVE_PROBE</div>
             </div>
           </div>
 
@@ -176,7 +176,7 @@ export const Views = {
         const cpuWidth = node.cpu != null ? Math.min(100, Math.round(node.cpu <= 1 ? node.cpu * 100 : node.cpu)) : 0;
         const memPctNum = (node.mem != null && node.maxmem) ? Math.min(100, Math.round((node.mem / node.maxmem) * 1000) / 10) : null;
         const memStr = memPctNum != null ? `${memPctNum}% (${fmtGb(node.mem)} / ${fmtGb(node.maxmem)})` : 'N/D';
-        const src = node.telemetrySource || 'UNAVAILABLE';
+        const src = node.source || node.telemetrySource || 'UNAVAILABLE';
         const srcBadge = src === 'LIVE_API' ? 'badge-green' : (src === 'LIVE_PROBE' ? 'badge-amber' : 'badge-red');
         const workloads = Array.isArray(node.workloads) ? node.workloads : [];
 
@@ -234,8 +234,8 @@ export const Views = {
               <span class="card-badge badge-cyan">${nodesData.filter(n => n.status === 'online').length} / ${nodesData.length} ONLINE</span>
             </div>
             <div style="display:flex; gap:24px; flex-wrap:wrap; font-size:12px; color:var(--text-dim);">
-              <span>LIVE_API: <strong style="color:#00e599;">${nodesData.filter(n => n.telemetrySource === 'LIVE_API').length}</strong></span>
-              <span>LIVE_PROBE: <strong style="color:#f59e0b;">${nodesData.filter(n => n.telemetrySource === 'LIVE_PROBE').length}</strong></span>
+              <span>LIVE_API: <strong style="color:#00e599;">${nodesData.filter(n => (n.source || n.telemetrySource) === 'LIVE_API').length}</strong></span>
+              <span>LIVE_PROBE: <strong style="color:#f59e0b;">${nodesData.filter(n => (n.source || n.telemetrySource) === 'LIVE_PROBE').length}</strong></span>
               <span>Workloads Descobertos: <strong style="color:#fff;">${summary.totalWorkloads ?? nodesData.reduce((s, n) => s + (n.workloads?.length || 0), 0)}</strong></span>
             </div>
           </div>
@@ -926,8 +926,9 @@ export const Views = {
       const me = meRes.status === 'fulfilled' ? meRes.value?.user : null;
 
       const onlineNodes = nodes.filter(n => n.status === 'online').length;
-      const liveApiNodes = nodes.filter(n => n.telemetrySource === 'LIVE_API').length;
+      const liveApiNodes = nodes.filter(n => (n.source || n.telemetrySource) === 'LIVE_API').length;
       const onlineDevices = devices.filter(d => d.status === 'ONLINE').length;
+      const pgOk = Boolean(ready?.postgresReady ?? ready?.ready);
 
       container.innerHTML = `
         <div class="grid-container">
@@ -943,7 +944,7 @@ export const Views = {
               </div>
               <div style="display:flex; align-items:center; gap:8px;">
                 <span class="nexus-status-pill ${ready?.ready ? 'status-pill-live' : ''}"><span class="pill-dot pulse-dot-live"></span> ${ready?.ready ? 'PRODUÇÃO PRONTA' : 'VERIFICANDO'}</span>
-                <span class="nexus-status-pill" style="background:rgba(0,162,255,0.15); color:#00a2ff; border:1px solid rgba(0,162,255,0.3);">PG16: ${ready?.postgresReady ? 'OK' : 'OFFLINE'}</span>
+                <span class="nexus-status-pill" style="background:rgba(0,162,255,0.15); color:#00a2ff; border:1px solid rgba(0,162,255,0.3);">PG16: ${pgOk ? 'OK' : 'OFFLINE'}</span>
               </div>
             </div>
           </div>
@@ -961,7 +962,7 @@ export const Views = {
                 <tr>
                   <td><strong>PostgreSQL 16</strong></td>
                   <td>Native pg Pool</td>
-                  <td><span class="${ready?.postgresReady ? 'badge-green' : 'badge-red'} card-badge">${ready?.postgresReady ? 'CONNECTED' : 'UNAVAILABLE'}</span></td>
+                  <td><span class="${pgOk ? 'badge-green' : 'badge-red'} card-badge">${pgOk ? 'CONNECTED' : 'UNAVAILABLE'}</span></td>
                 </tr>
                 <tr>
                   <td><strong>Proxmox VE (${nodes.length} nós)</strong></td>
@@ -990,7 +991,7 @@ export const Views = {
             <div style="display:flex; flex-direction:column; gap:8px;">
               <div class="d-metric-row">
                 <span style="color:#94a3b8;">Persistência Operacional</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#00e599;">${ready?.postgresReady ? 'PostgreSQL 16 (Zero JSON Fallback)' : 'Indisponível'}</span>
+                <span style="font-family:var(--font-mono); font-weight:700; color:#00e599;">${pgOk ? 'PostgreSQL 16 (Zero JSON Fallback)' : 'Indisponível'}</span>
               </div>
               <div class="d-metric-row">
                 <span style="color:#94a3b8;">Autenticação</span>

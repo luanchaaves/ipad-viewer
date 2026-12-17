@@ -147,6 +147,16 @@ const circuitBreaker = new CircuitBreaker();
 // Health Check Scheduler singleton for active supervision
 export const healthScheduler = new HealthCheckScheduler({
   onIncidentCreated: (details) => {
+    // Do not open P1 production outage incidents for DEVELOPMENT / PLANNED services
+    const target = healthScheduler.targets?.get(details.targetId);
+    if (target && (target.serviceStage === 'DEVELOPMENT' || target.serviceStage === 'PLANNED')) {
+      return;
+    }
+    // Deduplicate: do not open repeated incidents while an active incident exists for the same source
+    const existingOpen = incidentManager.getActiveIncidents().find(i => i.source === details.targetId);
+    if (existingOpen) {
+      return;
+    }
     incidentManager.createIncident({
       id: `inc-${details.targetId}-${Date.now()}`,
       title: `Service Outage: ${details.name}`,
@@ -691,7 +701,8 @@ export const server = http.createServer(async (req, res) => {
           ];
 
       const activeIncidents = incidentManager.getActiveIncidents();
-      const healthScore = calculateHealthScore({ hosts: nodes, applications: apps, activeIncidents });
+      const prodApps = apps.filter(a => a.serviceStage !== 'DEVELOPMENT' && a.serviceStage !== 'PLANNED');
+      const healthScore = calculateHealthScore({ hosts: nodes, applications: prodApps, activeIncidents });
       const aiStats = supervisor.getActiveStats();
 
       const onlineCount = nodes.filter(n => n.status === 'online').length;

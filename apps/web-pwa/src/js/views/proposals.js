@@ -1104,7 +1104,7 @@ export const ProposalD = {
           </div>
 
           <div class="d-health-right">
-            ${healthVal != null ? renderCircularGauge(healthVal, 100, { color: healthVal >= 90 ? '#00a2ff' : (healthVal >= 75 ? '#f59e0b' : '#ff3366'), label: 'SAÚDE', size: 62 }) : renderCircularGauge(0, 100, { color: '#64748b', label: 'N/D', size: 62 })}
+            ${healthVal != null ? renderCircularGauge(healthVal, { color: healthVal >= 90 ? '#00a2ff' : (healthVal >= 75 ? '#f59e0b' : '#ff3366'), label: 'SAÚDE', size: 62 }) : renderCircularGauge(0, { color: '#64748b', label: 'N/D', size: 62 })}
             <div style="display:flex; flex-direction:column; gap:4px;">
               ${renderStatusPill(healthVal != null ? (healthVal >= 80 ? 'LIVE' : 'WARN') : 'LIVE', healthVal != null ? (healthVal >= 80 ? 'OPERAÇÃO NOMINAL' : 'DEGRADADO') : 'COLETA ATIVA')}
               <span style="font-size:10px; color:#8a99ad; font-family:var(--font-mono); font-weight:600;">${infraNodes.length > 0 ? `${onlineNodes.length}/${infraNodes.length} NÓS PROXMOX` : 'NÓS PROXMOX N/D'} • PG16 OK • TELEMETRIA SEGURA</span>
@@ -1127,7 +1127,8 @@ export const ProposalD = {
                 const cpuStr = n.cpu !== null && n.cpu !== undefined ? `CPU ${Math.round(n.cpu > 1 ? n.cpu : n.cpu * 100)}%` : 'CPU N/D';
                 const memGb = n.mem != null ? `${(n.mem / (1024 * 1024 * 1024)).toFixed(1)} GB` : 'RAM N/D';
                 const latStr = n.latencyMs != null ? ` • ${n.latencyMs}ms` : '';
-                const srcTag = n.telemetrySource === 'LIVE_API' ? 'API' : (n.telemetrySource === 'LIVE_PROBE' ? 'PROBE' : 'N/D');
+                const rawSrc = n.source || n.telemetrySource || 'UNAVAILABLE';
+                const srcTag = rawSrc === 'LIVE_API' ? 'API' : (rawSrc === 'LIVE_PROBE' ? 'PROBE' : (rawSrc === 'DEMO' ? 'DEMO' : 'N/D'));
                 const color = n.status === 'online' ? '#00e599' : '#f43f5e';
                 return `
                   <div class="d-metric-row">
