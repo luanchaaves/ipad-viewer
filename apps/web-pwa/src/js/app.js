@@ -333,6 +333,7 @@ class NexusAuraApp {
 
   handleSessionExpired() {
     this.currentUser = null;
+    try { window.dispatchEvent(new CustomEvent('nexus:session-ended')); } catch {}
     this._clearTimers();
     this.ambient.stopModuleRotation();
     if (this.ambient.active) this.ambient.close();
@@ -360,6 +361,7 @@ class NexusAuraApp {
   }
 
   async logoutAndLock() {
+    try { window.dispatchEvent(new CustomEvent('nexus:session-ended')); } catch {}
     try { await fetch('/api/v1/auth/logout', { method: 'POST', credentials: 'same-origin' }); } catch {}
     this.currentUser = null;
     this._clearTimers();

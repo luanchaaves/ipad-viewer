@@ -117,6 +117,56 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
   let editingId = null;
   let probedTls = null;
   let feedback = null;
+  // Strictly in-memory form draft state during editing — NEVER written to localStorage/sessionStorage.
+  // Cleared immediately upon save, cancel, category switch, navigation away, or session end.
+  let draft = null;
+
+  const clearDraft = () => {
+    if (draft) {
+      draft.secret = '';
+      draft = null;
+    }
+    probedTls = null;
+  };
+
+  // Wipe temporary in-memory draft & secret if session ends or page hides
+  const onSessionEnd = () => { clearDraft(); };
+  window.addEventListener('nexus:session-ended', onSessionEnd);
+  window.addEventListener('pagehide', onSessionEnd, { once: true });
+
+  const captureDraftFromDom = () => {
+    const form = container.querySelector('#is-form');
+    if (!form) return;
+    const val = (sel) => {
+      const el = container.querySelector(sel);
+      return el ? el.value : undefined;
+    };
+    const checked = (sel) => {
+      const el = container.querySelector(sel);
+      return el ? Boolean(el.checked) : undefined;
+    };
+    draft = {
+      ...(draft || {}),
+      cat: activeCat,
+      editingId,
+      name: val('#is-name'),
+      endpoint: val('#is-endpoint'),
+      secret: val('#is-secret'),
+      alias: val('#is-alias'),
+      tokenId: val('#is-token-id'),
+      username: val('#is-username'),
+      site: val('#is-site'),
+      owner: val('#is-owner'),
+      repos: val('#is-repos'),
+      serviceStage: val('#is-stage'),
+      retentionDaily: val('#is-ret-d'),
+      retentionWeekly: val('#is-ret-w'),
+      retentionMonthly: val('#is-ret-m'),
+      authorizedDest: checked('#is-auth-dest'),
+      pinnedFingerprint: val('#is-fingerprint'),
+      tlsConfirmed: checked('#is-tls-confirmed')
+    };
+  };
 
   const loadData = async () => {
     studioData = await api.get('/integrations/studio');
@@ -226,47 +276,55 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
       `;
     }
 
-    // Dynamic form per category
+    // Dynamic form per category — uses in-memory draft when present so TLS discovery/banner updates NEVER wipe inputs!
     const showForm = activeCat !== 'WORKSTATION';
     const supportsTls = activeCat === 'PROXMOX' || activeCat === 'UNIFI';
-    const curName = editingRec?.name || (activeCat === 'UNIFI' ? 'UniFi Controller' : activeCat === 'GITHUB' ? 'GitHub DevOps' : activeCat === 'OBS' ? 'OBS Studio' : activeCat === 'BACKUP' ? 'Off-Host Restic Backup' : '');
-    const curEndpoint = editingRec?.endpoint || (activeCat === 'GITHUB' ? 'https://api.github.com' : '');
+    const d = (draft && draft.cat === activeCat && draft.editingId === editingId) ? draft : null;
+    const defaultName = activeCat === 'UNIFI' ? 'UniFi Controller' : activeCat === 'GITHUB' ? 'GitHub DevOps' : activeCat === 'OBS' ? 'OBS Studio' : activeCat === 'BACKUP' ? 'Off-Host Restic Backup' : '';
+    const curName = d?.name !== undefined ? d.name : (editingRec?.name || defaultName);
+    const curEndpoint = d?.endpoint !== undefined ? d.endpoint : (editingRec?.endpoint || (activeCat === 'GITHUB' ? 'https://api.github.com' : ''));
+    const curSecret = d?.secret || '';
     const curCfg = editingRec?.config || {};
 
     let extraFieldsHtml = '';
     if (activeCat === 'PROXMOX') {
+      const aliasVal = d?.alias !== undefined ? d.alias : (curCfg.alias || '');
+      const tokenIdVal = d?.tokenId !== undefined ? d.tokenId : (curCfg.tokenId || 'nexus-monitor@pve!nexus-token');
       extraFieldsHtml = `
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
           <div>
             <label class="aura-sub" style="display:block; margin-bottom:4px;">Alias do Node (ex.: pve-01)</label>
-            <input id="is-alias" class="aura-input" placeholder="pve-01" value="${esc(curCfg.alias || '')}">
+            <input id="is-alias" class="aura-input" placeholder="pve-01" value="${esc(aliasVal)}">
           </div>
           <div>
             <label class="aura-sub" style="display:block; margin-bottom:4px;">Token ID (user@realm!token)</label>
-            <input id="is-token-id" class="aura-input aura-mono" placeholder="nexus-monitor@pve!nexus-token" value="${esc(curCfg.tokenId || 'nexus-monitor@pve!nexus-token')}">
+            <input id="is-token-id" class="aura-input aura-mono" placeholder="nexus-monitor@pve!nexus-token" value="${esc(tokenIdVal)}">
           </div>
         </div>
       `;
     } else if (activeCat === 'UNIFI') {
+      const userVal = d?.username !== undefined ? d.username : (curCfg.username || 'nexus-monitor');
+      const siteVal = d?.site !== undefined ? d.site : (curCfg.site || 'default');
       extraFieldsHtml = `
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
           <div>
             <label class="aura-sub" style="display:block; margin-bottom:4px;">Usuário Local View-Only</label>
-            <input id="is-username" class="aura-input" placeholder="nexus-monitor" value="${esc(curCfg.username || 'nexus-monitor')}">
+            <input id="is-username" class="aura-input" placeholder="nexus-monitor" value="${esc(userVal)}">
           </div>
           <div>
             <label class="aura-sub" style="display:block; margin-bottom:4px;">Site UniFi</label>
-            <input id="is-site" class="aura-input aura-mono" placeholder="default" value="${esc(curCfg.site || 'default')}">
+            <input id="is-site" class="aura-input aura-mono" placeholder="default" value="${esc(siteVal)}">
           </div>
         </div>
       `;
     } else if (activeCat === 'GITHUB') {
-      const reposVal = Array.isArray(curCfg.repos) ? curCfg.repos.join(', ') : (curCfg.repos || '');
+      const ownerVal = d?.owner !== undefined ? d.owner : (curCfg.owner || 'luanchaaves');
+      const reposVal = d?.repos !== undefined ? d.repos : (Array.isArray(curCfg.repos) ? curCfg.repos.join(', ') : (curCfg.repos || ''));
       extraFieldsHtml = `
         <div style="display:grid; grid-template-columns:1fr 2fr; gap:10px;">
           <div>
             <label class="aura-sub" style="display:block; margin-bottom:4px;">Owner / Organização</label>
-            <input id="is-owner" class="aura-input aura-mono" placeholder="luanchaaves" value="${esc(curCfg.owner || 'luanchaaves')}">
+            <input id="is-owner" class="aura-input aura-mono" placeholder="luanchaaves" value="${esc(ownerVal)}">
           </div>
           <div>
             <label class="aura-sub" style="display:block; margin-bottom:4px;">Repositórios (separados por vírgula)</label>
@@ -275,7 +333,7 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
         </div>
       `;
     } else if (activeCat === 'APPLICATION') {
-      const stageVal = curCfg.serviceStage || 'PUBLISHED';
+      const stageVal = d?.serviceStage !== undefined ? d.serviceStage : (curCfg.serviceStage || 'PUBLISHED');
       extraFieldsHtml = `
         <div>
           <label class="aura-sub" style="display:block; margin-bottom:4px;">Estágio do Serviço</label>
@@ -287,41 +345,47 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
         </div>
       `;
     } else if (activeCat === 'BACKUP') {
+      const retD = d?.retentionDaily !== undefined ? d.retentionDaily : (curCfg.retentionDaily ?? 7);
+      const retW = d?.retentionWeekly !== undefined ? d.retentionWeekly : (curCfg.retentionWeekly ?? 4);
+      const retM = d?.retentionMonthly !== undefined ? d.retentionMonthly : (curCfg.retentionMonthly ?? 6);
+      const authDest = d?.authorizedDest !== undefined ? d.authorizedDest : Boolean(curCfg.authorizedDest);
       extraFieldsHtml = `
         <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;">
           <div>
             <label class="aura-sub" style="display:block; margin-bottom:4px;">Retenção Diária</label>
-            <input id="is-ret-d" type="number" min="1" max="90" class="aura-input aura-mono" value="${esc(curCfg.retentionDaily ?? 7)}">
+            <input id="is-ret-d" type="number" min="1" max="90" class="aura-input aura-mono" value="${esc(retD)}">
           </div>
           <div>
             <label class="aura-sub" style="display:block; margin-bottom:4px;">Retenção Semanal</label>
-            <input id="is-ret-w" type="number" min="1" max="52" class="aura-input aura-mono" value="${esc(curCfg.retentionWeekly ?? 4)}">
+            <input id="is-ret-w" type="number" min="1" max="52" class="aura-input aura-mono" value="${esc(retW)}">
           </div>
           <div>
             <label class="aura-sub" style="display:block; margin-bottom:4px;">Retenção Mensal</label>
-            <input id="is-ret-m" type="number" min="1" max="36" class="aura-input aura-mono" value="${esc(curCfg.retentionMonthly ?? 6)}">
+            <input id="is-ret-m" type="number" min="1" max="36" class="aura-input aura-mono" value="${esc(retM)}">
           </div>
         </div>
         <label style="display:flex; align-items:center; gap:8px; margin-top:8px; font-size:13px; cursor:pointer;">
-          <input type="checkbox" id="is-auth-dest" ${curCfg.authorizedDest ? 'checked' : ''}>
+          <input type="checkbox" id="is-auth-dest" ${authDest ? 'checked' : ''}>
           <span>Confirmo que este destino externo está autorizado para backups Restic (obrigatório antes de prune).</span>
         </label>
       `;
     }
 
+    const fpVal = probedTls?.fingerprint256 || (d?.pinnedFingerprint !== undefined ? d.pinnedFingerprint : (curCfg.pinnedFingerprint || ''));
+    const tlsConfirmed = d?.tlsConfirmed !== undefined ? d.tlsConfirmed : true;
     const tlsSectionHtml = supportsTls ? `
       <div class="aura-card" style="padding:12px; background:rgba(15,20,36,0.65); border:1px solid var(--aura-border);">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
           <span style="font-size:12px; font-weight:600; color:var(--aura-glacier);">TLS Pinning · Verificação antes do envio de credenciais</span>
           <button type="button" class="aura-btn" id="is-probe-tls-btn" style="padding:6px 12px; font-size:12px;">Descobrir Certificado TLS</button>
         </div>
-        <input id="is-fingerprint" class="aura-input aura-mono" style="font-size:11px;" placeholder="SHA-256 Fingerprint (AA:BB:CC:...)" value="${esc(probedTls?.fingerprint256 || curCfg.pinnedFingerprint || '')}">
+        <input id="is-fingerprint" class="aura-input aura-mono" style="font-size:11px;" placeholder="SHA-256 Fingerprint (AA:BB:CC:...)" value="${esc(fpVal)}">
         ${probedTls ? `
           <div style="margin-top:8px; padding:8px 10px; border-radius:10px; background:rgba(67,201,239,0.1); font-size:11px;" class="aura-mono">
             <div><strong>Subject:</strong> ${esc(probedTls.subject)} · <strong>Issuer:</strong> ${esc(probedTls.issuer)}</div>
             <div><strong>Validade:</strong> ${esc(probedTls.validFrom)} → ${esc(probedTls.validTo)}</div>
             <label style="display:flex; align-items:center; gap:6px; margin-top:6px; font-family:inherit; color:var(--aura-pearl); cursor:pointer;">
-              <input type="checkbox" id="is-tls-confirmed" checked>
+              <input type="checkbox" id="is-tls-confirmed" ${tlsConfirmed ? 'checked' : ''}>
               <span>Confirmo a identidade do certificado apresentado pelo servidor.</span>
             </label>
           </div>
@@ -388,7 +452,7 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
             ${meta.secretLabel ? `
               <div>
                 <label class="aura-sub" style="display:block; margin-bottom:4px;">${esc(meta.secretLabel)}</label>
-                <input id="is-secret" type="password" autocomplete="new-password" class="aura-input aura-mono" placeholder="${editingRec?.hasSecret ? '•••••••• (AES-256-GCM salvo — deixe vazio para manter)' : 'Insira o segredo (nunca exibido após salvar)'}">
+                <input id="is-secret" type="password" autocomplete="new-password" class="aura-input aura-mono" value="${esc(curSecret)}" placeholder="${editingRec?.hasSecret ? '•••••••• (AES-256-GCM salvo — deixe vazio para manter)' : 'Insira o segredo (nunca exibido após salvar)'}">
               </div>
             ` : ''}
             ${tlsSectionHtml}
@@ -449,22 +513,31 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
       ` : ''}
     `;
 
-    // Bind category tabs
+    // Bind category tabs (clears temporary in-memory draft & secret on switch)
     container.querySelectorAll('#studio-cat-tabs .aura-seg-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         activeCat = btn.dataset.cat;
         editingId = null;
-        probedTls = null;
+        clearDraft();
         paint();
       });
     });
 
-    container.querySelector('#studio-dismiss-fb')?.addEventListener('click', () => { feedback = null; paint(); });
-    container.querySelector('#is-cancel-edit')?.addEventListener('click', () => { editingId = null; probedTls = null; paint(); });
+    container.querySelector('#studio-dismiss-fb')?.addEventListener('click', () => {
+      captureDraftFromDom();
+      feedback = null;
+      paint();
+    });
+    container.querySelector('#is-cancel-edit')?.addEventListener('click', () => {
+      editingId = null;
+      clearDraft();
+      paint();
+    });
 
-    // TLS Fingerprint discovery
+    // TLS Fingerprint discovery — preserves ALL typed form fields & temporary in-memory secret!
     container.querySelector('#is-probe-tls-btn')?.addEventListener('click', async () => {
-      const endpoint = container.querySelector('#is-endpoint')?.value?.trim();
+      captureDraftFromDom();
+      const endpoint = draft?.endpoint?.trim() || container.querySelector('#is-endpoint')?.value?.trim();
       if (!endpoint) {
         feedback = { ok: false, message: 'Informe o endpoint HTTPS antes de descobrir o certificado TLS.' };
         return paint();
@@ -475,12 +548,14 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
         const res = await api.post('/integrations/probe-tls', { type: activeCat, endpoint });
         if (res?.success) {
           probedTls = res;
+          if (draft) draft.pinnedFingerprint = res.fingerprint256 || draft.pinnedFingerprint;
           feedback = { ok: true, message: `Certificado descoberto (${res.subject}). Revise e confirme o fingerprint antes de salvar.` };
         } else {
           probedTls = null;
           feedback = { ok: false, message: `Falha no TLS probe: ${res?.error || 'Erro desconhecido'}` };
         }
       } catch (err) {
+        probedTls = null;
         feedback = { ok: false, message: `Falha no TLS probe: ${err.message}` };
       }
       paint();
@@ -489,6 +564,7 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
     // Save & Hot-Reload form
     container.querySelector('#is-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
+      captureDraftFromDom();
       const name = container.querySelector('#is-name')?.value?.trim();
       const endpoint = container.querySelector('#is-endpoint')?.value?.trim();
       const secret = container.querySelector('#is-secret')?.value?.trim() || undefined;
@@ -507,6 +583,10 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
         config.username = container.querySelector('#is-username')?.value?.trim() || 'nexus-monitor';
         config.site = container.querySelector('#is-site')?.value?.trim() || 'default';
         const fp = container.querySelector('#is-fingerprint')?.value?.trim();
+        if (probedTls && container.querySelector('#is-tls-confirmed') && !container.querySelector('#is-tls-confirmed').checked) {
+          feedback = { ok: false, message: 'Confirme a identidade do certificado TLS antes de salvar o fingerprint.' };
+          return paint();
+        }
         if (fp) config.pinnedFingerprint = fp;
       } else if (activeCat === 'GITHUB') {
         config.owner = container.querySelector('#is-owner')?.value?.trim() || 'luanchaaves';
@@ -529,7 +609,7 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
         if (res?.success) {
           feedback = { ok: true, message: `Integração '${res.integration.name}' salva no PostgreSQL e aplicada ao vivo (hot-reload).` };
           editingId = null;
-          probedTls = null;
+          clearDraft();
           await loadData();
         } else {
           feedback = { ok: false, message: res?.error || 'Falha ao salvar integração' };
@@ -540,9 +620,10 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
       paint();
     });
 
-    // Test, Reconnect, Edit, Delete buttons
+    // Test, Reconnect, Edit, Delete buttons (capture draft so unsaved inputs are preserved!)
     container.querySelectorAll('[data-test-id]').forEach(btn => {
       btn.addEventListener('click', async () => {
+        captureDraftFromDom();
         const id = btn.dataset.testId;
         feedback = { ok: true, message: 'Executando teste real de conectividade, TLS e permissões...' };
         paint();
@@ -564,6 +645,7 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
 
     container.querySelectorAll('[data-reconn-id]').forEach(btn => {
       btn.addEventListener('click', async () => {
+        captureDraftFromDom();
         const id = btn.dataset.reconnId;
         try {
           const r = await api.post(`/integrations/${encodeURIComponent(id)}/reconnect`, {});
@@ -579,8 +661,9 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
     container.querySelectorAll('[data-edit-id]').forEach(btn => {
       btn.addEventListener('click', () => {
         editingId = btn.dataset.editId;
-        probedTls = null;
+        clearDraft();
         paint();
+        container.querySelector('#is-form')?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
       });
     });
 
@@ -590,7 +673,7 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
         try {
           const r = await api.del(`/integrations/${encodeURIComponent(id)}`);
           feedback = { ok: Boolean(r?.success), message: r?.success ? 'Registro removido do PostgreSQL e conectores ressincronizados.' : 'Falha ao remover' };
-          if (editingId === id) editingId = null;
+          if (editingId === id) { editingId = null; clearDraft(); }
           await loadData();
         } catch (err) {
           feedback = { ok: false, message: `Erro ao remover: ${err.message}` };

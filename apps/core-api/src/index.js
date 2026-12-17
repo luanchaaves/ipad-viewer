@@ -286,12 +286,23 @@ export function syncDynamicIntegrationsToConnectors() {
   for (const rec of dynamicProxmox) {
     const alias = rec.config?.alias || rec.name || rec.id;
     const nodeId = rec.config?.nodeId || rec.id;
+    const normCompact = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const aliasCompact = normCompact(alias);
     const matchKey = [...mergedNodeMap.keys()].find(k => {
       const existing = mergedNodeMap.get(k);
-      return k === nodeId.toLowerCase() ||
-        (existing.id && existing.id.toLowerCase() === nodeId.toLowerCase()) ||
-        (existing.name && existing.name.toLowerCase() === alias.toLowerCase()) ||
-        (existing.alias && existing.alias.toLowerCase() === alias.toLowerCase());
+      if (k === nodeId.toLowerCase()) return true;
+      if (existing.id && existing.id.toLowerCase() === nodeId.toLowerCase()) return true;
+      if (existing.name && existing.name.toLowerCase() === alias.toLowerCase()) return true;
+      if (existing.alias && existing.alias.toLowerCase() === alias.toLowerCase()) return true;
+      if (aliasCompact && (normCompact(existing.name) === aliasCompact || normCompact(existing.alias) === aliasCompact)) return true;
+      if (rec.endpoint && existing.baseUrl) {
+        try {
+          const uA = new URL(rec.endpoint);
+          const uB = new URL(existing.baseUrl);
+          if (uA.hostname === uB.hostname && (uA.port || '443') === (uB.port || '443')) return true;
+        } catch {}
+      }
+      return false;
     }) || nodeId.toLowerCase();
 
     if (!rec.enabled) {
@@ -513,19 +524,20 @@ async function runIntegrationProtocolTest(recWithSecret) {
       pinnedFingerprint: recWithSecret.config?.pinnedFingerprint || null
     };
     const tester = new ProxmoxAdapter({ nodes: [testNode], isMock: false, timeoutMs: 4500, allowInsecureTls: false });
-    const disc = await tester.discoverNode(testNode);
+    const disc = await tester.discoverNode(testNode, { forceRefresh: true });
     const latencyMs = Date.now() - t0;
     if (disc.ok) {
       return {
         success: true,
-        status: 'AUTHENTICATED_READ_ONLY',
+        status: disc.readOnlyVerified ? 'AUTHENTICATED_READ_ONLY' : 'AUTHENTICATED_PARTIAL_ACL',
         httpCode: 200,
         latencyMs,
         authVerified: true,
-        readOnlyVerified: true,
-        tlsVerified: true,
+        readOnlyVerified: Boolean(disc.readOnlyVerified),
+        tlsVerified: Boolean(disc.tlsVerified),
         discoveredNode: disc.realNode,
-        details: `Discovered node '${disc.realNode}' via GET /nodes with TLS pinning verified`
+        pveVersion: disc.pveVersion || null,
+        details: `Discovered node '${disc.realNode}' via GET /nodes (${disc.pveVersion || 'PVE'}) — PVEAuditor read-only ${disc.readOnlyVerified ? 'verified' : 'partial'} (${disc.workloadCount ?? 0} QEMU VMs)`
       };
     }
     return {
@@ -533,9 +545,10 @@ async function runIntegrationProtocolTest(recWithSecret) {
       status: disc.errorType || 'AUTH_FAILED',
       httpCode: disc.status || null,
       latencyMs,
-      authVerified: false,
+      authVerified: Boolean(disc.authVerified),
       readOnlyVerified: false,
-      tlsVerified: disc.errorType !== 'TLS_MISMATCH',
+      tlsVerified: disc.tlsVerified !== false,
+      discoveredNode: disc.realNode || null,
       error: disc.error || `Proxmox discovery returned ${disc.errorType || disc.status}`
     };
   }
@@ -576,6 +589,9 @@ async function runIntegrationProtocolTest(recWithSecret) {
       };
     }
     const devicesRes = await tester.getDevices();
+    const deviceCount = Array.isArray(devicesRes)
+      ? devicesRes.length
+      : (Array.isArray(devicesRes?.devices) ? devicesRes.devices.length : 0);
     return {
       success: true,
       status: 'AUTHENTICATED_READ_ONLY',
@@ -584,7 +600,7 @@ async function runIntegrationProtocolTest(recWithSecret) {
       authVerified: true,
       readOnlyVerified: true,
       tlsVerified: true,
-      details: `Authenticated on site '${tester.site}' — discovered ${Array.isArray(devicesRes?.devices) ? devicesRes.devices.length : 0} network devices`
+      details: `Authenticated on site '${tester.site}' — discovered ${deviceCount} network devices`
     };
   }
 

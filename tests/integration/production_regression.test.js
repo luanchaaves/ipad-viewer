@@ -1482,7 +1482,64 @@ test('Integration Studio — ADMIN RBAC, Write-Only Secrets, SSRF Guard, Live Ho
   assert.equal(backupTestFail.status, 'DEST_NOT_AUTHORIZED');
   assert.ok(Array.isArray(backupTestFail.integration.config.failureHistory) && backupTestFail.integration.config.failureHistory.length >= 1, 'Failed test must persist failureHistory');
 
-  // 9. Reconnect endpoint works and returns hot-reload confirmation
+  // 9. Test Proxmox integration via POST /integrations/:id/test — must NEVER throw HTTP 500 (discoverNode contract!)
+  const pveTestRes = await fetch(`${baseUrl}/api/v1/integrations/int-studio-pve-test/test`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie }
+  });
+  assert.equal(pveTestRes.status, 200, 'Proxmox /test must return structured HTTP 200 diagnostic, never HTTP 500');
+  const pveTestJson = await pveTestRes.json();
+  assert.equal(pveTestJson.success, false);
+  assert.equal(pveTestJson.authVerified, false);
+  assert.ok(pveTestJson.status, 'Proxmox /test must return structured failure status');
+
+  // 9b. Behavioral proof of ProxmoxAdapter.discoverNode() with real HTTP server (alias pve-01 -> realNode pve01 + PVEAuditor RO check)
+  let aclMode = 'allow';
+  const mockPve01 = http.createServer((req, res) => {
+    assert.ok(req.headers.authorization === 'PVEAPIToken=nexus-monitor@pve!studio-token=pve01-test-secret');
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/api2/json/nodes') {
+      res.writeHead(200);
+      return res.end(JSON.stringify({ data: [{ node: 'pve01', status: 'online', cpu: 0.14, mem: 4294967296, maxmem: 17179869184, uptime: 86400 }] }));
+    }
+    if (req.url === '/api2/json/nodes/pve01/status') {
+      if (aclMode === 'deny') {
+        res.writeHead(403);
+        return res.end(JSON.stringify({ error: 'Permission check failed' }));
+      }
+      res.writeHead(200);
+      return res.end(JSON.stringify({ data: { pveversion: 'pve-manager/8.4.0', cpu: 0.14, memory: { used: 4294967296, total: 17179869184 }, uptime: 86400 } }));
+    }
+    if (req.url === '/api2/json/nodes/pve01/qemu') {
+      res.writeHead(200);
+      return res.end(JSON.stringify({ data: [{ vmid: 101, name: 'erp-vm', status: 'running' }, { vmid: 102, name: 'db-vm', status: 'running' }] }));
+    }
+    res.writeHead(404);
+    res.end(JSON.stringify({ error: 'Not found' }));
+  });
+  await new Promise(r => mockPve01.listen(0, '127.0.0.1', r));
+  try {
+    const pvePort = mockPve01.address().port;
+    const nodeCfg = { id: 'node-pve-01', alias: 'pve-01', baseUrl: `http://127.0.0.1:${pvePort}`, tokenId: 'nexus-monitor@pve!studio-token', tokenSecret: 'pve01-test-secret' };
+    const tester = new ProxmoxAdapter({ nodes: [nodeCfg], isMock: false, timeoutMs: 3000 });
+    const okDisc = await tester.discoverNode(nodeCfg);
+    assert.equal(okDisc.ok, true, 'discoverNode must resolve alias pve-01 to real hostname pve01');
+    assert.equal(okDisc.realNode, 'pve01');
+    assert.equal(okDisc.authVerified, true);
+    assert.equal(okDisc.readOnlyVerified, true);
+    assert.equal(okDisc.workloadCount, 2);
+
+    aclMode = 'deny';
+    const denyDisc = await tester.discoverNode(nodeCfg, { forceRefresh: true });
+    assert.equal(denyDisc.ok, false, 'discoverNode must fail cleanly when PVEAuditor /status returns 403');
+    assert.equal(denyDisc.authVerified, true);
+    assert.equal(denyDisc.readOnlyVerified, false);
+    assert.equal(denyDisc.errorType, 'FORBIDDEN');
+  } finally {
+    await new Promise(r => mockPve01.close(r));
+  }
+
+  // 9c. Reconnect endpoint works and returns hot-reload confirmation
   const reconnRes = await fetch(`${baseUrl}/api/v1/integrations/int-studio-pve-test/reconnect`, {
     method: 'POST',
     headers: { Cookie: adminCookie }

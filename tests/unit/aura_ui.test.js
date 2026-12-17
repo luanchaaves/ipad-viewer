@@ -80,6 +80,14 @@ test('NEXUS AURA — Zero hardcoded demo PINs, zero localStorage tokens, all 16 
   assert.ok(viewsJs.includes('sec?.runtimeSecurity'), 'SOC module must read runtimeSecurity');
   assert.ok(viewsJs.includes('s.obs'), 'Streaming module must read s.obs');
 
+  // Verify Integration Studio preserves form draft in memory only (zero localStorage/sessionStorage calls)
+  const studioJs = fs.readFileSync(path.join(PWA_SRC, 'js/aura/studio-integrations.js'), 'utf8');
+  const studioExec = studioJs.split('\n').filter(l => !l.trim().startsWith('//')).join('\n');
+  assert.equal(studioExec.includes('localStorage'), false, 'Integration Studio must NEVER write secrets or drafts to localStorage');
+  assert.equal(studioExec.includes('sessionStorage'), false, 'Integration Studio must NEVER write secrets or drafts to sessionStorage');
+  assert.ok(studioJs.includes('captureDraftFromDom') && studioJs.includes('clearDraft'), 'Integration Studio must preserve draft during TLS discovery and clear on save/cancel/logout');
+  assert.ok(studioJs.includes('nexus:session-ended'), 'Integration Studio must wipe in-memory secret on session end');
+
   const filesToScan = [
     path.join(PWA_SRC, 'index.html'),
     path.join(PWA_SRC, 'js/app.js'),

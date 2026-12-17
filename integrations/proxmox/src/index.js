@@ -310,6 +310,80 @@ export class ProxmoxAdapter {
   }
 
   /**
+   * Public authenticated node discovery & effective read-only (PVEAuditor) verification.
+   * Used by Integration Studio / Core API to validate TLS pinning, real hostname resolution via GET /nodes,
+   * and read-only access to /nodes/{realNode}/status + /nodes/{realNode}/qemu.
+   */
+  async discoverNode(nodeConfig, { forceRefresh = true } = {}) {
+    const normalized = this._normalizeNodeConfig(nodeConfig || {});
+    if (!normalized.baseUrl || !normalized.tokenId || !normalized.tokenSecret) {
+      return {
+        ok: false,
+        status: 401,
+        errorType: 'MISSING_CREDENTIALS',
+        authVerified: false,
+        readOnlyVerified: false,
+        tlsVerified: false,
+        error: 'Proxmox node discovery requires baseUrl, tokenId, and tokenSecret'
+      };
+    }
+
+    const disc = await this._discoverRealNode(normalized, normalized.alias, null, { forceRefresh });
+    if (!disc.ok) {
+      const apiRes = disc.apiResult || {};
+      const errorType = classifyApiError(apiRes);
+      return {
+        ok: false,
+        status: apiRes.status || 503,
+        errorType,
+        authVerified: false,
+        readOnlyVerified: false,
+        tlsVerified: errorType !== 'TLS_MISMATCH',
+        error: apiRes.error || apiRes.statusText || `Proxmox GET /nodes failed (${errorType})`
+      };
+    }
+
+    const realNode = disc.realNode;
+    // Verify effective PVEAuditor read-only permissions on discovered real hostname
+    const [statusRes, qemuRes] = await Promise.all([
+      this._queryNodeApi(normalized, `/nodes/${encodeURIComponent(realNode)}/status`),
+      this._queryNodeApi(normalized, `/nodes/${encodeURIComponent(realNode)}/qemu`)
+    ]);
+
+    if (!statusRes.ok) {
+      const errorType = classifyApiError(statusRes);
+      return {
+        ok: false,
+        realNode,
+        status: statusRes.status || 403,
+        errorType,
+        authVerified: true,
+        readOnlyVerified: false,
+        tlsVerified: errorType !== 'TLS_MISMATCH',
+        error: `Discovered '${realNode}' via /nodes, but GET /nodes/${realNode}/status failed (${statusRes.status}: ${statusRes.error || statusRes.statusText || errorType}). Ensure PVEAuditor role is granted to both user and token.`
+      };
+    }
+
+    const statusData = statusRes.data?.data || {};
+    const qemus = qemuRes.ok && Array.isArray(qemuRes.data?.data) ? qemuRes.data.data : [];
+
+    return {
+      ok: true,
+      realNode,
+      status: 200,
+      authVerified: true,
+      readOnlyVerified: Boolean(statusRes.ok && qemuRes.ok),
+      tlsVerified: true,
+      pveVersion: statusData.pveversion || null,
+      cpu: statusData.cpu ?? disc.nodeSummary?.cpu ?? null,
+      mem: statusData.memory?.used ?? disc.nodeSummary?.mem ?? null,
+      maxmem: statusData.memory?.total ?? disc.nodeSummary?.maxmem ?? null,
+      uptime: statusData.uptime ?? disc.nodeSummary?.uptime ?? null,
+      workloadCount: qemus.length
+    };
+  }
+
+  /**
    * Query all Proxmox hypervisor nodes (deduplicated, preserving independent host isolation)
    */
   async getNodes() {
