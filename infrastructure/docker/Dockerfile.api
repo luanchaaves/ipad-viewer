@@ -28,11 +28,12 @@ ENV NODE_ENV=production
 ENV HOST=0.0.0.0
 ENV PORT=3000
 
-# Security: Create and run as non-root user
-USER node
-
-# Copy application assets and installed node_modules
+# Copy application assets and ensure non-root writable data directory
 COPY --chown=node:node --from=builder /app /app
+RUN mkdir -p /app/data && chown -R node:node /app/data
+
+# Security: Run as non-root user
+USER node
 
 EXPOSE 3000
 

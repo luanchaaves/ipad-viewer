@@ -47,7 +47,7 @@ curl -fsSLO "${SHA256_URL}"
 if [ ! -f "${IMAGE_NAME}" ]; then
   curl -fsSLO "${IMAGE_URL}"
 fi
-grep " ${IMAGE_NAME}\$" SHA256SUMS | sha256sum -c -
+grep -E "[ *]${IMAGE_NAME}\$" SHA256SUMS | sha256sum -c -
 echo "[OK] SHA256 checksum verified for ${IMAGE_NAME}."
 
 echo "=== [3/5] Creating VM ${VMID} (${VM_NAME}) — OVMF, q35, 4 vCPU host, 8192MB RAM ==="

@@ -59,14 +59,14 @@ export class StorageEngine {
     );
     this.pgPool = null;
     this.databaseUrl = null;
-    this.postgresPrimary = false;
     this._pendingWrites = new Set();
     this.isProduction = process.env.NODE_ENV === 'production' || process.env.NEXUS_MODE === 'PRODUCTION';
+    // In PRODUCTION with DATABASE_URL configured, PostgreSQL is the sole operational source of truth from boot;
+    // never load or write residual operational JSON files.
+    const skipJsonBoot = this.isProduction && Boolean(process.env.DATABASE_URL) && process.env.NODE_ENV !== 'test';
+    this.postgresPrimary = skipJsonBoot;
     this.data = this._initSchema();
 
-    // In PRODUCTION with DATABASE_URL configured, PostgreSQL is the sole operational source of truth;
-    // do not load residual operational JSON state at boot.
-    const skipJsonBoot = this.isProduction && Boolean(process.env.DATABASE_URL) && process.env.NODE_ENV !== 'test';
     if (!skipJsonBoot) {
       this.ensureDirectory();
       this.load();
