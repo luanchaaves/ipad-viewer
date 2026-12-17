@@ -214,10 +214,13 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
       `;
     } else if (activeCat === 'BACKUP') {
       const b = eff.backup || {};
+      const hs = b.hostStatus || null;
       liveSummaryHtml = `
         <div class="aura-list">
-          <div class="aura-list-row"><span>Repositório Restic</span><span class="aura-mono">${esc(b.repository || 'Não configurado')}</span></div>
-          <div class="aura-list-row"><span>Destino Autorizado · Senha</span><span><span class="aura-pill ${b.authorizedDest ? 'jade' : 'amber'}">${b.authorizedDest ? 'AUTORIZADO' : 'NÃO AUTORIZADO'}</span> <span class="aura-pill ${b.hasSecret ? 'jade' : 'amber'}">${b.hasSecret ? 'SENHA AES-GCM' : 'SEM SENHA'}</span></span></div>
+          <div class="aura-list-row"><span>Destino Configurado</span><span class="aura-mono">${esc(b.repository || 'Pendente')}</span></div>
+          <div class="aura-list-row"><span>Autorizado · Senha AES-GCM</span><span><span class="aura-pill ${b.authorizedDest ? 'jade' : 'amber'}">${b.authorizedDest ? 'AUTORIZADO' : 'PENDENTE'}</span> <span class="aura-pill ${b.hasSecret ? 'jade' : 'amber'}">${b.hasSecret ? 'SALVA' : 'AUSENTE'}</span></span></div>
+          <div class="aura-list-row"><span>Autenticação · Repositório</span><span><span class="aura-pill ${hs?.authVerified ? 'jade' : 'muted'}">${hs?.authVerified ? 'VERIFICADA' : 'NÃO VERIFICADA'}</span> <span class="aura-pill ${hs?.repositoryExists === true ? 'jade' : 'muted'}">${hs?.repositoryExists === true ? 'EXISTE' : (hs?.repositoryExists === false ? 'INEXISTENTE' : 'N/D')}</span></span></div>
+          <div class="aura-list-row"><span>Backup · Restauração</span><span><span class="aura-pill ${hs?.backupExecuted ? 'jade' : 'muted'}">${hs?.backupExecuted ? 'EXECUTADO' : 'PENDENTE'}</span> <span class="aura-pill ${hs?.restoreVerified ? 'jade' : 'muted'}">${hs?.restoreVerified ? 'VERIFICADA' : 'PENDENTE'}</span></span></div>
           <div class="aura-list-row"><span>Retenção</span><span class="aura-mono">${b.retentionDaily ?? 7}d / ${b.retentionWeekly ?? 4}w / ${b.retentionMonthly ?? 6}m</span></div>
         </div>
       `;

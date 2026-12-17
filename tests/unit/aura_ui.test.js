@@ -57,7 +57,25 @@ test('NEXUS AURA — Zero hardcoded demo PINs, zero localStorage tokens, all 16 
   const sw = fs.readFileSync(path.join(PWA_PUBLIC, 'sw.js'), 'utf8');
   assert.match(sw, /nexus-aura-v\d+/, 'Service Worker cache must be bumped for NEXUS AURA');
   assert.ok(sw.includes('/js/aura/studio-integrations.js'), 'Service Worker must cache Integration Studio asset');
+  assert.ok(sw.includes('/js/aura/living-engine.js'), 'Service Worker must cache Living Interface Engine asset');
   assert.ok(sw.includes('/api/') && sw.includes('/ca/'), 'Service Worker must never cache /api/ or /ca/');
+
+  // Verify telemetry_tick updates views in place (never rebuilds DOM via navigate silent)
+  const appJs = fs.readFileSync(path.join(PWA_SRC, 'js/app.js'), 'utf8');
+  assert.ok(appJs.includes('refreshCurrentViewInPlace'), 'app.js must use refreshCurrentViewInPlace for telemetry_tick');
+  assert.equal(appJs.includes('this.navigate(this.currentViewKey, { silent: true })'), false, 'telemetry_tick must NEVER call navigate()');
+  assert.ok(appJs.includes('AbortController'), 'navigate() must use AbortController to prevent race conditions');
+
+  // Verify updateInPlace exists on core live views & contract fixes hold
+  for (const key of ['executive', 'infrastructure', 'noc', 'gaming', 'workstation']) {
+    assert.equal(typeof AuraViews[key].updateInPlace, 'function', `AuraViews.${key} must implement updateInPlace()`);
+  }
+  const viewsJs = fs.readFileSync(path.join(PWA_SRC, 'js/aura/views.js'), 'utf8');
+  assert.equal(viewsJs.includes("api.get('/bi')"), false, 'BI module must call /business, not /bi');
+  assert.ok(viewsJs.includes("api.get('/business')"), 'BI module must call /business');
+  assert.ok(viewsJs.includes('d.lastHeartbeatAt'), 'Workstation module must read lastHeartbeatAt');
+  assert.ok(viewsJs.includes('sec?.runtimeSecurity'), 'SOC module must read runtimeSecurity');
+  assert.ok(viewsJs.includes('s.obs'), 'Streaming module must read s.obs');
 
   const filesToScan = [
     path.join(PWA_SRC, 'index.html'),
@@ -65,6 +83,7 @@ test('NEXUS AURA — Zero hardcoded demo PINs, zero localStorage tokens, all 16 
     path.join(PWA_SRC, 'js/kiosk.js'),
     path.join(PWA_SRC, 'js/aura/views.js'),
     path.join(PWA_SRC, 'js/aura/ambient.js'),
+    path.join(PWA_SRC, 'js/aura/living-engine.js'),
     path.join(PWA_SRC, 'js/aura/studio-integrations.js')
   ];
   for (const f of filesToScan) {

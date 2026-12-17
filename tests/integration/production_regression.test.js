@@ -1491,7 +1491,54 @@ test('Integration Studio — ADMIN RBAC, Write-Only Secrets, SSRF Guard, Live Ho
   const reconnJson = await reconnRes.json();
   assert.equal(reconnJson.reconnected, true);
 
-  // 10. Clean up dynamic test records and verify live hot-reload removal
+  // 10. IPv6 SSRF & IPv4-mapped IPv6 bypass attempts must be rejected
+  for (const badEp of ['https://[::1]:8006', 'https://[fe80::1]:8006', 'https://[::ffff:127.0.0.1]:8006', 'https://[::ffff:169.254.169.254]:443']) {
+    const r = await fetch(`${baseUrl}/api/v1/integrations/probe-tls`, {
+      method: 'POST',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'PROXMOX', endpoint: badEp })
+    });
+    assert.equal(r.status, 400, `IPv6 SSRF endpoint must be blocked: ${badEp}`);
+  }
+
+  // 11. Authorized BACKUP test MUST NOT claim READY_VERIFIED or authVerified=true without real host verification
+  const backupAuth = await fetch(`${baseUrl}/api/v1/integrations`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      id: 'int-studio-backup-test',
+      type: 'BACKUP',
+      name: 'Off-Host NAS Backup',
+      endpoint: 'sftp:backup@192.0.2.10:/backups/nexus',
+      config: { authorizedDest: true, retentionDaily: 7 }
+    })
+  });
+  assert.equal(backupAuth.status, 201);
+  const backupRealTest = await (await fetch(`${baseUrl}/api/v1/integrations/int-studio-backup-test/test`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie }
+  })).json();
+  assert.notEqual(backupRealTest.status, 'READY_VERIFIED', 'Backup test must NEVER fabricate READY_VERIFIED without real host auth');
+  assert.equal(backupRealTest.authVerified, false, 'authVerified must be false without host Restic confirmation');
+  assert.equal(backupRealTest.backupExecuted, false, 'backupExecuted must be false without host Restic confirmation');
+  assert.equal(backupRealTest.restoreVerified, false, 'restoreVerified must be false without verified restore');
+
+  // 12. Singleton deduplication: saving BACKUP without explicit id updates existing record (no duplicate!)
+  const dedupRes = await fetch(`${baseUrl}/api/v1/integrations`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      type: 'BACKUP',
+      name: 'Off-Host NAS Backup Updated',
+      endpoint: 'sftp:backup@192.0.2.10:/backups/nexus',
+      config: { authorizedDest: true }
+    })
+  });
+  assert.equal(dedupRes.status, 201);
+  const dedupJson = await dedupRes.json();
+  assert.equal(dedupJson.integration.id, 'int-studio-backup-test', 'Singleton BACKUP save without id must update existing record without duplicating');
+
+  // 13. Clean up dynamic test records and verify live hot-reload removal
   await fetch(`${baseUrl}/api/v1/integrations/int-studio-pve-test`, { method: 'DELETE', headers: { Cookie: adminCookie } });
   await fetch(`${baseUrl}/api/v1/integrations/int-studio-backup-test`, { method: 'DELETE', headers: { Cookie: adminCookie } });
   const studioAfterDel = await (await fetch(`${baseUrl}/api/v1/integrations/studio`, { headers: { Cookie: adminCookie } })).json();

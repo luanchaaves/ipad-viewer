@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns';
+import net from 'node:net';
 import { ROLES } from '../../contracts/src/index.js';
 
 const ALGORITHM = 'aes-256-gcm';
@@ -65,7 +67,52 @@ export function maskSecret(value) {
 }
 
 /**
- * Validate outbound integration/healthcheck URLs against SSRF and insecure protocols
+ * Classify IPv4 and IPv6 addresses (including IPv4-mapped IPv6 ::ffff:*) against SSRF policies.
+ */
+export function isForbiddenIpAddress(rawIp, { allowPrivateLan = false, allowLoopback = false } = {}) {
+  if (!rawIp || typeof rawIp !== 'string') return { forbidden: true, reason: 'Invalid IP address' };
+  let ip = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (ip.startsWith('::ffff:')) {
+    const tail = ip.slice(7);
+    if (net.isIPv4(tail)) {
+      ip = tail;
+    } else if (/^[0-9a-f]{1,4}:[0-9a-f]{1,4}$/.test(tail)) {
+      const [hi, lo] = tail.split(':').map(h => parseInt(h, 16));
+      ip = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+    } else {
+      return { forbidden: true, reason: 'Malformed IPv4-mapped IPv6 address blocked' };
+    }
+  }
+
+  // Unspecified / loopback / metadata / link-local IPv6
+  if (ip === '::' || ip === '0:0:0:0:0:0:0:0') return { forbidden: true, reason: 'Unspecified IPv6 address blocked' };
+  if (ip === '::1') return allowLoopback ? { forbidden: false } : { forbidden: true, reason: 'IPv6 loopback blocked' };
+  if (/^fe[89ab][0-9a-f]:/.test(ip)) return { forbidden: true, reason: 'IPv6 link-local address blocked' };
+  if (/^f[cd][0-9a-f]{2}:/.test(ip)) {
+    return allowPrivateLan ? { forbidden: false } : { forbidden: true, reason: 'IPv6 ULA private network blocked' };
+  }
+
+  // IPv4 checks
+  if (net.isIPv4(ip)) {
+    const parts = ip.split('.').map(Number);
+    const [a, b] = parts;
+    if (a === 0) return { forbidden: true, reason: '0.0.0.0/8 unspecified network blocked' };
+    if (a === 169 && b === 254) return { forbidden: true, reason: 'Cloud metadata / link-local 169.254.0.0/16 blocked' };
+    if (a === 127) return allowLoopback ? { forbidden: false } : { forbidden: true, reason: 'IPv4 loopback 127.0.0.0/8 blocked' };
+    if (a === 100 && b >= 64 && b <= 127) {
+      return allowPrivateLan ? { forbidden: false } : { forbidden: true, reason: 'CGNAT 100.64.0.0/10 blocked' };
+    }
+    const isPrivateV4 = a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
+    if (isPrivateV4 && !allowPrivateLan) {
+      return { forbidden: true, reason: 'Private RFC1918 address blocked for this integration type' };
+    }
+  }
+
+  return { forbidden: false };
+}
+
+/**
+ * Validate outbound integration/healthcheck URLs against SSRF, IPv6 bypasses, and insecure protocols
  */
 export function validateSafeEndpointUrl(urlStr, { requireHttps = true, allowPrivateLan = false, allowLoopback = false } = {}) {
   if (!urlStr || typeof urlStr !== 'string') {
@@ -86,32 +133,48 @@ export function validateSafeEndpointUrl(urlStr, { requireHttps = true, allowPriv
   const host = (parsed.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
   if (!host) return { valid: false, error: 'Missing hostname' };
 
-  // Block cloud metadata & link-local ranges unconditionally
-  if (
-    host === '169.254.169.254' ||
-    host.startsWith('169.254.') ||
-    host === 'metadata.google.internal' ||
-    host === '0.0.0.0' ||
-    host.startsWith('fe80:')
-  ) {
-    return { valid: false, error: 'SSRF protection blocked metadata or link-local address' };
+  if (host === 'metadata.google.internal' || host === 'metadata' || host.endsWith('.internal.metadata')) {
+    return { valid: false, error: 'SSRF protection blocked metadata hostname' };
   }
 
-  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host.startsWith('127.');
-  if (isLoopback && !allowLoopback) {
+  const isLoopbackHost = host === 'localhost' || host.endsWith('.localhost');
+  if (isLoopbackHost && !allowLoopback) {
     return { valid: false, error: 'SSRF protection blocked loopback destination' };
   }
 
-  const isPrivateIpv4 =
-    host.startsWith('10.') ||
-    host.startsWith('192.168.') ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host);
-
-  if (isPrivateIpv4 && !allowPrivateLan) {
-    return { valid: false, error: 'SSRF protection blocked private network address for this integration type' };
+  if (net.isIP(host)) {
+    const ipCheck = isForbiddenIpAddress(host, { allowPrivateLan, allowLoopback });
+    if (ipCheck.forbidden) {
+      return { valid: false, error: `SSRF protection blocked address: ${ipCheck.reason}` };
+    }
   }
 
   return { valid: true, url: parsed.toString(), hostname: host, protocol: parsed.protocol };
+}
+
+/**
+ * DNS-Rebinding-Safe Endpoint Validator: resolves all A/AAAA records and rejects forbidden IPs.
+ */
+export async function validateSafeEndpointWithDns(urlStr, { requireHttps = true, allowPrivateLan = false, allowLoopback = false } = {}) {
+  const base = validateSafeEndpointUrl(urlStr, { requireHttps, allowPrivateLan, allowLoopback });
+  if (!base.valid) return base;
+
+  const host = base.hostname;
+  if (net.isIP(host)) return base;
+
+  try {
+    const records = await dns.promises.lookup(host, { all: true, verbatim: true });
+    for (const rec of records) {
+      const ipCheck = isForbiddenIpAddress(rec.address, { allowPrivateLan, allowLoopback });
+      if (ipCheck.forbidden) {
+        return { valid: false, error: `DNS rebinding / SSRF blocked resolved IP (${rec.address}): ${ipCheck.reason}` };
+      }
+    }
+    return { ...base, resolvedAddresses: records.map(r => r.address) };
+  } catch {
+    // Unresolvable hostnames fail safely during connect; still allow syntax save for offline LAN aliases unless forbidden
+    return base;
+  }
 }
 
 /**

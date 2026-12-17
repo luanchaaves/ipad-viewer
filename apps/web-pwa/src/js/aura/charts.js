@@ -21,6 +21,7 @@ const PALETTE = {
 export class AuraChartManager {
   constructor() {
     this.instances = new Map(); // id -> { chart, ro, el }
+    this._pendingMounts = [];
   }
 
   getPerfProfile() {
@@ -28,17 +29,32 @@ export class AuraChartManager {
   }
 
   shouldAnimate() {
+    if (typeof document !== 'undefined' && document.hidden) return false;
     if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return false;
+    if (document.body?.dataset?.motion === 'minimal') return false;
     return this.getPerfProfile() !== 'eco';
   }
 
   mount(id, el, option) {
     if (!el || typeof window.echarts === 'undefined') return null;
 
+    if (!el.isConnected) {
+      // Queue until detached transition buffer is swapped into the live visible stage
+      this._pendingMounts = this._pendingMounts.filter(m => m.id !== id);
+      this._pendingMounts.push({ id, el, option });
+      return null;
+    }
+
+    const animEnabled = this.shouldAnimate();
     const existing = this.instances.get(id);
     if (existing && existing.el === el && !existing.chart.isDisposed()) {
-      // Incremental update without destroying or restarting initial mount animations
-      existing.chart.setOption({ ...option, animation: this.shouldAnimate(), animationDurationUpdate: 320 }, { notMerge: false });
+      // Incremental Data Motion update — preserves ECharts instance, tooltip, and smooth transitions
+      existing.chart.setOption({
+        ...option,
+        animation: animEnabled,
+        animationDurationUpdate: animEnabled ? 420 : 0,
+        animationEasingUpdate: 'cubicOut'
+      }, { notMerge: false, lazyUpdate: true });
       return existing.chart;
     }
 
@@ -49,12 +65,12 @@ export class AuraChartManager {
       devicePixelRatio: Math.min(window.devicePixelRatio || 1, this.getPerfProfile() === 'high' ? 2 : 1.5)
     });
 
-    const animEnabled = this.shouldAnimate();
     chart.setOption({
       animation: animEnabled,
-      animationDuration: animEnabled ? 480 : 0,
+      animationDuration: animEnabled ? 520 : 0,
       animationEasing: 'cubicOut',
-      animationDurationUpdate: animEnabled ? 300 : 0,
+      animationDurationUpdate: animEnabled ? 420 : 0,
+      animationEasingUpdate: 'cubicOut',
       ...option
     });
 
@@ -79,8 +95,24 @@ export class AuraChartManager {
   }
 
   disposeAll() {
+    this._pendingMounts = [];
     for (const id of Array.from(this.instances.keys())) {
       this.dispose(id);
+    }
+  }
+
+  flushPendingMounts() {
+    const queue = this._pendingMounts.splice(0);
+    for (const { id, el, option } of queue) {
+      if (el && el.isConnected) {
+        this.mount(id, el, option);
+      }
+    }
+  }
+
+  resizeAll() {
+    for (const { chart } of this.instances.values()) {
+      try { if (chart && !chart.isDisposed()) chart.resize(); } catch {}
     }
   }
 
@@ -108,6 +140,7 @@ export class AuraChartManager {
         show: false
       },
       series: [{
+        id: 'fitness-rings',
         type: 'bar',
         coordinateSystem: 'polar',
         roundCap: true,
@@ -124,13 +157,19 @@ export class AuraChartManager {
   }
 
   /**
-   * Luminous single radial gauge (GPU Temp, CPU, RAM, Health)
+   * Luminous single radial gauge with semantic threshold color transitions & smooth value interpolation
    */
-  buildRadialGaugeOption({ value, max = 100, color = PALETTE.glacier, unit = '%', label = '' }) {
+  buildRadialGaugeOption({ value, max = 100, color = PALETTE.glacier, unit = '%', label = '', warnAt = null, critAt = null }) {
     const isNum = value !== null && value !== undefined && Number.isFinite(Number(value));
     const displayVal = isNum ? Number(value) : 0;
+    let activeColor = color;
+    if (isNum) {
+      if (critAt != null && displayVal >= critAt) activeColor = PALETTE.crimson;
+      else if (warnAt != null && displayVal >= warnAt) activeColor = PALETTE.amber;
+    }
     return {
       series: [{
+        id: `gauge-${label || 'val'}`,
         type: 'gauge',
         startAngle: 90,
         endAngle: -270,
@@ -143,7 +182,7 @@ export class AuraChartManager {
           overlap: false,
           roundCap: true,
           clip: false,
-          itemStyle: { color }
+          itemStyle: { color: activeColor }
         },
         axisLine: { lineStyle: { width: 9, color: [[1, 'rgba(244, 246, 255, 0.08)']] } },
         splitLine: { show: false },
@@ -159,30 +198,33 @@ export class AuraChartManager {
           fontFamily: 'Plus Jakarta Sans, sans-serif'
         },
         detail: {
-          valueAnimation: false,
+          valueAnimation: isNum && this.shouldAnimate(),
           fontSize: 21,
           fontWeight: 700,
           fontFamily: 'Plus Jakarta Sans, sans-serif',
           color: PALETTE.pearl,
           offsetCenter: [0, label ? '-8%' : '4%'],
-          formatter: () => (isNum ? `${Math.round(displayVal * 10) / 10}${unit}` : 'N/D')
+          formatter: (v) => (isNum ? `${Math.round(Number(v) * 10) / 10}${unit}` : 'N/D')
         }
       }]
     };
   }
 
   /**
-   * Interactive Multi-Series Smooth Area Chart with Touch Crosshair Tooltip
+   * Interactive Multi-Series Smooth Area Chart with Touch Crosshair Tooltip & Series Highlighting
    */
   buildAreaSeriesOption({ labels = [], series = [], ySuffix = '%' }) {
     return {
-      grid: { left: 38, right: 14, top: 18, bottom: 26 },
+      grid: { left: 40, right: 14, top: 20, bottom: 26 },
       tooltip: {
         trigger: 'axis',
         backgroundColor: 'rgba(17, 22, 38, 0.96)',
         borderColor: 'rgba(244, 246, 255, 0.14)',
         textStyle: { color: PALETTE.pearl, fontSize: 12, fontFamily: 'Plus Jakarta Sans, sans-serif' },
-        axisPointer: { type: 'line', lineStyle: { color: 'rgba(244, 246, 255, 0.22)', width: 1 } }
+        axisPointer: {
+          type: 'line',
+          lineStyle: { color: 'rgba(67, 201, 239, 0.35)', width: 1.5, type: 'dashed' }
+        }
       },
       xAxis: {
         type: 'category',
@@ -199,17 +241,19 @@ export class AuraChartManager {
         axisLabel: { color: '#6E7899', fontSize: 11, formatter: `{value}${ySuffix}`, fontFamily: 'JetBrains Mono, monospace' }
       },
       series: series.map(s => ({
+        id: s.id || s.name,
         name: s.name,
         type: 'line',
         smooth: 0.42,
         showSymbol: labels.length <= 2,
         symbolSize: 6,
+        emphasis: { focus: 'series', lineStyle: { width: 3.2 } },
         data: s.data,
         lineStyle: { width: 2.4, color: s.color },
         itemStyle: { color: s.color },
         areaStyle: {
           color: new window.echarts.graphic.LinearGradient(0, 0, 0, 1, [
-            { offset: 0, color: `${s.color}48` },
+            { offset: 0, color: `${s.color}4A` },
             { offset: 1, color: `${s.color}00` }
           ])
         }

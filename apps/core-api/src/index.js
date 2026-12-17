@@ -1,5 +1,6 @@
 import http from 'node:http';
 import tls from 'node:tls';
+import net from 'node:net';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -30,7 +31,7 @@ if (process.env.NODE_ENV !== 'test' && typeof process.loadEnvFile === 'function'
 
 // Engines & Security
 import { ROLES, validateActionPayload, validateAiEvent, NEXUS_MODES, getNexusMode, INTEGRATION_STATUS, TELEMETRY_SOURCES } from '../../../packages/contracts/src/index.js';
-import { signToken, verifyToken, hasRole, createAuditEntry, RateLimiter, SECURITY_HEADERS, sanitizeLog, verifyPassword, hashPassword, validateSafeEndpointUrl } from '../../../packages/security/src/index.js';
+import { signToken, verifyToken, hasRole, createAuditEntry, RateLimiter, SECURITY_HEADERS, sanitizeLog, verifyPassword, hashPassword, validateSafeEndpointUrl, validateSafeEndpointWithDns, isForbiddenIpAddress } from '../../../packages/security/src/index.js';
 import { calculateHealthScore, HealthCheckScheduler } from '../../../packages/monitoring-engine/src/index.js';
 import { analyzeFrametimes } from '../../../packages/gaming-engine/src/index.js';
 import { CircuitBreaker, executeRule } from '../../../packages/automation-engine/src/index.js';
@@ -389,6 +390,103 @@ export function syncDynamicIntegrationsToConnectors() {
   lastIntegrationSyncAt = new Date().toISOString();
 }
 
+function probeTcpReachability(host, port, timeoutMs = 3000) {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    let settled = false;
+    const finish = (ok, error = null) => {
+      if (settled) return;
+      settled = true;
+      resolve({ ok, latencyMs: Date.now() - t0, error });
+    };
+    const sock = net.createConnection({ host, port, timeout: timeoutMs }, () => {
+      sock.destroy();
+      finish(true);
+    });
+    sock.on('timeout', () => { sock.destroy(); finish(false, `TCP timeout after ${timeoutMs}ms`); });
+    sock.on('error', (err) => { sock.destroy(); finish(false, err.message); });
+  });
+}
+
+function parseResticNetworkTarget(uri) {
+  const s = String(uri || '').trim();
+  if (s.startsWith('sftp:')) {
+    // sftp:user@host:/path or sftp://user@host:port/path
+    const norm = s.startsWith('sftp://') ? s : `sftp://${s.slice(5).replace(/:([^/]*)$/, '/$1')}`;
+    try {
+      const u = new URL(norm);
+      return { scheme: 'sftp', host: u.hostname, port: Number(u.port || 22), requireTls: false };
+    } catch { return null; }
+  }
+  if (s.startsWith('rest:https://') || s.startsWith('rest:http://')) {
+    try {
+      const u = new URL(s.slice(5));
+      return { scheme: 'rest', host: u.hostname, port: Number(u.port || (u.protocol === 'https:' ? 443 : 80)), requireTls: u.protocol === 'https:' };
+    } catch { return null; }
+  }
+  if (s.startsWith('s3:https://') || s.startsWith('s3:http://')) {
+    try {
+      const u = new URL(s.slice(3));
+      return { scheme: 's3', host: u.hostname, port: Number(u.port || (u.protocol === 'https:' ? 443 : 80)), requireTls: u.protocol === 'https:' };
+    } catch { return null; }
+  }
+  return null;
+}
+
+function readHostResticStatus() {
+  const statusFile = process.env.RESTIC_STATUS_FILE || '/opt/nexus/backups/restic-status.json';
+  try {
+    if (!fs.existsSync(statusFile)) return null;
+    const raw = JSON.parse(fs.readFileSync(statusFile, 'utf8'));
+    return {
+      verifiedAt: raw.verifiedAt || null,
+      lastStatus: raw.lastStatus || null,
+      authVerified: raw.authVerified === true,
+      repositoryExists: typeof raw.repositoryExists === 'boolean' ? raw.repositoryExists : null,
+      backupExecuted: raw.backupExecuted === true,
+      checkPassed: raw.checkPassed === true,
+      restoreVerified: raw.restoreVerified === true
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function validateIntegrationEndpointAsync(type, endpoint) {
+  const base = validateIntegrationEndpoint(type, endpoint);
+  if (!base.valid) return base;
+
+  const normalizedType = String(type || '').toUpperCase();
+  if (normalizedType === 'BACKUP') {
+    const netTarget = parseResticNetworkTarget(endpoint);
+    if (netTarget && netTarget.host) {
+      const dnsCheck = await validateSafeEndpointWithDns(`https://${netTarget.host}:${netTarget.port}`, {
+        requireHttps: true,
+        allowPrivateLan: true,
+        allowLoopback: false
+      });
+      if (!dnsCheck.valid) return dnsCheck;
+    }
+    return { valid: true };
+  }
+
+  if (normalizedType === 'OBS') {
+    try {
+      const parsed = new URL(endpoint.trim());
+      return validateSafeEndpointWithDns(`https://${parsed.host}${parsed.pathname}`, {
+        requireHttps: true,
+        allowPrivateLan: true,
+        allowLoopback: false
+      });
+    } catch {
+      return { valid: false, error: 'Malformed OBS WebSocket URL' };
+    }
+  }
+
+  const allowPrivateLan = ['PROXMOX', 'UNIFI', 'WORKSTATION'].includes(normalizedType);
+  return validateSafeEndpointWithDns(endpoint.trim(), { requireHttps: true, allowPrivateLan, allowLoopback: false });
+}
+
 async function runIntegrationProtocolTest(recWithSecret) {
   const type = String(recWithSecret.type || '').toUpperCase();
   const t0 = Date.now();
@@ -509,6 +607,7 @@ async function runIntegrationProtocolTest(recWithSecret) {
           'Accept': 'application/vnd.github+json',
           'User-Agent': 'NEXUS-Integration-Studio/1.0'
         },
+        redirect: 'error',
         signal: AbortSignal.timeout(4500)
       });
       const latencyMs = Date.now() - t0;
@@ -578,19 +677,78 @@ async function runIntegrationProtocolTest(recWithSecret) {
   }
 
   if (type === 'BACKUP') {
-    const uriCheck = validateIntegrationEndpoint('BACKUP', recWithSecret.endpoint || '');
+    const uriCheck = await validateIntegrationEndpointAsync('BACKUP', recWithSecret.endpoint || '');
     const authorized = recWithSecret.config?.authorizedDest === true;
     const hasSecret = Boolean(recWithSecret.secret);
-    const ok = uriCheck.valid && authorized && hasSecret;
+    const configValid = Boolean(uriCheck.valid && authorized && hasSecret);
+
+    if (!configValid) {
+      return {
+        success: false,
+        status: !uriCheck.valid ? 'INVALID_DESTINATION' : (!authorized ? 'DEST_NOT_AUTHORIZED' : 'MISSING_SECRET'),
+        latencyMs: Date.now() - t0,
+        configValid: false,
+        connectivityVerified: false,
+        authVerified: false,
+        tlsVerified: false,
+        repositoryExists: null,
+        backupExecuted: false,
+        restoreVerified: false,
+        error: !uriCheck.valid
+          ? uriCheck.error
+          : (!authorized ? 'Confirme explicitamente a autorização do destino externo antes de habilitar backups' : 'Senha de criptografia do repositório Restic é obrigatória')
+      };
+    }
+
+    // Measure genuine network connectivity (never fake auth/TLS/repo verification!)
+    let connectivityVerified = false;
+    let tlsVerified = false;
+    let connectError = null;
+    const netTarget = parseResticNetworkTarget(recWithSecret.endpoint);
+    if (netTarget) {
+      const tcpRes = await probeTcpReachability(netTarget.host, netTarget.port, 3000);
+      connectivityVerified = tcpRes.ok;
+      connectError = tcpRes.error;
+      if (tcpRes.ok && netTarget.requireTls) {
+        const tlsProbe = await probeTlsCertificate(`https://${netTarget.host}:${netTarget.port}`, 3000);
+        tlsVerified = Boolean(tlsProbe.success);
+      }
+    } else if (String(recWithSecret.endpoint).startsWith('/mnt/')) {
+      connectivityVerified = fs.existsSync(recWithSecret.endpoint);
+      if (!connectivityVerified) connectError = 'Mount path is not mounted inside container/host';
+    }
+
+    // Read honest sanitized status written by host-side restic-offhost-backup.sh (zero Docker socket / zero web shell)
+    const hostStatus = readHostResticStatus();
+    const authVerified = Boolean(hostStatus?.authVerified);
+    const repositoryExists = hostStatus ? hostStatus.repositoryExists : null;
+    const backupExecuted = Boolean(hostStatus?.backupExecuted);
+    const restoreVerified = Boolean(hostStatus?.restoreVerified);
+
+    const status = !connectivityVerified
+      ? 'CONNECTIVITY_FAILED'
+      : (authVerified && backupExecuted ? 'HOST_BACKUP_VERIFIED' : 'CONFIG_VALIDATED_HOST_UNVERIFIED');
+
     return {
-      success: ok,
-      status: ok ? 'READY_VERIFIED' : (!uriCheck.valid ? 'INVALID_DESTINATION' : (!authorized ? 'DEST_NOT_AUTHORIZED' : 'MISSING_SECRET')),
+      success: connectivityVerified && authVerified,
+      status,
       latencyMs: Date.now() - t0,
-      authVerified: hasSecret,
-      readOnlyVerified: true,
-      tlsVerified: true,
-      details: ok ? 'Authorized off-host Restic destination & encrypted repository password verified (no destructive prune executed)' : undefined,
-      error: ok ? undefined : (!uriCheck.valid ? uriCheck.error : (!authorized ? 'Explicitly confirm destination authorization before activating off-host backups' : 'Restic repository password is required'))
+      configValid: true,
+      connectivityVerified,
+      authVerified,
+      tlsVerified,
+      repositoryExists,
+      backupExecuted,
+      restoreVerified,
+      hostVerifiedAt: hostStatus?.verifiedAt || null,
+      details: connectivityVerified
+        ? (authVerified
+          ? `Conectividade + autenticação Restic confirmadas pelo runner do host (${hostStatus?.verifiedAt || 'N/D'})`
+          : 'Destino autorizado e porta alcançável, porém autenticação no repositório e execução Restic ainda pendentes no host (nenhum prune executado).')
+        : undefined,
+      error: !connectivityVerified
+        ? `Destino configurado, mas sem conectividade TCP (${connectError || 'unreachable'}). Autenticação e repositório não verificados.`
+        : (!authVerified ? 'Autenticação real no repositório Restic pendente de execução no host via restic-offhost-backup.sh.' : undefined)
     };
   }
 
@@ -608,9 +766,13 @@ async function runIntegrationProtocolTest(recWithSecret) {
     };
   }
 
-  // Default / APPLICATION HTTPS probe
+  // Default / APPLICATION HTTPS probe (redirect: 'error' defeats 302 SSRF bypass!)
   try {
-    const probeRes = await fetch(recWithSecret.endpoint, { method: 'HEAD', signal: AbortSignal.timeout(4000) });
+    const probeRes = await fetch(recWithSecret.endpoint, {
+      method: 'HEAD',
+      redirect: 'error',
+      signal: AbortSignal.timeout(4000)
+    });
     const latencyMs = Date.now() - t0;
     const ok = probeRes.status >= 200 && probeRes.status < 400;
     return {
@@ -2341,6 +2503,7 @@ export const server = http.createServer(async (req, res) => {
             retentionDaily: activeBackupConfig.retentionDaily,
             retentionWeekly: activeBackupConfig.retentionWeekly,
             retentionMonthly: activeBackupConfig.retentionMonthly,
+            hostStatus: readHostResticStatus(),
             configSource: activeBackupConfig._configSource || 'UNCONFIGURED',
             integrationId: dynBackupRec?.id || null,
             configured: Boolean(activeBackupConfig.repository && activeBackupConfig.authorizedDest && activeBackupConfig.hasSecret)
@@ -2354,7 +2517,7 @@ export const server = http.createServer(async (req, res) => {
       const body = await getBody();
       const type = String(body.type || 'PROXMOX').toUpperCase();
       const endpoint = body.endpoint;
-      const urlCheck = validateIntegrationEndpoint(type, endpoint);
+      const urlCheck = await validateIntegrationEndpointAsync(type, endpoint);
       if (!urlCheck.valid) {
         return sendJson(res, 400, { success: false, error: `SSRF guard rejected TLS probe endpoint: ${urlCheck.error}` });
       }
@@ -2388,14 +2551,34 @@ export const server = http.createServer(async (req, res) => {
       }
       const normType = String(body.type).toUpperCase();
       if (body.endpoint) {
-        const urlCheck = validateIntegrationEndpoint(normType, body.endpoint);
+        const urlCheck = await validateIntegrationEndpointAsync(normType, body.endpoint);
         if (!urlCheck.valid) {
           return sendJson(res, 400, { error: `Invalid integration endpoint: ${urlCheck.error}` });
         }
       }
+
+      // Prevent duplicate records for singleton types (UNIFI/GITHUB/OBS/BACKUP) or matching Proxmox aliases
+      let resolvedId = body.id;
+      if (!resolvedId) {
+        const existingAll = db.integrations.list({ includeSecrets: false });
+        if (['UNIFI', 'GITHUB', 'OBS', 'BACKUP'].includes(normType)) {
+          const existingSingleton = existingAll.find(i => String(i.type).toUpperCase() === normType);
+          if (existingSingleton) resolvedId = existingSingleton.id;
+        } else if (normType === 'PROXMOX') {
+          const targetAlias = String(body.config?.alias || body.name || '').trim().toLowerCase();
+          const existingNode = existingAll.find(i =>
+            String(i.type).toUpperCase() === 'PROXMOX' &&
+            (String(i.config?.alias || i.name || '').trim().toLowerCase() === targetAlias ||
+             (body.endpoint && i.endpoint === body.endpoint.trim()))
+          );
+          if (existingNode) resolvedId = existingNode.id;
+        }
+      }
+
       // Write-only secret handling: omit or empty string preserves existing encrypted secret on rotation/edit
       const cleanPayload = {
         ...body,
+        id: resolvedId,
         type: normType,
         secret: (typeof body.secret === 'string' && body.secret.trim().length > 0) ? body.secret.trim() : undefined
       };
@@ -2422,7 +2605,7 @@ export const server = http.createServer(async (req, res) => {
 
       const normType = String(recWithSecret.type || '').toUpperCase();
       if (recWithSecret.endpoint && normType !== 'WORKSTATION') {
-        const urlCheck = validateIntegrationEndpoint(normType, recWithSecret.endpoint);
+        const urlCheck = await validateIntegrationEndpointAsync(normType, recWithSecret.endpoint);
         if (!urlCheck.valid) {
           return sendJson(res, 400, { error: `SSRF guard rejected test endpoint: ${urlCheck.error}` });
         }

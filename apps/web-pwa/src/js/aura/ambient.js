@@ -55,6 +55,15 @@ export class AmbientDisplayController {
     if (!this.prefs.autoRotate || !this.prefs.modules.length) return;
     this.rotationTimer = setInterval(() => {
       if (document.hidden || this.active) return;
+      // Never rotate while editing forms, modals, login, Detail Sheets, Command Palette, or Admin Settings
+      const activeTag = document.activeElement?.tagName;
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag)) return;
+      if (document.getElementById('aura-sheet')?.classList.contains('open')) return;
+      if (document.getElementById('aura-palette')?.classList.contains('open')) return;
+      if (document.getElementById('kiosk-lock-overlay')?.classList.contains('active')) return;
+      const curView = new URLSearchParams(window.location.search).get('view');
+      if (curView === 'settings') return;
+
       this.rotationIndex = (this.rotationIndex + 1) % this.prefs.modules.length;
       const next = this.prefs.modules[this.rotationIndex];
       if (this.onNavigate) this.onNavigate(next);
@@ -152,7 +161,13 @@ export class AmbientDisplayController {
     const now = new Date();
     const clk = this.overlay?.querySelector('#ambient-clock');
     const dt = this.overlay?.querySelector('#ambient-date');
-    if (clk) clk.textContent = now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    const nextStr = now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    if (clk && clk.textContent !== nextStr) {
+      clk.textContent = nextStr;
+      clk.classList.remove('aura-clock-flip');
+      void clk.offsetWidth;
+      clk.classList.add('aura-clock-flip');
+    }
     if (dt) {
       const s = now.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
       dt.textContent = s.charAt(0).toUpperCase() + s.slice(1);
@@ -179,12 +194,27 @@ export class AmbientDisplayController {
       const healthyPub = pubApps.filter(a => a.status === 'HEALTHY').length;
       const openInc = Number(ov?.activeIncidentsCount || 0);
 
-      // Priority interrupt if real P1/P2 critical incident opens
-      if (Number(ov?.criticalIncidentsCount || 0) > 0) {
-        const bar = this.overlay?.querySelector('#ambient-alert-bar');
-        if (bar) {
-          bar.innerHTML = `<span class="aura-pill crimson">${icon('incidents', 14)} ${ov.criticalIncidentsCount} Incidente(s) Crítico(s) Ativo(s)</span>`;
+      // Show real trend delta & incident alert bar without inventing synthetic numbers
+      const bar = this.overlay?.querySelector('#ambient-alert-bar');
+      if (bar) {
+        const pills = [];
+        if (Number(ov?.criticalIncidentsCount || 0) > 0) {
+          pills.push(`<span class="aura-pill crimson">${icon('incidents', 14)} ${ov.criticalIncidentsCount} Incidente(s) Crítico(s) Ativo(s)</span>`);
         }
+        const hist = Array.isArray(ov?.history) ? ov.history : [];
+        if (hist.length >= 2) {
+          const first = hist[0];
+          const last = hist[hist.length - 1];
+          if (first?.cpuPct != null && last?.cpuPct != null) {
+            const delta = Math.round((last.cpuPct - first.cpuPct) * 10) / 10;
+            const sign = delta > 0 ? `+${delta}%` : `${delta}%`;
+            pills.push(`<span class="aura-pill glacier">Tendência CPU Proxmox: ${sign} (${hist.length} amostras)</span>`);
+          }
+        }
+        if (gam?.isGamingActive && gam?.activeGame) {
+          pills.push(`<span class="aura-pill jade">Em Jogo: ${gam.activeGame}${gam.fpsCurrent != null ? ` · ${gam.fpsCurrent} FPS` : ''}</span>`);
+        }
+        bar.innerHTML = pills.join('');
       }
 
       const pill = this.overlay?.querySelector('#ambient-status-pill');

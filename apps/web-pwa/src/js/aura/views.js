@@ -5,6 +5,7 @@
  */
 import { icon } from './icons.js';
 import { PALETTE } from './charts.js';
+import { LivingInterfaceEngine } from './living-engine.js';
 import { renderIntegrationStudio } from './studio-integrations.js';
 
 function esc(v) {
@@ -187,22 +188,23 @@ export const AuraViews = {
 
       const now = new Date();
       const clockStr = now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+      const selectedRange = Number(app.viewState?.execRange) || 15;
 
       stage.innerHTML = `
         <div class="aura-grid aura-view-enter">
           <!-- HERO BAND: Greeting + Single Desk Clock + Apple Fitness Concentric Rings -->
-          <div class="aura-card hero-accent span-12" style="padding:14px 20px;">
+          <div class="aura-card hero-accent span-12" id="exec-hero-card" style="padding:14px 20px;">
             <div style="display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap;">
               <div style="min-width:220px;">
                 <div class="aura-hero-greeting" style="font-size:24px;">${greetingPt()}</div>
-                <div class="aura-sub" style="margin-top:3px;">${datePt()} · ${liveApiNodes.length}/${nodes.length} Proxmox LIVE_API · PostgreSQL 16</div>
+                <div class="aura-sub" id="exec-hero-sub" style="margin-top:3px;">${datePt()} · ${liveApiNodes.length}/${nodes.length} Proxmox LIVE_API · PostgreSQL 16</div>
               </div>
 
               <div style="display:flex; align-items:center; gap:18px; margin-left:auto;">
                 <div style="text-align:right;">
                   <div class="aura-hero-clock" id="aura-hero-clock" style="font-size:40px;">${clockStr}</div>
                   <div style="margin-top:5px; display:flex; justify-content:flex-end; gap:8px;">
-                    <span class="aura-pill ${healthVal != null && healthVal >= 80 ? 'jade' : 'amber'}">${healthVal != null ? `${healthVal}% Operacional` : 'Coleta Ativa'}</span>
+                    <span class="aura-pill ${healthVal != null && healthVal >= 80 ? 'jade' : 'amber'}" id="exec-health-pill">${healthVal != null ? `${healthVal}% Operacional` : 'Coleta Ativa'}</span>
                   </div>
                 </div>
                 <div id="exec-fitness-rings" style="width:82px; height:82px; flex-shrink:0;" title="Anéis: Serviços, Proxmox LIVE_API, Saúde Global"></div>
@@ -215,15 +217,15 @@ export const AuraViews = {
             <div class="aura-card-head" style="margin-bottom:8px;">
               <span class="aura-card-title">${icon('activity', 16)} Telemetria Consolidada · Proxmox & Apps</span>
               <div class="aura-segmented" id="exec-range-seg">
-                <button type="button" class="aura-seg-btn active" data-points="15">15m</button>
-                <button type="button" class="aura-seg-btn" data-points="30">30m</button>
-                <button type="button" class="aura-seg-btn" data-points="60">1h</button>
+                <button type="button" class="aura-seg-btn ${selectedRange === 15 ? 'active' : ''}" data-points="15">15m</button>
+                <button type="button" class="aura-seg-btn ${selectedRange === 30 ? 'active' : ''}" data-points="30">30m</button>
+                <button type="button" class="aura-seg-btn ${selectedRange === 60 ? 'active' : ''}" data-points="60">1h</button>
               </div>
             </div>
-            <div id="exec-main-chart" style="flex:1; width:100%; min-height:166px;"></div>
+            <div id="exec-main-chart" class="aura-chart-hero" style="flex:1; width:100%; min-height:166px;"></div>
             <div style="display:flex; justify-content:space-between; align-items:center; margin-top:4px; font-size:11px; color:var(--aura-muted);">
               <span>RAM Média Proxmox (Iris) · CPU Média Proxmox (Glacier)</span>
-              <span class="aura-mono">${history.length} amostra(s) real(is)</span>
+              <span class="aura-mono" id="exec-samples-lbl">${history.length} amostra(s) real(is)</span>
             </div>
           </div>
 
@@ -232,9 +234,9 @@ export const AuraViews = {
             <div class="aura-card" style="flex:1;">
               <div class="aura-card-head" style="margin-bottom:8px;">
                 <span class="aura-card-title">${icon('server', 16)} Hypervisors Proxmox</span>
-                <span class="aura-pill glacier">${onlineNodes.length} / ${nodes.length} Online</span>
+                <span class="aura-pill glacier" id="exec-hosts-pill">${onlineNodes.length} / ${nodes.length} Online</span>
               </div>
-              <div class="aura-list" style="gap:6px;">
+              <div class="aura-list" id="exec-hosts-list" style="gap:6px;">
                 ${nodes.map((n, idx) => {
                   const isApi = n.source === 'LIVE_API';
                   const cpuStr = fmtPct(n.cpu);
@@ -247,7 +249,7 @@ export const AuraViews = {
                           <span>${esc(n.node || n.alias)}</span>
                           <span class="aura-pill ${isApi ? 'jade' : 'amber'}" style="padding:2px 7px; font-size:10px;">${isApi ? 'LIVE_API' : (n.source || 'PROBE')}</span>
                         </div>
-                        <div class="aura-sub aura-mono" style="font-size:11px; margin-top:2px;">${isApi ? `CPU ${cpuStr} · RAM ${memStr}` : `Porta 8006 · ${n.latencyMs != null ? `${n.latencyMs} ms` : 'N/D'}`}</div>
+                        <div class="aura-sub aura-mono" id="exec-host-stat-${idx}" style="font-size:11px; margin-top:2px;">${isApi ? `CPU ${cpuStr} · RAM ${memStr}` : `Porta 8006 · ${n.latencyMs != null ? `${n.latencyMs} ms` : 'N/D'}`}</div>
                       </div>
                       <span style="color:var(--aura-muted);">${icon('chevronRight', 15)}</span>
                     </div>
@@ -259,17 +261,17 @@ export const AuraViews = {
             <div class="aura-card interactive" id="exec-gaming-tile">
               <div class="aura-card-head" style="margin-bottom:8px;">
                 <span class="aura-card-title">${icon('gaming', 16)} PC Gamer · PC-LUAN</span>
-                <span class="aura-pill ${gam.connected ? 'jade' : 'muted'}">${gam.connected ? (gam.activeGame || 'Sessão Ociosa') : 'Offline'}</span>
+                <span class="aura-pill ${gam.connected ? 'jade' : 'muted'}" id="exec-gam-pill">${gam.connected ? (gam.activeGame || 'Sessão Ociosa') : 'Offline'}</span>
               </div>
               <div style="display:flex; align-items:baseline; justify-content:space-between; gap:12px;">
-                <div class="aura-kpi" style="color:var(--aura-orchid);">${esc(gpuTemp)}</div>
+                <div class="aura-kpi" id="exec-gpu-temp" style="color:var(--aura-orchid);">${esc(gpuTemp)}</div>
                 <div style="text-align:right;">
                   <div style="font-size:13px; font-weight:600;">${esc(gam.gpu?.model || 'RTX 4060')}</div>
-                  <div class="aura-sub aura-mono">GPU ${gpuLoad != null ? `${gpuLoad}%` : 'N/D'} · CPU ${cpuLoad != null ? `${cpuLoad}%` : 'N/D'}</div>
+                  <div class="aura-sub aura-mono" id="exec-gpu-loads">GPU ${gpuLoad != null ? `${gpuLoad}%` : 'N/D'} · CPU ${cpuLoad != null ? `${cpuLoad}%` : 'N/D'}</div>
                 </div>
               </div>
               <div class="aura-bar-track" style="margin-top:10px;">
-                <div class="aura-bar-fill" style="width:${gpuLoad ?? 0}%; background:linear-gradient(90deg, var(--aura-orchid), var(--aura-iris));"></div>
+                <div class="aura-bar-fill" id="exec-gpu-bar" style="width:${gpuLoad ?? 0}%; background:linear-gradient(90deg, var(--aura-orchid), var(--aura-iris));"></div>
               </div>
             </div>
           </div>
@@ -278,10 +280,10 @@ export const AuraViews = {
           <div class="aura-card interactive span-4 span-md-6" data-nav="applications">
             <div class="aura-card-head" style="margin-bottom:8px;">
               <span class="aura-card-title">${icon('apps', 15)} Aplicações Publicadas</span>
-              <span class="aura-pill jade">${healthyPub.length}/${pubApps.length} Saudáveis</span>
+              <span class="aura-pill jade" id="exec-apps-pill">${healthyPub.length}/${pubApps.length} Saudáveis</span>
             </div>
-            <div class="aura-kpi" style="color:var(--aura-jade);">${healthyPub.length} <span style="font-size:16px; color:var(--aura-muted); font-weight:500;">/ ${pubApps.length} prod</span></div>
-            <div class="aura-sub" style="margin-top:6px;">Latência média ${avgAppLat != null ? `${avgAppLat} ms` : 'N/D'} · ${apps.length - pubApps.length} em dev</div>
+            <div class="aura-kpi" style="color:var(--aura-jade);"><span id="exec-apps-healthy">${healthyPub.length}</span> <span style="font-size:16px; color:var(--aura-muted); font-weight:500;">/ ${pubApps.length} prod</span></div>
+            <div class="aura-sub" id="exec-apps-lat" style="margin-top:6px;">Latência média ${avgAppLat != null ? `${avgAppLat} ms` : 'N/D'} · ${apps.length - pubApps.length} em dev</div>
           </div>
 
           <div class="aura-card interactive span-4 span-md-6" data-nav="noc">
@@ -289,7 +291,7 @@ export const AuraViews = {
               <span class="aura-card-title">${icon('network', 15)} Rede UniFi SDN</span>
               ${sourcePill(netSrc)}
             </div>
-            <div class="aura-kpi-sm" style="margin-top:4px; color:${netSrc === 'LIVE_API' ? 'var(--aura-glacier)' : 'var(--aura-amber)'};">
+            <div class="aura-kpi-sm" id="exec-net-wan" style="margin-top:4px; color:${netSrc === 'LIVE_API' ? 'var(--aura-glacier)' : 'var(--aura-amber)'};">
               ${net.metrics?.internetLatencyMs != null ? `${net.metrics.internetLatencyMs} ms WAN` : 'Aguardando API'}
             </div>
             <div class="aura-sub" style="margin-top:8px;">USG-3P · US-16-150W · AC LR · ${net.segments?.length ?? 5} VLANs</div>
@@ -298,10 +300,10 @@ export const AuraViews = {
           <div class="aura-card interactive span-4" data-nav="incidents">
             <div class="aura-card-head" style="margin-bottom:8px;">
               <span class="aura-card-title">${icon('incidents', 15)} Incidentes & Auditoria</span>
-              <span class="aura-pill ${openInc === 0 ? 'jade' : 'crimson'}">${openInc} Abertos</span>
+              <span class="aura-pill ${openInc === 0 ? 'jade' : 'crimson'}" id="exec-inc-pill">${openInc} Abertos</span>
             </div>
             <div style="display:flex; align-items:baseline; justify-content:space-between;">
-              <div class="aura-kpi" style="color:${openInc === 0 ? 'var(--aura-pearl)' : 'var(--aura-crimson)'};">${openInc}</div>
+              <div class="aura-kpi" id="exec-inc-count" style="color:${openInc === 0 ? 'var(--aura-pearl)' : 'var(--aura-crimson)'};">${openInc}</div>
               <div class="aura-sub" style="text-align:right;">
                 SLA: ${inc.stats?.slaCompliance != null ? `${inc.stats.slaCompliance}%` : 'N/D'}<br/>
                 MTTR: ${inc.stats?.mttrMinutes != null ? `${inc.stats.mttrMinutes} min` : 'N/D'}
@@ -311,6 +313,10 @@ export const AuraViews = {
           </div>
         </div>
       `;
+
+      // Persist nodes snapshot for live Detail Sheet taps
+      app.viewState.execNodes = nodes;
+      app.viewState.execHistory = history;
 
       // Mount Apple Fitness 3-ring dial
       const ringsEl = stage.querySelector('#exec-fitness-rings');
@@ -323,9 +329,10 @@ export const AuraViews = {
       ]));
 
       // Mount interactive ECharts area chart (strictly real samples from history buffer)
-      const renderMainChart = (maxPts) => {
-        const slice = history.slice(-maxPts);
+      const renderMainChart = (maxPts, histSrc = app.viewState.execHistory || history) => {
+        const slice = histSrc.slice(-maxPts);
         const chartEl = stage.querySelector('#exec-main-chart');
+        if (!chartEl) return;
         if (slice.length === 0) {
           chartEl.innerHTML = `<div style="height:100%;display:flex;align-items:center;justify-content:center;color:var(--aura-muted);font-size:13px;">Aguardando primeiras amostras reais de telemetria...</div>`;
           return;
@@ -335,25 +342,28 @@ export const AuraViews = {
           labels,
           ySuffix: '%',
           series: [
-            { name: 'RAM Proxmox (%)', color: PALETTE.iris, data: slice.map(s => s.ramPct) },
-            { name: 'CPU Proxmox (%)', color: PALETTE.glacier, data: slice.map(s => s.cpuPct) }
+            { id: 'ram-pve', name: 'RAM Proxmox (%)', color: PALETTE.iris, data: slice.map(s => s.ramPct) },
+            { id: 'cpu-pve', name: 'CPU Proxmox (%)', color: PALETTE.glacier, data: slice.map(s => s.cpuPct) }
           ]
         }));
       };
-      renderMainChart(15);
+      renderMainChart(selectedRange, history);
 
       stage.querySelectorAll('#exec-range-seg .aura-seg-btn').forEach(btn => {
         btn.addEventListener('click', () => {
           stage.querySelectorAll('#exec-range-seg .aura-seg-btn').forEach(b => b.classList.remove('active'));
           btn.classList.add('active');
-          renderMainChart(Number(btn.dataset.points) || 15);
+          const pts = Number(btn.dataset.points) || 15;
+          app.viewState.execRange = pts;
+          renderMainChart(pts, app.viewState.execHistory || history);
         });
       });
 
       // Interactive tap-to-inspect Proxmox hosts
       stage.querySelectorAll('[data-host-idx]').forEach(row => {
         row.addEventListener('click', () => {
-          const n = nodes[Number(row.dataset.hostIdx)];
+          const curNodes = app.viewState.execNodes || nodes;
+          const n = curNodes[Number(row.dataset.hostIdx)];
           if (n) openHostDetailSheet(app, n);
         });
       });
@@ -361,6 +371,103 @@ export const AuraViews = {
       stage.querySelectorAll('[data-nav]').forEach(card => {
         card.addEventListener('click', () => app.navigate(card.dataset.nav));
       });
+    },
+
+    // In-place incremental update — preserves scroll, 15m/30m/1h range, ECharts instances, tooltips & open Detail Sheets!
+    updateInPlace: async (stage, { api, charts, app, living, signal }) => {
+      const [ovRes, infRes, appRes, gamRes] = await Promise.allSettled([
+        api.get('/overview', { signal }),
+        api.get('/infrastructure', { signal }),
+        api.get('/applications', { signal }),
+        api.get('/gaming', { signal })
+      ]);
+      const ov = ovRes.status === 'fulfilled' && ovRes.value ? ovRes.value : null;
+      const nodes = infRes.status === 'fulfilled' && Array.isArray(infRes.value?.nodes) ? infRes.value.nodes : null;
+      const apps = appRes.status === 'fulfilled' && Array.isArray(appRes.value?.applications) ? appRes.value.applications : null;
+      const gam = gamRes.status === 'fulfilled' && gamRes.value ? gamRes.value : null;
+
+      if (nodes) {
+        app.viewState.execNodes = nodes;
+        const liveApiNodes = nodes.filter(n => n.source === 'LIVE_API');
+        const onlineNodes = nodes.filter(n => n.status === 'online');
+        const hp = stage.querySelector('#exec-hosts-pill');
+        if (hp) hp.textContent = `${onlineNodes.length} / ${nodes.length} Online`;
+        nodes.forEach((n, idx) => {
+          const el = stage.querySelector(`#exec-host-stat-${idx}`);
+          if (el) {
+            const nextTxt = n.source === 'LIVE_API'
+              ? `CPU ${fmtPct(n.cpu)} · RAM ${fmtGb(n.mem)}`
+              : `Porta 8006 · ${n.latencyMs != null ? `${n.latencyMs} ms` : 'N/D'}`;
+            if (el.textContent !== nextTxt) el.textContent = nextTxt;
+          }
+        });
+        const ringsEl = stage.querySelector('#exec-fitness-rings');
+        if (ringsEl && ov) {
+          const pubApps = (apps || []).filter(a => a.serviceStage !== 'DEVELOPMENT');
+          const healthyPub = pubApps.filter(a => a.status === 'HEALTHY');
+          const hostPct = nodes.length > 0 ? Math.round((liveApiNodes.length / nodes.length) * 100) : 0;
+          const appPct = pubApps.length > 0 ? Math.round((healthyPub.length / pubApps.length) * 100) : 0;
+          charts.mount('exec-rings', ringsEl, charts.buildFitnessRingsOption([
+            { label: 'Serviços', value: appPct, color: PALETTE.jade },
+            { label: 'Proxmox LIVE_API', value: hostPct, color: PALETTE.glacier },
+            { label: 'Saúde Global', value: ov.healthScore != null ? Number(ov.healthScore) : 0, color: PALETTE.iris }
+          ]));
+        }
+      }
+
+      if (ov && Array.isArray(ov.history) && ov.history.length > 0) {
+        app.viewState.execHistory = ov.history;
+        const maxPts = Number(app.viewState?.execRange) || 15;
+        const slice = ov.history.slice(-maxPts);
+        const chartEl = stage.querySelector('#exec-main-chart');
+        if (chartEl) {
+          charts.mount('exec-area', chartEl, charts.buildAreaSeriesOption({
+            labels: slice.map(s => fmtTime(s.ts)),
+            ySuffix: '%',
+            series: [
+              { id: 'ram-pve', name: 'RAM Proxmox (%)', color: PALETTE.iris, data: slice.map(s => s.ramPct) },
+              { id: 'cpu-pve', name: 'CPU Proxmox (%)', color: PALETTE.glacier, data: slice.map(s => s.cpuPct) }
+            ]
+          }));
+        }
+        const lbl = stage.querySelector('#exec-samples-lbl');
+        if (lbl) lbl.textContent = `${ov.history.length} amostra(s) real(is)`;
+        const healthPill = stage.querySelector('#exec-health-pill');
+        if (healthPill && ov.healthScore != null) {
+          healthPill.textContent = `${ov.healthScore}% Operacional`;
+        }
+      }
+
+      if (gam) {
+        const tempEl = stage.querySelector('#exec-gpu-temp');
+        const prevTemp = tempEl?.textContent;
+        if (tempEl && living) {
+          living.animateNumber(tempEl, gam.connected ? gam.gpu?.tempC : null, { suffix: '°C' });
+        }
+        const loadsEl = stage.querySelector('#exec-gpu-loads');
+        if (loadsEl) {
+          loadsEl.textContent = `GPU ${gam.connected && gam.gpu?.usagePct != null ? `${gam.gpu.usagePct}%` : 'N/D'} · CPU ${gam.connected && gam.cpu?.usagePct != null ? `${gam.cpu.usagePct}%` : 'N/D'}`;
+        }
+        const barEl = stage.querySelector('#exec-gpu-bar');
+        if (barEl) barEl.style.width = `${gam.connected && gam.gpu?.usagePct != null ? gam.gpu.usagePct : 0}%`;
+        const pillEl = stage.querySelector('#exec-gam-pill');
+        if (pillEl) pillEl.textContent = gam.connected ? (gam.activeGame || 'Sessão Ociosa') : 'Offline';
+        if (prevTemp && tempEl && prevTemp !== tempEl.textContent) {
+          living?.triggerDataPulse(stage.querySelector('#exec-gaming-tile'));
+        }
+      }
+
+      if (apps) {
+        const pubApps = apps.filter(a => a.serviceStage !== 'DEVELOPMENT');
+        const healthyPub = pubApps.filter(a => a.status === 'HEALTHY');
+        const avgLat = healthyPub.length > 0 ? Math.round(healthyPub.reduce((s, a) => s + (a.latencyMs || 0), 0) / healthyPub.length) : null;
+        const hp = stage.querySelector('#exec-apps-pill');
+        if (hp) hp.textContent = `${healthyPub.length}/${pubApps.length} Saudáveis`;
+        const hc = stage.querySelector('#exec-apps-healthy');
+        if (hc && living) living.animateNumber(hc, healthyPub.length);
+        const lt = stage.querySelector('#exec-apps-lat');
+        if (lt) lt.textContent = `Latência média ${avgLat != null ? `${avgLat} ms` : 'N/D'} · ${apps.length - pubApps.length} em dev`;
+      }
     }
   },
 
@@ -417,13 +524,13 @@ export const AuraViews = {
                 </div>
 
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; align-items:center; margin:4px 0 10px;">
-                  <div id="infra-cpu-${idx}" style="height:112px;"></div>
-                  <div id="infra-ram-${idx}" style="height:112px;"></div>
+                  <div id="infra-cpu-${idx}" class="aura-gauge-box" style="height:112px;"></div>
+                  <div id="infra-ram-${idx}" class="aura-gauge-box" style="height:112px;"></div>
                 </div>
 
                 <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--aura-muted); padding-top:10px; border-top:1px solid var(--aura-border);">
-                  <span>RAM: ${fmtGb(n.mem)} / ${fmtGb(n.maxmem)}</span>
-                  <span>Uptime: ${esc(fmtUptime(n.uptime))}</span>
+                  <span id="infra-ram-txt-${idx}">RAM: ${fmtGb(n.mem)} / ${fmtGb(n.maxmem)}</span>
+                  <span id="infra-up-txt-${idx}">Uptime: ${esc(fmtUptime(n.uptime))}</span>
                   <span>${workloads.length} workload(s)</span>
                 </div>
 
@@ -436,31 +543,51 @@ export const AuraViews = {
                       </div>
                     `).join('')}
                   </div>
-                ` : (!isApi ? `<div class="aura-sub" style="margin-top:10px;">Credencial PVEAuditor pendente — exibindo apenas alcance TCP (LIVE_PROBE).</div>` : '')}
+                ` : (!isApi ? `<div class="aura-sub" style="margin-top:10px;">Credencial PVEAuditor pendente — configure em <strong>Configurações → Integration Studio</strong> para habilitar LIVE_API.</div>` : '')}
               </div>
             `;
           }).join('')}
         </div>
       `;
 
+      app.viewState.infraNodes = nodes;
       nodes.forEach((n, idx) => {
         const cpuPct = n.cpu != null ? Math.round((n.cpu <= 1 ? n.cpu * 100 : n.cpu) * 10) / 10 : null;
         const ramPct = (n.mem != null && n.maxmem) ? Math.round((n.mem / n.maxmem) * 1000) / 10 : null;
-        charts.mount(`infra-cpu-${idx}`, stage.querySelector(`#infra-cpu-${idx}`), charts.buildRadialGaugeOption({ value: cpuPct, color: PALETTE.glacier, label: 'CPU' }));
-        charts.mount(`infra-ram-${idx}`, stage.querySelector(`#infra-ram-${idx}`), charts.buildRadialGaugeOption({ value: ramPct, color: PALETTE.iris, label: 'RAM' }));
+        charts.mount(`infra-cpu-${idx}`, stage.querySelector(`#infra-cpu-${idx}`), charts.buildRadialGaugeOption({ value: cpuPct, color: PALETTE.glacier, label: 'CPU', warnAt: 75, critAt: 90 }));
+        charts.mount(`infra-ram-${idx}`, stage.querySelector(`#infra-ram-${idx}`), charts.buildRadialGaugeOption({ value: ramPct, color: PALETTE.iris, label: 'RAM', warnAt: 80, critAt: 92 }));
       });
 
       stage.querySelectorAll('[data-host-open]').forEach(el => {
         el.addEventListener('click', () => {
-          const n = nodes[Number(el.dataset.hostOpen)];
+          const curNodes = app.viewState.infraNodes || nodes;
+          const n = curNodes[Number(el.dataset.hostOpen)];
           if (n) openHostDetailSheet(app, n);
         });
+      });
+    },
+    updateInPlace: async (stage, { api, charts, app, signal }) => {
+      let nodes = [];
+      try {
+        const res = await api.get('/infrastructure', { signal });
+        if (res && Array.isArray(res.nodes)) nodes = res.nodes;
+      } catch { return; }
+      app.viewState.infraNodes = nodes;
+      nodes.forEach((n, idx) => {
+        const cpuPct = n.cpu != null ? Math.round((n.cpu <= 1 ? n.cpu * 100 : n.cpu) * 10) / 10 : null;
+        const ramPct = (n.mem != null && n.maxmem) ? Math.round((n.mem / n.maxmem) * 1000) / 10 : null;
+        charts.mount(`infra-cpu-${idx}`, stage.querySelector(`#infra-cpu-${idx}`), charts.buildRadialGaugeOption({ value: cpuPct, color: PALETTE.glacier, label: 'CPU', warnAt: 75, critAt: 90 }));
+        charts.mount(`infra-ram-${idx}`, stage.querySelector(`#infra-ram-${idx}`), charts.buildRadialGaugeOption({ value: ramPct, color: PALETTE.iris, label: 'RAM', warnAt: 80, critAt: 92 }));
+        const ramTxt = stage.querySelector(`#infra-ram-txt-${idx}`);
+        if (ramTxt) ramTxt.textContent = `RAM: ${fmtGb(n.mem)} / ${fmtGb(n.maxmem)}`;
+        const upTxt = stage.querySelector(`#infra-up-txt-${idx}`);
+        if (upTxt) upTxt.textContent = `Uptime: ${fmtUptime(n.uptime)}`;
       });
     }
   },
 
   // ==========================================================================
-  // 3. NOC & NETWORK — Interactive UniFi Topology + VLAN Matrix
+  // 3. NOC & NETWORK — Interactive UniFi Topology + Real Activity Links + VLAN Matrix
   // ==========================================================================
   noc: {
     title: 'NOC & Rede UniFi',
@@ -469,6 +596,7 @@ export const AuraViews = {
       try { net = await api.get('/network') || {}; } catch {}
       const m = net.metrics || {};
       const src = net.telemetrySource || m.source || 'UNAVAILABLE';
+      const isLiveApi = src === 'LIVE_API';
       const segments = Array.isArray(net.segments) ? net.segments : [
         { vlan: 1, name: 'Gerenciamento', status: 'DOCUMENTED' },
         { vlan: 2, name: 'V_WIFI (iPad)', status: 'DOCUMENTED' },
@@ -488,9 +616,22 @@ export const AuraViews = {
           <div class="aura-card hero-accent span-12">
             <div class="aura-card-head">
               <span class="aura-card-title">${icon('network', 16)} Topologia UniFi SDN · Equipamentos Reais</span>
-              ${sourcePill(src)}
+              <div style="display:flex; gap:8px; align-items:center;">
+                ${sourcePill(src)}
+                ${!isLiveApi && app.currentUser?.role === 'ADMIN' ? `<button type="button" class="aura-btn primary" id="noc-open-studio" style="min-height:34px; padding:0 12px; font-size:12px;">Configurar UniFi no Studio</button>` : ''}
+              </div>
             </div>
-            <div style="display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:16px; position:relative; padding:8px 0;">
+
+            <!-- SVG Backbone Link Layer (pulses ONLY when real LIVE_API traffic is active — never fake traffic!) -->
+            <svg viewBox="0 0 900 28" style="width:100%; height:24px; display:block; margin-bottom:-6px;" aria-hidden="true">
+              <line x1="150" y1="14" x2="450" y2="14" stroke="${isLiveApi ? PALETTE.glacier : 'rgba(244,246,255,0.16)'}" stroke-width="2" class="${isLiveApi ? 'noc-link-active' : ''}" />
+              <line x1="450" y1="14" x2="750" y2="14" stroke="${isLiveApi ? PALETTE.jade : 'rgba(244,246,255,0.16)'}" stroke-width="2" class="${isLiveApi ? 'noc-link-active' : ''}" />
+              <circle cx="150" cy="14" r="4" fill="${PALETTE.iris}" />
+              <circle cx="450" cy="14" r="4" fill="${PALETTE.glacier}" />
+              <circle cx="750" cy="14" r="4" fill="${PALETTE.jade}" />
+            </svg>
+
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:14px; position:relative; padding:8px 0;">
               ${devices.map((d, idx) => `
                 <div class="aura-card interactive" data-net-idx="${idx}" style="border-color:${d.color}44;">
                   <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
@@ -498,13 +639,13 @@ export const AuraViews = {
                     <span class="aura-sub">${esc(d.role)}</span>
                   </div>
                   <div style="font-size:16px; font-weight:700;">${esc(d.name)}</div>
-                  <div class="aura-sub aura-mono" style="margin-top:6px; color:${d.color};">${esc(d.metric)}</div>
+                  <div class="aura-sub aura-mono" id="noc-dev-metric-${idx}" style="margin-top:6px; color:${d.color};">${esc(d.metric)}</div>
                 </div>
               `).join('')}
             </div>
           </div>
 
-          <div class="aura-card span-12">
+          <div class="aura-card span-8">
             <div class="aura-card-head">
               <span class="aura-card-title">${icon('shield', 16)} Segmentação de VLANs</span>
               <span class="aura-pill muted">${segments.length} Segmentos</span>
@@ -516,15 +657,29 @@ export const AuraViews = {
                   <tr>
                     <td class="aura-mono">VLAN ${esc(s.vlan ?? s.id)}</td>
                     <td style="font-weight:600;">${esc(s.name)}</td>
-                    <td>${sourcePill(src === 'LIVE_API' ? 'LIVE_API' : 'HISTORICAL')}</td>
+                    <td>${sourcePill(isLiveApi ? 'LIVE_API' : 'HISTORICAL')}</td>
                   </tr>
                 `).join('')}
               </tbody>
             </table>
           </div>
+
+          <div class="aura-card span-4">
+            <div class="aura-card-head">
+              <span class="aura-card-title">${icon('activity', 16)} Estado do Controlador</span>
+              ${sourcePill(src)}
+            </div>
+            <div class="aura-list">
+              <div class="aura-list-row"><span>Latência WAN</span><span class="aura-mono" id="noc-wan-val">${m.internetLatencyMs != null ? `${m.internetLatencyMs} ms` : 'N/D'}</span></div>
+              <div class="aura-list-row"><span>PoE Switch</span><span class="aura-mono">${m.switchPoEUsageWatts != null ? `${m.switchPoEUsageWatts}W` : 'N/D'}</span></div>
+              <div class="aura-list-row"><span>Clientes Ativos</span><span class="aura-mono">${m.apClients != null ? m.apClients : 'N/D'}</span></div>
+            </div>
+            <div class="aura-sub" style="margin-top:12px;">${isLiveApi ? 'Sessão UniFi View-Only autenticada.' : 'Porta 8443 alcançável via probe. Cadastre a credencial View-Only no Integration Studio para desbloquear tráfego, PoE e clientes ao vivo.'}</div>
+          </div>
         </div>
       `;
 
+      stage.querySelector('#noc-open-studio')?.addEventListener('click', () => app.navigate('settings'));
       stage.querySelectorAll('[data-net-idx]').forEach(el => {
         el.addEventListener('click', () => {
           const d = devices[Number(el.dataset.netIdx)];
@@ -534,11 +689,21 @@ export const AuraViews = {
             badgeHtml: sourcePill(src),
             bodyHtml: `
               <div class="aura-card"><div class="aura-sub">Métrica Atual</div><div class="aura-kpi-sm" style="margin-top:6px;">${esc(d.metric)}</div></div>
-              <div class="aura-sub">${src === 'LIVE_API' ? 'Telemetria coletada em tempo real do UniFi Controller.' : 'Controlador alcançável na porta 8443 (LIVE_PROBE). Configure UNIFI_PASSWORD (usuário View Only nexus-monitor) em /opt/nexus/config/.env para habilitar clientes, tráfego e PoE em tempo real.'}</div>
+              <div class="aura-sub">${isLiveApi ? 'Telemetria coletada em tempo real do UniFi Controller.' : 'Controlador alcançável na porta 8443 (LIVE_PROBE). Configure a conta View-Only nexus-monitor diretamente no Integration Studio (Configurações) sem editar .env.'}</div>
             `
           });
         });
       });
+    },
+    updateInPlace: async (stage, { api, signal }) => {
+      try {
+        const net = await api.get('/network', { signal });
+        const m = net?.metrics || {};
+        const wanEl = stage.querySelector('#noc-wan-val');
+        if (wanEl) wanEl.textContent = m.internetLatencyMs != null ? `${m.internetLatencyMs} ms` : 'N/D';
+        const d0 = stage.querySelector('#noc-dev-metric-0');
+        if (d0) d0.textContent = m.internetLatencyMs != null ? `WAN ${m.internetLatencyMs} ms` : 'Latência WAN N/D';
+      } catch {}
     }
   },
 
@@ -563,13 +728,13 @@ export const AuraViews = {
 
       stage.innerHTML = `
         <div class="aura-grid aura-view-enter">
-          <!-- Hero Gaming Status Banner -->
-          <div class="aura-card hero-accent span-12">
+          <!-- Hero Gaming Status Banner (Smoothly transitions between Gaming Active & Hardware Standby) -->
+          <div class="aura-card hero-accent span-12 ${isPlaying ? 'gaming-active-hero' : ''}" id="gam-hero-card">
             <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:14px;">
               <div>
                 <div style="display:flex; align-items:center; gap:10px;">
-                  <span class="aura-pill ${connected ? 'jade' : 'crimson'}">${connected ? 'LIVE_AGENT · ONLINE' : 'OFFLINE'}</span>
-                  <span class="aura-pill ${isPlaying ? 'iris' : 'muted'}">${isPlaying ? esc(activeGame) : 'Sessão Ociosa · Monitoramento de Hardware'}</span>
+                  <span class="aura-pill ${connected ? 'jade' : 'crimson'}" id="gam-conn-pill">${connected ? 'LIVE_AGENT · ONLINE' : 'OFFLINE'}</span>
+                  <span class="aura-pill ${isPlaying ? 'jade' : 'muted'}" id="gam-state-pill">${isPlaying ? `EM JOGO · ${esc(activeGame)}` : 'Sessão Ociosa · Monitoramento de Hardware'}</span>
                 </div>
                 <div style="font-size:20px; font-weight:700; margin-top:8px;">${esc(gpu.model || 'Workstation PC-LUAN')}</div>
                 <div class="aura-sub">${esc((cpu.model || 'CPU N/D').trim())} · ${cpu.cores ?? 'N/D'}C / ${cpu.threads ?? 'N/D'}T · ${ram.totalGb != null ? `${ram.totalGb} GB RAM` : 'RAM N/D'}</div>
@@ -578,110 +743,148 @@ export const AuraViews = {
               <div style="display:flex; gap:18px; align-items:baseline;">
                 <div style="text-align:right;">
                   <div class="aura-sub">FPS Instantâneo</div>
-                  <div class="aura-hero-clock" style="font-size:44px; color:${isPlaying ? 'var(--aura-jade)' : 'var(--aura-muted)'};">${isPlaying && g.fpsCurrent != null ? g.fpsCurrent : 'N/D'}</div>
+                  <div class="aura-hero-clock" id="gam-fps-now" style="font-size:${isPlaying ? '56px' : '44px'}; transition:font-size 320ms var(--ease-out-expo), color 320ms ease; color:${isPlaying ? 'var(--aura-jade)' : 'var(--aura-muted)'};">${isPlaying && g.fpsCurrent != null ? g.fpsCurrent : 'N/D'}</div>
                 </div>
                 <div style="display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--aura-muted);" class="aura-mono">
-                  <span>Média: <strong style="color:var(--aura-pearl);">${isPlaying && g.fpsAvg ? `${g.fpsAvg} FPS` : 'N/D'}</strong></span>
-                  <span>1% Low: <strong style="color:var(--aura-glacier);">${isPlaying && g.fps1PctLow ? `${g.fps1PctLow} FPS` : 'N/D'}</strong></span>
-                  <span>0.1% Low: <strong style="color:var(--aura-iris);">${isPlaying && g.fps01PctLow ? `${g.fps01PctLow} FPS` : 'N/D'}</strong></span>
-                  <span>Stutters: <strong style="color:var(--aura-pearl);">${isPlaying ? (g.stutterCount ?? 0) : '0'}</strong></span>
+                  <span>Média: <strong id="gam-fps-avg" style="color:var(--aura-pearl);">${isPlaying && g.fpsAvg ? `${g.fpsAvg} FPS` : 'N/D'}</strong></span>
+                  <span>1% Low: <strong id="gam-fps-1p" style="color:var(--aura-glacier);">${isPlaying && g.fps1PctLow ? `${g.fps1PctLow} FPS` : 'N/D'}</strong></span>
+                  <span>0.1% Low: <strong id="gam-fps-01p" style="color:var(--aura-iris);">${isPlaying && g.fps01PctLow ? `${g.fps01PctLow} FPS` : 'N/D'}</strong></span>
+                  <span>Stutters: <strong id="gam-stutters" style="color:var(--aura-pearl);">${isPlaying ? (g.stutterCount ?? 0) : '0'}</strong></span>
                 </div>
               </div>
             </div>
           </div>
 
-          <!-- 4 Apple-Fitness Luminous Radial Instrument Rings -->
+          <!-- 4 Apple-Fitness Luminous Radial Instrument Rings (Threshold-Colored) -->
           <div class="aura-card elevated span-3 span-md-6">
-            <div class="aura-card-head" style="margin-bottom:4px;"><span class="aura-card-title">GPU Térmica</span><span class="aura-sub aura-mono">${gpu.usagePct != null ? `${gpu.usagePct}%` : 'N/D'}</span></div>
-            <div id="gam-ring-temp" style="height:132px;"></div>
-            <div class="aura-sub" style="text-align:center;">Hotspot: ${gpu.hotspotC != null ? `${gpu.hotspotC}°C` : 'N/D'}</div>
+            <div class="aura-card-head" style="margin-bottom:4px;"><span class="aura-card-title">GPU Térmica</span><span class="aura-sub aura-mono" id="gam-gpu-pct-sub">${gpu.usagePct != null ? `${gpu.usagePct}%` : 'N/D'}</span></div>
+            <div id="gam-ring-temp" class="aura-gauge-box" style="height:132px;"></div>
+            <div class="aura-sub" id="gam-hotspot-sub" style="text-align:center;">Hotspot: ${gpu.hotspotC != null ? `${gpu.hotspotC}°C` : 'N/D'}</div>
           </div>
 
           <div class="aura-card elevated span-3 span-md-6">
             <div class="aura-card-head" style="margin-bottom:4px;"><span class="aura-card-title">GPU Carga</span><span class="aura-sub">RTX 4060</span></div>
-            <div id="gam-ring-gpu" style="height:132px;"></div>
-            <div class="aura-sub" style="text-align:center;">VRAM ${gpu.vramUsedGb != null ? `${gpu.vramUsedGb}/${gpu.vramTotalGb} GB` : 'N/D'}</div>
+            <div id="gam-ring-gpu" class="aura-gauge-box" style="height:132px;"></div>
+            <div class="aura-sub" id="gam-vram-sub" style="text-align:center;">VRAM ${gpu.vramUsedGb != null ? `${gpu.vramUsedGb}/${gpu.vramTotalGb} GB` : 'N/D'}</div>
           </div>
 
           <div class="aura-card elevated span-3 span-md-6">
             <div class="aura-card-head" style="margin-bottom:4px;"><span class="aura-card-title">CPU Uso</span><span class="aura-sub">Ryzen 7</span></div>
-            <div id="gam-ring-cpu" style="height:132px;"></div>
+            <div id="gam-ring-cpu" class="aura-gauge-box" style="height:132px;"></div>
             <div class="aura-sub" style="text-align:center;">${cpu.cores ?? 'N/D'}N / ${cpu.threads ?? 'N/D'}T</div>
           </div>
 
           <div class="aura-card elevated span-3 span-md-6">
-            <div class="aura-card-head" style="margin-bottom:4px;"><span class="aura-card-title">RAM Sistema</span><span class="aura-sub">${ram.usedGb != null ? `${ram.usedGb} GB` : 'N/D'}</span></div>
-            <div id="gam-ring-ram" style="height:132px;"></div>
-            <div class="aura-sub" style="text-align:center;">VRAM: ${vramPct != null ? `${vramPct}%` : 'N/D'}</div>
+            <div class="aura-card-head" style="margin-bottom:4px;"><span class="aura-card-title">RAM Sistema</span><span class="aura-sub" id="gam-ram-gb-sub">${ram.usedGb != null ? `${ram.usedGb} GB` : 'N/D'}</span></div>
+            <div id="gam-ring-ram" class="aura-gauge-box" style="height:132px;"></div>
+            <div class="aura-sub" id="gam-vram-pct-sub" style="text-align:center;">VRAM: ${vramPct != null ? `${vramPct}%` : 'N/D'}</div>
           </div>
 
           <!-- Dynamic Live Chart: PresentMon Frametimes when gaming, or Real Hardware Telemetry History when idle -->
           <div class="aura-card elevated span-12" style="min-height:220px;">
             <div class="aura-card-head">
-              <span class="aura-card-title">${icon('activity', 16)} ${isPlaying && frametimes.length >= 2 ? 'Osciloscópio de Frametime Real (PresentMon 2.6.1 · ms)' : 'Histórico Real de Hardware · GPU & CPU (PC-LUAN)'}</span>
-              <span class="aura-pill ${isPlaying ? 'jade' : 'glacier'}">${isPlaying ? `${frametimes.length} frames reais` : `${hwHistory.length} amostra(s) LIVE_AGENT`}</span>
+              <span class="aura-card-title" id="gam-chart-title">${icon('activity', 16)} ${isPlaying && frametimes.length >= 2 ? 'Osciloscópio de Frametime Real (PresentMon 2.6.1 · ms)' : 'Histórico Real de Hardware · GPU & CPU (PC-LUAN)'}</span>
+              <span class="aura-pill ${isPlaying ? 'jade' : 'glacier'}" id="gam-chart-pill">${isPlaying ? `${frametimes.length} frames reais` : `${hwHistory.length} amostra(s) LIVE_AGENT`}</span>
             </div>
-            <div id="gam-main-chart" style="height:165px; width:100%;"></div>
+            <div id="gam-main-chart" class="aura-chart-lg" style="height:165px; width:100%;"></div>
           </div>
         </div>
       `;
 
-      charts.mount('gam-temp', stage.querySelector('#gam-ring-temp'), charts.buildRadialGaugeOption({ value: gpu.tempC, max: 100, unit: '°C', color: PALETTE.orchid, label: 'Core' }));
-      charts.mount('gam-gpu',  stage.querySelector('#gam-ring-gpu'),  charts.buildRadialGaugeOption({ value: gpu.usagePct, max: 100, unit: '%', color: PALETTE.glacier, label: 'GPU' }));
-      charts.mount('gam-cpu',  stage.querySelector('#gam-ring-cpu'),  charts.buildRadialGaugeOption({ value: cpu.usagePct, max: 100, unit: '%', color: PALETTE.jade, label: 'CPU' }));
-      charts.mount('gam-ram',  stage.querySelector('#gam-ring-ram'),  charts.buildRadialGaugeOption({ value: ram.usagePct, max: 100, unit: '%', color: PALETTE.iris, label: 'RAM' }));
+      charts.mount('gam-temp', stage.querySelector('#gam-ring-temp'), charts.buildRadialGaugeOption({ value: gpu.tempC, max: 100, unit: '°C', color: PALETTE.orchid, label: 'Core', warnAt: 76, critAt: 86 }));
+      charts.mount('gam-gpu',  stage.querySelector('#gam-ring-gpu'),  charts.buildRadialGaugeOption({ value: gpu.usagePct, max: 100, unit: '%', color: PALETTE.glacier, label: 'GPU', warnAt: 88, critAt: 97 }));
+      charts.mount('gam-cpu',  stage.querySelector('#gam-ring-cpu'),  charts.buildRadialGaugeOption({ value: cpu.usagePct, max: 100, unit: '%', color: PALETTE.jade, label: 'CPU', warnAt: 80, critAt: 92 }));
+      charts.mount('gam-ram',  stage.querySelector('#gam-ring-ram'),  charts.buildRadialGaugeOption({ value: ram.usagePct, max: 100, unit: '%', color: PALETTE.iris, label: 'RAM', warnAt: 82, critAt: 93 }));
 
       const chartEl = stage.querySelector('#gam-main-chart');
       if (isPlaying && frametimes.length >= 2) {
         charts.mount('gam-line', chartEl, charts.buildAreaSeriesOption({
           labels: frametimes.map((_, i) => `#${i + 1}`),
           ySuffix: 'ms',
-          series: [{ name: 'Frametime (ms)', color: PALETTE.jade, data: frametimes }]
+          series: [{ id: 'frametime', name: 'Frametime (ms)', color: PALETTE.jade, data: frametimes }]
         }));
       } else if (hwHistory.length >= 1) {
         charts.mount('gam-line', chartEl, charts.buildAreaSeriesOption({
           labels: hwHistory.map(s => fmtTime(s.ts)),
           ySuffix: '%',
           series: [
-            { name: 'GPU Carga (%)', color: PALETTE.orchid, data: hwHistory.map(s => s.gpuUsagePct) },
-            { name: 'CPU Uso (%)', color: PALETTE.glacier, data: hwHistory.map(s => s.cpuUsagePct) },
-            { name: 'GPU Temp (°C)', color: PALETTE.amber, data: hwHistory.map(s => s.gpuTempC) }
+            { id: 'gpu-load', name: 'GPU Carga (%)', color: PALETTE.orchid, data: hwHistory.map(s => s.gpuUsagePct) },
+            { id: 'cpu-load', name: 'CPU Uso (%)', color: PALETTE.glacier, data: hwHistory.map(s => s.cpuUsagePct) },
+            { id: 'gpu-temp', name: 'GPU Temp (°C)', color: PALETTE.amber, data: hwHistory.map(s => s.gpuTempC) }
           ]
         }));
       } else {
         chartEl.innerHTML = `<div style="height:100%;display:flex;align-items:center;justify-content:center;color:var(--aura-muted);font-size:13px;">Coletando amostras contínuas do Windows Agent (intervalo 3s)...</div>`;
       }
     },
-    updateInPlace: async (stage, { api, charts }) => {
+    updateInPlace: async (stage, { api, charts, living, signal }) => {
       let g = {};
-      try { g = await api.get('/gaming') || {}; } catch { return; }
+      try { g = await api.get('/gaming', { signal }) || {}; } catch { return; }
+      const connected = Boolean(g.connected);
       const gpu = g.gpu || {};
       const cpu = g.cpu || {};
       const ram = g.ram || {};
       const isPlaying = Boolean(g.isGamingActive && g.activeGame);
       const frametimes = Array.isArray(g.recentFrametimes) ? g.recentFrametimes : [];
       const hwHistory = Array.isArray(g.history) ? g.history : [];
+      const vramPct = (gpu.vramUsedMb != null && gpu.vramTotalMb) ? Math.round((gpu.vramUsedMb / gpu.vramTotalMb) * 100) : null;
 
-      charts.mount('gam-temp', stage.querySelector('#gam-ring-temp'), charts.buildRadialGaugeOption({ value: gpu.tempC, max: 100, unit: '°C', color: PALETTE.orchid, label: 'Core' }));
-      charts.mount('gam-gpu',  stage.querySelector('#gam-ring-gpu'),  charts.buildRadialGaugeOption({ value: gpu.usagePct, max: 100, unit: '%', color: PALETTE.glacier, label: 'GPU' }));
-      charts.mount('gam-cpu',  stage.querySelector('#gam-ring-cpu'),  charts.buildRadialGaugeOption({ value: cpu.usagePct, max: 100, unit: '%', color: PALETTE.jade, label: 'CPU' }));
-      charts.mount('gam-ram',  stage.querySelector('#gam-ring-ram'),  charts.buildRadialGaugeOption({ value: ram.usagePct, max: 100, unit: '%', color: PALETTE.iris, label: 'RAM' }));
+      // Smooth Gaming Active <-> Standby hero transition
+      const hero = stage.querySelector('#gam-hero-card');
+      if (hero) hero.classList.toggle('gaming-active-hero', isPlaying);
+      const connPill = stage.querySelector('#gam-conn-pill');
+      if (connPill) {
+        connPill.className = `aura-pill ${connected ? 'jade' : 'crimson'}`;
+        connPill.textContent = connected ? 'LIVE_AGENT · ONLINE' : 'OFFLINE';
+      }
+      const statePill = stage.querySelector('#gam-state-pill');
+      if (statePill) {
+        statePill.className = `aura-pill ${isPlaying ? 'jade' : 'muted'}`;
+        statePill.textContent = isPlaying ? `EM JOGO · ${g.activeGame}` : 'Sessão Ociosa · Monitoramento de Hardware';
+      }
+      const fpsNow = stage.querySelector('#gam-fps-now');
+      if (fpsNow) {
+        fpsNow.style.fontSize = isPlaying ? '56px' : '44px';
+        fpsNow.style.color = isPlaying ? 'var(--aura-jade)' : 'var(--aura-muted)';
+        if (living) living.animateNumber(fpsNow, isPlaying ? g.fpsCurrent : null);
+        else fpsNow.textContent = isPlaying && g.fpsCurrent != null ? String(g.fpsCurrent) : 'N/D';
+      }
+      const setTxt = (sel, txt) => { const el = stage.querySelector(sel); if (el) el.textContent = txt; };
+      setTxt('#gam-fps-avg', isPlaying && g.fpsAvg ? `${g.fpsAvg} FPS` : 'N/D');
+      setTxt('#gam-fps-1p', isPlaying && g.fps1PctLow ? `${g.fps1PctLow} FPS` : 'N/D');
+      setTxt('#gam-fps-01p', isPlaying && g.fps01PctLow ? `${g.fps01PctLow} FPS` : 'N/D');
+      setTxt('#gam-stutters', String(isPlaying ? (g.stutterCount ?? 0) : 0));
+      setTxt('#gam-gpu-pct-sub', gpu.usagePct != null ? `${gpu.usagePct}%` : 'N/D');
+      setTxt('#gam-hotspot-sub', `Hotspot: ${gpu.hotspotC != null ? `${gpu.hotspotC}°C` : 'N/D'}`);
+      setTxt('#gam-vram-sub', `VRAM ${gpu.vramUsedGb != null ? `${gpu.vramUsedGb}/${gpu.vramTotalGb} GB` : 'N/D'}`);
+      setTxt('#gam-ram-gb-sub', ram.usedGb != null ? `${ram.usedGb} GB` : 'N/D');
+      setTxt('#gam-vram-pct-sub', `VRAM: ${vramPct != null ? `${vramPct}%` : 'N/D'}`);
 
+      charts.mount('gam-temp', stage.querySelector('#gam-ring-temp'), charts.buildRadialGaugeOption({ value: gpu.tempC, max: 100, unit: '°C', color: PALETTE.orchid, label: 'Core', warnAt: 76, critAt: 86 }));
+      charts.mount('gam-gpu',  stage.querySelector('#gam-ring-gpu'),  charts.buildRadialGaugeOption({ value: gpu.usagePct, max: 100, unit: '%', color: PALETTE.glacier, label: 'GPU', warnAt: 88, critAt: 97 }));
+      charts.mount('gam-cpu',  stage.querySelector('#gam-ring-cpu'),  charts.buildRadialGaugeOption({ value: cpu.usagePct, max: 100, unit: '%', color: PALETTE.jade, label: 'CPU', warnAt: 80, critAt: 92 }));
+      charts.mount('gam-ram',  stage.querySelector('#gam-ring-ram'),  charts.buildRadialGaugeOption({ value: ram.usagePct, max: 100, unit: '%', color: PALETTE.iris, label: 'RAM', warnAt: 82, critAt: 93 }));
+
+      const chartPill = stage.querySelector('#gam-chart-pill');
+      if (chartPill) {
+        chartPill.className = `aura-pill ${isPlaying ? 'jade' : 'glacier'}`;
+        chartPill.textContent = isPlaying ? `${frametimes.length} frames reais` : `${hwHistory.length} amostra(s) LIVE_AGENT`;
+      }
       const chartEl = stage.querySelector('#gam-main-chart');
       if (isPlaying && frametimes.length >= 2) {
         charts.mount('gam-line', chartEl, charts.buildAreaSeriesOption({
           labels: frametimes.map((_, i) => `#${i + 1}`),
           ySuffix: 'ms',
-          series: [{ name: 'Frametime (ms)', color: PALETTE.jade, data: frametimes }]
+          series: [{ id: 'frametime', name: 'Frametime (ms)', color: PALETTE.jade, data: frametimes }]
         }));
       } else if (hwHistory.length >= 1) {
         charts.mount('gam-line', chartEl, charts.buildAreaSeriesOption({
           labels: hwHistory.map(s => fmtTime(s.ts)),
           ySuffix: '%',
           series: [
-            { name: 'GPU Carga (%)', color: PALETTE.orchid, data: hwHistory.map(s => s.gpuUsagePct) },
-            { name: 'CPU Uso (%)', color: PALETTE.glacier, data: hwHistory.map(s => s.cpuUsagePct) },
-            { name: 'GPU Temp (°C)', color: PALETTE.amber, data: hwHistory.map(s => s.gpuTempC) }
+            { id: 'gpu-load', name: 'GPU Carga (%)', color: PALETTE.orchid, data: hwHistory.map(s => s.gpuUsagePct) },
+            { id: 'cpu-load', name: 'CPU Uso (%)', color: PALETTE.glacier, data: hwHistory.map(s => s.cpuUsagePct) },
+            { id: 'gpu-temp', name: 'GPU Temp (°C)', color: PALETTE.amber, data: hwHistory.map(s => s.gpuTempC) }
           ]
         }));
       }
@@ -700,10 +903,12 @@ export const AuraViews = {
         if (res && Array.isArray(res.applications)) apps = res.applications;
       } catch {}
 
-      let filterStage = 'ALL'; // ALL | PUBLISHED | DEVELOPMENT
-      let viewMode = 'grid';   // grid | compact
+      let filterStage = app.viewState?.appsFilter || 'ALL';
+      let viewMode = app.viewState?.appsViewMode || 'grid';
 
       const paint = () => {
+        app.viewState.appsFilter = filterStage;
+        app.viewState.appsViewMode = viewMode;
         const filtered = apps.filter(a => {
           const stg = a.serviceStage || 'PUBLISHED';
           if (filterStage === 'PUBLISHED') return stg !== 'DEVELOPMENT';
@@ -795,21 +1000,34 @@ export const AuraViews = {
   },
 
   // ==========================================================================
-  // 6. DEVOPS COMMAND
+  // 6. DEVOPS COMMAND (Fixed Contract: consumes real pipelines & dora from /devops)
   // ==========================================================================
   devops: {
     title: 'DevOps Command',
-    render: async (stage, { api }) => {
+    render: async (stage, { api, app }) => {
       let d = {};
       try { d = await api.get('/devops') || {}; } catch {}
-      const src = d.source || d.telemetrySource || 'UNAVAILABLE';
-      const repos = Array.isArray(d.repositories) ? d.repositories : [];
-      const workflows = Array.isArray(d.workflows) ? d.workflows : (Array.isArray(d.runs) ? d.runs : []);
+      const configured = Boolean(d.configured);
+      const src = configured ? 'LIVE_API' : (d.source || 'UNAVAILABLE');
+      const pipelines = Array.isArray(d.pipelines) ? d.pipelines : [];
       const dora = d.dora || {};
 
       stage.innerHTML = `
         <div class="aura-grid aura-view-enter">
-          <div class="aura-card elevated span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">GitHub</span>${sourcePill(src)}</div><div class="aura-kpi">${repos.length}</div><div class="aura-sub">Repositórios</div></div>
+          <div class="aura-card hero-accent span-12">
+            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+              <div>
+                <div style="font-size:18px; font-weight:700;">GitHub Actions & Métricas DORA</div>
+                <div class="aura-sub" style="margin-top:3px;">${configured ? 'Conectado via API GitHub com cache & rate-limit protegidos.' : 'Integração aguardando PAT fine-grained read-only. Zero pipelines ou métricas DORA sintéticas.'}</div>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center;">
+                ${sourcePill(src)}
+                ${!configured && app.currentUser?.role === 'ADMIN' ? `<button type="button" class="aura-btn primary" id="devops-open-studio" style="min-height:36px; font-size:12px;">Configurar GitHub no Studio</button>` : ''}
+              </div>
+            </div>
+          </div>
+
+          <div class="aura-card elevated span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Pipelines</span>${sourcePill(src)}</div><div class="aura-kpi">${pipelines.length}</div><div class="aura-sub">Repositórios monitorados</div></div>
           <div class="aura-card span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Deploy Freq</span><span class="aura-pill muted">DORA</span></div><div class="aura-kpi-sm">${esc(dora.deploymentFrequency ?? 'N/D')}</div><div class="aura-sub">Amostra real</div></div>
           <div class="aura-card span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Failure Rate</span><span class="aura-pill muted">DORA</span></div><div class="aura-kpi-sm">${esc(dora.changeFailureRate ?? 'N/D')}</div><div class="aura-sub">CI Runs reais</div></div>
           <div class="aura-card span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Lead Time</span><span class="aura-pill muted">DORA</span></div><div class="aura-kpi-sm">${esc(dora.leadTime ?? 'N/D')}</div><div class="aura-sub">Sem valores sintéticos</div></div>
@@ -819,20 +1037,21 @@ export const AuraViews = {
             <table class="aura-table">
               <thead><tr><th>Repositório</th><th>Branch</th><th>Workflow</th><th>Status</th><th>Atualizado</th></tr></thead>
               <tbody>
-                ${workflows.length > 0 ? workflows.map(w => `
+                ${pipelines.length > 0 ? pipelines.map(w => `
                   <tr>
-                    <td style="font-weight:600;">${esc(w.repo || w.repository)}</td>
+                    <td style="font-weight:600;">${esc(w.repo || w.repository || w.name)}</td>
                     <td class="aura-mono">${esc(w.branch || w.head_branch || 'N/D')}</td>
-                    <td>${esc(w.name || w.workflow || 'CI')}</td>
+                    <td>${esc(w.workflow || w.name || 'CI')}</td>
                     <td><span class="aura-pill ${(w.conclusion === 'success' || w.status === 'SUCCESS') ? 'jade' : 'amber'}">${esc((w.conclusion || w.status || 'N/D').toUpperCase())}</span></td>
-                    <td class="aura-sub">${esc(w.updatedAt || w.updated_at || 'N/D')}</td>
+                    <td class="aura-sub">${esc(w.updatedAt ? new Date(w.updatedAt).toLocaleString('pt-BR') : 'N/D')}</td>
                   </tr>
-                `).join('') : `<tr><td colspan="5" class="aura-sub" style="text-align:center; padding:22px;">Não configurado — informe um PAT fine-grained read-only em GITHUB_TOKEN no servidor para acompanhar pipelines reais.</td></tr>`}
+                `).join('') : `<tr><td colspan="5" class="aura-sub" style="text-align:center; padding:24px;">Nenhum PAT GitHub configurado. Cadastre um token fine-grained read-only diretamente em <strong>Configurações → Integration Studio</strong> (hot-reload imediato).</td></tr>`}
               </tbody>
             </table>
           </div>
         </div>
       `;
+      stage.querySelector('#devops-open-studio')?.addEventListener('click', () => app.navigate('settings'));
     }
   },
 
@@ -847,13 +1066,22 @@ export const AuraViews = {
       const agents = Array.isArray(data.agents) ? data.agents : [];
       stage.innerHTML = `
         <div class="aura-grid aura-view-enter">
-          <div class="aura-card elevated span-4"><div class="aura-card-head"><span class="aura-card-title">${icon('ai', 16)} Orquestrador</span>${sourcePill(data.source)}</div><div class="aura-kpi" style="color:var(--aura-iris);">${esc(data.status || 'STANDBY')}</div><div class="aura-sub">Zero agentes simulados em produção</div></div>
-          <div class="aura-card span-4"><div class="aura-card-head"><span class="aura-card-title">Agentes Conectados</span></div><div class="aura-kpi">${agents.length}</div><div class="aura-sub">Ativos via heartbeat real</div></div>
-          <div class="aura-card span-4"><div class="aura-card-head"><span class="aura-card-title">Taxa de Sucesso</span></div><div class="aura-kpi">${esc(data.successRate ?? 'N/D')}</div><div class="aura-sub">Execuções verificadas</div></div>
+          <div class="aura-card hero-accent span-12">
+            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+              <div>
+                <div style="font-size:18px; font-weight:700;">Supervisão de Agentes & Automações IA</div>
+                <div class="aura-sub" style="margin-top:3px;">Modo honesto em produção: nenhum agente simulado. Execuções autônomas destrutivas permanecem bloqueadas.</div>
+              </div>
+              ${sourcePill(data.source)}
+            </div>
+          </div>
+          <div class="aura-card elevated span-4"><div class="aura-card-head"><span class="aura-card-title">${icon('ai', 16)} Orquestrador</span>${sourcePill(data.source)}</div><div class="aura-kpi" style="color:var(--aura-iris);">${esc(data.status || 'STANDBY')}</div><div class="aura-sub">Pronto para heartbeats reais</div></div>
+          <div class="aura-card span-4"><div class="aura-card-head"><span class="aura-card-title">Agentes Conectados</span></div><div class="aura-kpi">${agents.length}</div><div class="aura-sub">Ativos via protocolo /ai/events</div></div>
+          <div class="aura-card span-4"><div class="aura-card-head"><span class="aura-card-title">Taxa de Sucesso</span></div><div class="aura-kpi">${esc(data.successRate ?? 'N/D')}</div><div class="aura-sub">Sem métricas inventadas</div></div>
           <div class="aura-card span-12">
             <div class="aura-card-head"><span class="aura-card-title">Inventário de Agentes</span><span class="aura-pill muted">${agents.length} Conectado(s)</span></div>
             ${agents.length > 0 ? `<div class="aura-list">${agents.map(a => `<div class="aura-list-row"><span style="font-weight:600;">${esc(a.name || a.id)}</span><span class="aura-pill jade">${esc(a.status)}</span></div>`).join('')}</div>`
-            : `<div class="aura-sub" style="padding:18px; text-align:center;">STANDBY — Nenhum agente externo conectado em produção.</div>`}
+            : `<div class="aura-sub" style="padding:24px; text-align:center;">STANDBY — Nenhum agente de IA externo conectado no momento. Eventos reais enviados via <code>POST /api/v1/ai/events</code> aparecerão aqui automaticamente.</div>`}
           </div>
         </div>
       `;
@@ -861,49 +1089,98 @@ export const AuraViews = {
   },
 
   // ==========================================================================
-  // 8. BUSINESS INTELLIGENCE (Privacy Masked)
+  // 8. BUSINESS INTELLIGENCE (Fixed Endpoint /business + Working Privacy Mask)
   // ==========================================================================
   bi: {
     title: 'Business Intelligence',
-    render: async (stage, { api, kiosk }) => {
+    render: async (stage, { api, kiosk, app }) => {
       let data = {};
-      try { data = await api.get('/bi') || {}; } catch {}
+      try { data = await api.get('/business') || {}; } catch {}
       const src = data.source || data.telemetrySource || 'UNAVAILABLE';
       const masked = kiosk ? kiosk.isFinancialMasked : true;
       const cls = masked ? 'financial-sensitive financial-mask' : 'financial-sensitive revealed';
+      const sysList = Array.isArray(data.systems) ? data.systems : [];
+
       stage.innerHTML = `
         <div class="aura-grid aura-view-enter">
-          <div class="aura-card span-12" style="flex-direction:row; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
-            <div style="display:flex; align-items:center; gap:10px;">${icon('eye', 18)} <span class="aura-sub">Privacy Masking protege indicadores financeiros no iPad 24/7 · Fonte: <strong>${esc(src)}</strong></span></div>
-            <button type="button" class="aura-btn primary" id="aura-bi-mask-btn">Alternar Máscara</button>
+          <div class="aura-card hero-accent span-12" style="flex-direction:row; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+            <div style="display:flex; align-items:center; gap:12px;">
+              ${icon('eye', 20)}
+              <div>
+                <div style="font-size:16px; font-weight:700;">Indicadores Executivos · Privacidade Protegida</div>
+                <div class="aura-sub">Privacy Masking ativo por padrão no iPad 24/7 · Origem: <strong>${esc(src)}</strong> · Zero duplicação de ERPs</div>
+              </div>
+            </div>
+            <button type="button" class="aura-btn primary" id="aura-bi-mask-btn">${masked ? 'Revelar Valores' : 'Ocultar Valores'}</button>
           </div>
-          <div class="aura-card elevated span-4"><div class="aura-card-head"><span class="aura-card-title">MRR Agregado</span>${sourcePill(src)}</div><div class="aura-kpi ${cls}">${esc(data.mrr ?? 'N/D')}</div><div class="aura-sub">Conector ERP não vinculado</div></div>
-          <div class="aura-card span-4"><div class="aura-card-head"><span class="aura-card-title">Parceiros Ativos</span></div><div class="aura-kpi ${cls}">${esc(data.activePartners ?? 'N/D')}</div><div class="aura-sub">Sem valores sintéticos</div></div>
-          <div class="aura-card span-4"><div class="aura-card-head"><span class="aura-card-title">ARR Projetado</span></div><div class="aura-kpi ${cls}">${esc(data.arr ?? 'N/D')}</div><div class="aura-sub">Somente dados reais agregados</div></div>
+          <div class="aura-card elevated span-4"><div class="aura-card-head"><span class="aura-card-title">MRR Agregado</span>${sourcePill(src)}</div><div class="aura-kpi ${cls}">${esc(data.revenue?.mrr ?? data.mrr ?? 'N/D')}</div><div class="aura-sub">Conector ERP somente-leitura pendente</div></div>
+          <div class="aura-card span-4"><div class="aura-card-head"><span class="aura-card-title">Parceiros Ativos</span></div><div class="aura-kpi ${cls}">${esc(data.partners?.active ?? data.activePartners ?? 'N/D')}</div><div class="aura-sub">RoboLed Partner · Sem dados fictícios</div></div>
+          <div class="aura-card span-4"><div class="aura-card-head"><span class="aura-card-title">ARR Projetado</span></div><div class="aura-kpi ${cls}">${esc(data.revenue?.arr ?? data.arr ?? 'N/D')}</div><div class="aura-sub">Exibe apenas dados agregados reais</div></div>
+          <div class="aura-card span-12">
+            <div class="aura-card-head"><span class="aura-card-title">${icon('apps', 16)} Ecossistema Empresarial Supervisionado</span><button type="button" class="aura-btn" id="bi-open-apps" style="min-height:34px; font-size:12px;">Abrir Applications Center</button></div>
+            <div class="aura-list">
+              ${sysList.length > 0 ? sysList.map(s => `<div class="aura-list-row"><span style="font-weight:600;">${esc(s.name)}</span>${sourcePill(s.source || src)}</div>`).join('') : `
+                <div class="aura-list-row"><span>RoboLed Partner (Website, Cotação, Contrato, Marketing, Gestão)</span><span class="aura-pill glacier">Disponibilidade HTTPS Monitorada</span></div>
+                <div class="aura-list-row"><span>AutoDetail ERP / Bruno Wash</span><span class="aura-pill glacier">Disponibilidade HTTPS Monitorada</span></div>
+                <div class="aura-list-row"><span>GrowthOS & Portfólio Luan Chaves</span><span class="aura-pill muted">Supervisão de Saúde Ativa</span></div>
+              `}
+            </div>
+          </div>
         </div>
       `;
-      stage.querySelector('#aura-bi-mask-btn')?.addEventListener('click', () => kiosk?.toggleFinancialMask());
+      stage.querySelector('#aura-bi-mask-btn')?.addEventListener('click', (e) => {
+        const nowMasked = kiosk?.toggleFinancialMask();
+        e.currentTarget.textContent = nowMasked ? 'Revelar Valores' : 'Ocultar Valores';
+      });
+      stage.querySelector('#bi-open-apps')?.addEventListener('click', () => app.navigate('applications'));
     }
   },
 
   // ==========================================================================
-  // 9. SOC (Security Operations Center)
+  // 9. SOC (Fixed Contract: reads sec.runtimeSecurity.* + graceful KIOSK RBAC)
   // ==========================================================================
   soc: {
     title: 'Security Operations Center',
-    render: async (stage, { api }) => {
-      let sec = {};
-      try { sec = await api.get('/security') || {}; } catch {}
-      const logs = Array.isArray(sec.recentAuditLogs) ? sec.recentAuditLogs : (Array.isArray(sec.auditLogs) ? sec.auditLogs : []);
+    render: async (stage, { api, app }) => {
+      let sec = null;
+      let rbacBlocked = false;
+      try {
+        sec = await api.get('/security');
+      } catch (err) {
+        if (String(err?.message).includes('403')) rbacBlocked = true;
+      }
+
+      if (rbacBlocked) {
+        stage.innerHTML = `
+          <div class="aura-grid aura-view-enter">
+            <div class="aura-card hero-accent span-12" style="padding:24px;">
+              <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:14px;">
+                <div>
+                  <div style="font-size:18px; font-weight:700;">SOC · Acesso Restrito a OPERATOR / ADMIN</div>
+                  <div class="aura-sub" style="margin-top:4px;">Sua sessão atual (${esc(app.currentUser?.role || 'KIOSK')}) possui proteção RBAC que impede a leitura de trilhas de auditoria administrativas.</div>
+                </div>
+                <button type="button" class="aura-btn primary" id="soc-switch-admin">Entrar como ADMIN</button>
+              </div>
+            </div>
+          </div>
+        `;
+        stage.querySelector('#soc-switch-admin')?.addEventListener('click', () => app.logoutAndLock());
+        return;
+      }
+
+      const rt = sec?.runtimeSecurity || {};
+      const fSum = sec?.findingsSummary || {};
+      const logs = Array.isArray(sec?.recentAuditLogs) ? sec.recentAuditLogs : [];
+
       stage.innerHTML = `
         <div class="aura-grid aura-view-enter">
-          <div class="aura-card elevated span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">PKI & TLS</span><span class="aura-pill jade">VERIFICADO</span></div><div class="aura-kpi-sm" style="color:var(--aura-jade);">CA + CRL DER</div><div class="aura-sub">ca.key isolada do Nginx</div></div>
-          <div class="aura-card span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Sessões PG16</span></div><div class="aura-kpi">${esc(sec.activeSessions ?? 'N/D')}</div><div class="aura-sub">HttpOnly + SameSite=Strict</div></div>
-          <div class="aura-card span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Agentes Pareados</span></div><div class="aura-kpi">${esc(sec.pairedDevices ?? 'N/D')}</div><div class="aura-sub">Read-only enforcement</div></div>
-          <div class="aura-card span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Falhas Auth</span></div><div class="aura-kpi">${esc(sec.failedLogins24h ?? 'N/D')}</div><div class="aura-sub">Rate limit + CSRF Origin</div></div>
+          <div class="aura-card elevated span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">PKI & TLS</span><span class="aura-pill jade">VERIFICADO</span></div><div class="aura-kpi-sm" style="color:var(--aura-jade);">CA + CRL DER</div><div class="aura-sub">TLS Pinning: ${rt.tlsPinningConfigured ? 'Ativo' : 'Pendente'} · ca.key isolada</div></div>
+          <div class="aura-card span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Sessões PG16</span>${sourcePill(sec?.runtimeControlsSource || 'LIVE_API')}</div><div class="aura-kpi">${esc(rt.activeSessionsCount ?? 'N/D')}</div><div class="aura-sub">HttpOnly + SameSite=Strict</div></div>
+          <div class="aura-card span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Agentes Pareados</span></div><div class="aura-kpi">${esc(rt.pairedDevicesCount ?? 'N/D')}</div><div class="aura-sub">${rt.onlineDevicesCount ?? 0} online · Read-only ${rt.readOnlyActionsMode ? 'ON' : 'OFF'}</div></div>
+          <div class="aura-card span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Achados Auditoria</span><span class="aura-pill muted">HISTORICAL</span></div><div class="aura-kpi">${esc(fSum.open ?? 0)} <span style="font-size:14px;color:var(--aura-muted);">abertos</span></div><div class="aura-sub">${fSum.closed ?? 0} fechados · ${fSum.acceptedRisks ?? 0} aceitos</div></div>
 
           <div class="aura-card span-12">
-            <div class="aura-card-head"><span class="aura-card-title">${icon('shield', 16)} Trilha de Auditoria PostgreSQL</span><span class="aura-pill glacier">${logs.length} eventos</span></div>
+            <div class="aura-card-head"><span class="aura-card-title">${icon('shield', 16)} Trilha de Auditoria PostgreSQL</span><span class="aura-pill glacier">${logs.length} eventos recentes</span></div>
             <table class="aura-table">
               <thead><tr><th>Horário</th><th>Ator</th><th>Ação</th><th>Recurso</th><th>Resultado</th></tr></thead>
               <tbody>
@@ -915,7 +1192,7 @@ export const AuraViews = {
                     <td>${esc(l.resource || 'N/D')}</td>
                     <td><span class="aura-pill ${(l.result === 'OK' || l.result === 'SUCCESS' || l.result === 'ALLOWED') ? 'jade' : 'amber'}">${esc(l.result || 'OK')}</span></td>
                   </tr>
-                `).join('') : `<tr><td colspan="5" class="aura-sub" style="text-align:center;">Sem eventos de auditoria disponíveis para esta permissão.</td></tr>`}
+                `).join('') : `<tr><td colspan="5" class="aura-sub" style="text-align:center;">Sem eventos de auditoria registrados.</td></tr>`}
               </tbody>
             </table>
           </div>
@@ -925,53 +1202,109 @@ export const AuraViews = {
   },
 
   // ==========================================================================
-  // 10. WORKSTATION CENTER
+  // 10. WORKSTATION CENTER (Fixed Contract: reads lastHeartbeatAt + Real ECharts Gauges)
   // ==========================================================================
   workstation: {
     title: 'Workstation Center',
-    render: async (stage, { api }) => {
+    render: async (stage, { api, charts, app }) => {
       const [dRes, gRes] = await Promise.allSettled([api.get('/devices'), api.get('/gaming')]);
       const devices = dRes.status === 'fulfilled' && Array.isArray(dRes.value?.devices) ? dRes.value.devices : [];
       const gam = gRes.status === 'fulfilled' ? gRes.value : {};
+      const gpu = gam?.gpu || {};
+      const cpu = gam?.cpu || {};
+      const ram = gam?.ram || {};
+
       stage.innerHTML = `
         <div class="aura-grid aura-view-enter">
+          <div class="aura-card hero-accent span-12">
+            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+              <div>
+                <div style="font-size:18px; font-weight:700;">Workstation & Agentes Pareados</div>
+                <div class="aura-sub" style="margin-top:3px;">Telemetria contínua via HTTPS estrito (Root CA privada) · Modo read-only protegido</div>
+              </div>
+              <button type="button" class="aura-btn primary" id="ws-open-gaming" style="min-height:36px; font-size:12px;">Abrir Cockpit Gamer</button>
+            </div>
+          </div>
+
           ${devices.length > 0 ? devices.map(d => {
             const on = d.status === 'ONLINE';
+            const hbTs = d.lastHeartbeatAt || d.lastSeen || null;
             return `
               <div class="aura-card elevated span-6">
                 <div class="aura-card-head">
                   <span class="aura-card-title">${icon('workstation', 16)} ${esc(d.name || d.id)}</span>
                   <span class="aura-pill ${on ? 'jade' : 'crimson'}">${esc(d.status || 'OFFLINE')}</span>
                 </div>
-                <div class="aura-kpi-sm">${esc(gam.gpu?.model || d.platform || 'Windows 11')}</div>
-                <div class="aura-sub aura-mono" style="margin-top:6px;">
-                  CPU ${gam.cpu?.usagePct != null ? `${gam.cpu.usagePct}%` : 'N/D'} · GPU ${gam.gpu?.tempC != null ? `${gam.gpu.tempC}°C` : 'N/D'} · RAM ${gam.ram?.usagePct != null ? `${gam.ram.usagePct}%` : 'N/D'}
+                <div class="aura-kpi-sm">${esc(gpu.model || d.platform || 'Windows 11')}</div>
+                <div class="aura-sub" style="margin-top:4px;">${esc((cpu.model || '').trim() || d.arch || 'x64')} · ${ram.totalGb != null ? `${ram.totalGb} GB RAM` : 'RAM N/D'}</div>
+                <div class="aura-list" style="margin-top:12px;">
+                  <div class="aura-list-row"><span>Identificador</span><span class="aura-mono">${esc(d.id)}</span></div>
+                  <div class="aura-list-row"><span>Último Heartbeat</span><span class="aura-mono" id="ws-hb-${esc(d.id)}">${hbTs ? `${new Date(hbTs).toLocaleTimeString('pt-BR')} (${LivingInterfaceEngine.formatAge(hbTs)})` : 'N/D'}</span></div>
+                  <div class="aura-list-row"><span>Política</span><span class="aura-pill amber">READ-ONLY</span></div>
                 </div>
-                <div class="aura-sub" style="margin-top:10px;">Último heartbeat: ${esc(d.lastSeen ? new Date(d.lastSeen).toLocaleString('pt-BR') : 'N/D')} · Modo read-only ativo</div>
               </div>
             `;
-          }).join('') : `<div class="aura-card span-12"><div class="aura-sub">Nenhuma workstation pareada.</div></div>`}
+          }).join('') : `<div class="aura-card span-6"><div class="aura-sub">Nenhuma workstation pareada.</div></div>`}
+
+          <div class="aura-card elevated span-6">
+            <div class="aura-card-head">
+              <span class="aura-card-title">${icon('activity', 16)} Sensores Reais em Tempo Real</span>
+              ${sourcePill(gam?.connected ? 'LIVE_AGENT' : 'UNAVAILABLE')}
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; align-items:center;">
+              <div id="ws-gauge-cpu" class="aura-gauge-box" style="height:126px;"></div>
+              <div id="ws-gauge-gpu" class="aura-gauge-box" style="height:126px;"></div>
+            </div>
+            <div class="aura-sub aura-mono" style="text-align:center; margin-top:6px;">
+              GPU Temp: ${gpu.tempC != null ? `${gpu.tempC}°C` : 'N/D'} · RAM: ${ram.usagePct != null ? `${ram.usagePct}%` : 'N/D'} · VRAM: ${gpu.vramUsedGb != null ? `${gpu.vramUsedGb}/${gpu.vramTotalGb} GB` : 'N/D'}
+            </div>
+          </div>
         </div>
       `;
+
+      charts.mount('ws-cpu', stage.querySelector('#ws-gauge-cpu'), charts.buildRadialGaugeOption({ value: cpu.usagePct, color: PALETTE.glacier, label: 'CPU', warnAt: 80, critAt: 92 }));
+      charts.mount('ws-gpu', stage.querySelector('#ws-gauge-gpu'), charts.buildRadialGaugeOption({ value: gpu.usagePct, color: PALETTE.orchid, label: 'GPU', warnAt: 85, critAt: 96 }));
+      stage.querySelector('#ws-open-gaming')?.addEventListener('click', () => app.navigate('gaming'));
+    },
+    updateInPlace: async (stage, { api, charts, signal }) => {
+      try {
+        const gam = await api.get('/gaming', { signal });
+        charts.mount('ws-cpu', stage.querySelector('#ws-gauge-cpu'), charts.buildRadialGaugeOption({ value: gam?.cpu?.usagePct, color: PALETTE.glacier, label: 'CPU', warnAt: 80, critAt: 92 }));
+        charts.mount('ws-gpu', stage.querySelector('#ws-gauge-gpu'), charts.buildRadialGaugeOption({ value: gam?.gpu?.usagePct, color: PALETTE.orchid, label: 'GPU', warnAt: 85, critAt: 96 }));
+      } catch {}
     }
   },
 
   // ==========================================================================
-  // 11. STREAMING CENTER
+  // 11. STREAMING CENTER (Fixed Contract: reads s.obs.* + Studio shortcut)
   // ==========================================================================
   streaming: {
     title: 'Streaming Center',
-    render: async (stage, { api }) => {
+    render: async (stage, { api, app }) => {
       let s = {};
       try { s = await api.get('/streaming') || {}; } catch {}
-      const on = Boolean(s.connected || s.obsConnected);
+      const obs = s.obs || {};
+      const on = Boolean(obs.configured && obs.status === 'CONNECTED');
       stage.innerHTML = `
         <div class="aura-grid aura-view-enter">
-          <div class="aura-card elevated span-4"><div class="aura-card-head"><span class="aura-card-title">${icon('streaming', 16)} OBS Studio</span>${sourcePill(on ? 'LIVE_API' : 'UNAVAILABLE')}</div><div class="aura-kpi-sm">${on ? (s.streaming ? 'AO VIVO' : 'STANDBY') : 'Não Configurado'}</div><div class="aura-sub">OBS WebSocket ausente no PC-LUAN</div></div>
-          <div class="aura-card span-4"><div class="aura-card-head"><span class="aura-card-title">Cena Ativa</span></div><div class="aura-kpi-sm">${esc(s.currentScene ?? 'N/D')}</div><div class="aura-sub">Gravação: ${s.recording != null ? (s.recording ? 'ATIVA' : 'INATIVA') : 'N/D'}</div></div>
-          <div class="aura-card span-4"><div class="aura-card-head"><span class="aura-card-title">Política de Controle</span><span class="aura-pill amber">READ-ONLY</span></div><div class="aura-kpi-sm">Bloqueado</div><div class="aura-sub">Sem execução remota em produção</div></div>
+          <div class="aura-card hero-accent span-12">
+            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+              <div>
+                <div style="font-size:18px; font-weight:700;">OBS Studio WebSocket v5 & Mídia</div>
+                <div class="aura-sub" style="margin-top:3px;">${on ? 'Conectado ao OBS WebSocket v5 em modo supervisão.' : 'OBS Studio não instalado ou WebSocket v5 não vinculado ainda.'}</div>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center;">
+                ${sourcePill(on ? 'LIVE_API' : 'UNAVAILABLE')}
+                ${app.currentUser?.role === 'ADMIN' ? `<button type="button" class="aura-btn primary" id="stream-open-studio" style="min-height:36px; font-size:12px;">Configurar OBS no Studio</button>` : ''}
+              </div>
+            </div>
+          </div>
+          <div class="aura-card elevated span-4"><div class="aura-card-head"><span class="aura-card-title">${icon('streaming', 16)} OBS Studio</span>${sourcePill(on ? 'LIVE_API' : 'UNAVAILABLE')}</div><div class="aura-kpi-sm">${on ? (obs.isStreaming ? 'AO VIVO' : 'STANDBY') : 'Não Configurado'}</div><div class="aura-sub">${esc(obs.error || 'Aguardando WebSocket v5')}</div></div>
+          <div class="aura-card span-4"><div class="aura-card-head"><span class="aura-card-title">Cena Ativa</span></div><div class="aura-kpi-sm">${esc(obs.activeScene ?? 'N/D')}</div><div class="aura-sub">Gravação: ${on ? (obs.isRecording ? 'ATIVA' : 'INATIVA') : 'N/D'}</div></div>
+          <div class="aura-card span-4"><div class="aura-card-head"><span class="aura-card-title">Política de Controle</span><span class="aura-pill amber">READ-ONLY</span></div><div class="aura-kpi-sm">Bloqueado</div><div class="aura-sub">Ações remotas exigem desbloqueio explícito</div></div>
         </div>
       `;
+      stage.querySelector('#stream-open-studio')?.addEventListener('click', () => app.navigate('settings'));
     }
   },
 
@@ -994,16 +1327,16 @@ export const AuraViews = {
               <span class="aura-card-title">${icon('deck', 16)} Superfície Tátil de Comandos</span>
               <span class="aura-pill amber">READ-ONLY ATIVO (HTTP 403)</span>
             </div>
-            <div style="display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:12px;">
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:12px;">
               ${actions.map(a => `
-                <button type="button" class="aura-card interactive" data-deck-key="${esc(a.key)}" style="align-items:flex-start; text-align:left; min-height:92px;">
+                <button type="button" class="aura-card interactive" data-deck-key="${esc(a.key)}" style="align-items:flex-start; text-align:left; min-height:102px;">
                   <div class="aura-sub">${esc(a.desc)}</div>
                   <div style="font-size:15px; font-weight:700; margin-top:6px;">${esc(a.label)}</div>
                   <div class="aura-sub" style="margin-top:auto; font-size:11px; color:var(--aura-amber);">Bloqueado em Read-Only</div>
                 </button>
               `).join('')}
             </div>
-            <div id="deck-feedback" class="aura-sub" style="margin-top:12px;"></div>
+            <div id="deck-feedback" class="aura-sub" style="margin-top:12px; color:var(--aura-amber);"></div>
           </div>
         </div>
       `;
@@ -1011,7 +1344,7 @@ export const AuraViews = {
         btn.addEventListener('click', async () => {
           const r = await api.executeAction(btn.dataset.deckKey, {});
           const fb = stage.querySelector('#deck-feedback');
-          if (fb) fb.textContent = r?.error || 'Ação não autorizada em modo read-only.';
+          if (fb) fb.textContent = r?.error || 'Ação bloqueada pela política read-only de produção (HTTP 403).';
         });
       });
     }
@@ -1030,10 +1363,13 @@ export const AuraViews = {
       } catch {}
       stage.innerHTML = `
         <div class="aura-grid aura-view-enter">
+          <div class="aura-card elevated span-4"><div class="aura-card-head"><span class="aura-card-title">Regras Ativas</span></div><div class="aura-kpi">${rules.filter(r => r.enabled).length}</div><div class="aura-sub">Persistidas em PostgreSQL 16</div></div>
+          <div class="aura-card span-4"><div class="aura-card-head"><span class="aura-card-title">Circuit Breaker</span><span class="aura-pill jade">ARMADO</span></div><div class="aura-kpi-sm" style="color:var(--aura-jade);">CLOSED</div><div class="aura-sub">Proteção contra loops e flapping</div></div>
+          <div class="aura-card span-4"><div class="aura-card-head"><span class="aura-card-title">Aprovação Humana</span><span class="aura-pill amber">OBRIGATÓRIA</span></div><div class="aura-kpi-sm">Read-Only</div><div class="aura-sub">Zero execuções destrutivas autônomas</div></div>
           <div class="aura-card span-12">
             <div class="aura-card-head"><span class="aura-card-title">${icon('automation', 16)} Regras Persistidas em PostgreSQL</span><span class="aura-pill glacier">${rules.length} regra(s)</span></div>
             ${rules.length > 0 ? `<div class="aura-list">${rules.map(r => `<div class="aura-list-row"><span style="font-weight:600;">${esc(r.name || r.id)}</span><span class="aura-pill ${r.enabled ? 'jade' : 'muted'}">${r.enabled ? 'ATIVA' : 'INATIVA'}</span></div>`).join('')}</div>`
-            : `<div class="aura-sub" style="padding:18px; text-align:center;">Nenhuma automação cadastrada em PostgreSQL.</div>`}
+            : `<div class="aura-sub" style="padding:24px; text-align:center;">Nenhuma regra de automação cadastrada em PostgreSQL. Regras configuradas via API ficam registradas e auditadas aqui.</div>`}
           </div>
         </div>
       `;
@@ -1041,7 +1377,7 @@ export const AuraViews = {
   },
 
   // ==========================================================================
-  // 14. INCIDENT CENTER (Interactive Filters + Real Ack/Resolve)
+  // 14. INCIDENT CENTER (Interactive Filters + Real Ack/Resolve + In-Place Update)
   // ==========================================================================
   incidents: {
     title: 'Central de Incidentes',
@@ -1052,33 +1388,48 @@ export const AuraViews = {
         const res = await api.get('/incidents');
         if (res) { incidents = Array.isArray(res.incidents) ? res.incidents : []; stats = res.stats || {}; }
       } catch {}
-      const open = incidents.filter(i => i.status !== 'RESOLVED');
-      const p1 = open.filter(i => i.severity === 'P1_CRITICAL').length;
-      const mttr = stats.mttrMinutes != null ? `${stats.mttrMinutes} min` : (stats.avgMttrMinutes != null ? `${stats.avgMttrMinutes} min` : 'N/D');
+      let incFilter = app.viewState?.incFilter || 'OPEN'; // OPEN | ALL | RESOLVED
 
-      stage.innerHTML = `
-        <div class="aura-grid aura-view-enter">
-          <div class="aura-card elevated span-4"><div class="aura-card-head"><span class="aura-card-title">Críticos (P1)</span></div><div class="aura-kpi" style="color:${p1 === 0 ? 'var(--aura-jade)' : 'var(--aura-crimson)'};">${p1}</div><div class="aura-sub">Indisponibilidades reais</div></div>
-          <div class="aura-card span-4"><div class="aura-card-head"><span class="aura-card-title">Abertos (P1–P4)</span></div><div class="aura-kpi">${open.length}</div><div class="aura-sub">Deduplicados por origem</div></div>
-          <div class="aura-card span-4"><div class="aura-card-head"><span class="aura-card-title">MTTR & SLA</span></div><div class="aura-kpi-sm">${esc(mttr)}</div><div class="aura-sub">SLA: ${stats.slaCompliance != null ? `${stats.slaCompliance}%` : 'N/D'}</div></div>
+      const paint = () => {
+        app.viewState.incFilter = incFilter;
+        const open = incidents.filter(i => i.status !== 'RESOLVED');
+        const resolved = incidents.filter(i => i.status === 'RESOLVED');
+        const shown = incFilter === 'OPEN' ? open : (incFilter === 'RESOLVED' ? resolved : incidents);
+        const p1 = open.filter(i => i.severity === 'P1_CRITICAL').length;
+        const mttr = stats.mttrMinutes != null ? `${stats.mttrMinutes} min` : (stats.avgMttrMinutes != null ? `${stats.avgMttrMinutes} min` : 'N/D');
 
-          <div class="aura-card span-12">
-            <div class="aura-card-head"><span class="aura-card-title">${icon('incidents', 16)} Fila de Incidentes PostgreSQL</span><span class="aura-pill ${open.length === 0 ? 'jade' : 'crimson'}">${open.length} Abertos</span></div>
-            ${open.length > 0 ? `<div class="aura-list">${open.map(i => `
-              <div class="aura-list-row">
-                <div><div style="font-weight:600;">${esc(i.title)}</div><div class="aura-sub aura-mono">${esc(i.severity)} · ${esc(i.source)}</div></div>
-                <div style="display:flex; gap:8px;">
-                  <button type="button" class="aura-btn" data-ack="${esc(i.id)}" style="min-height:36px;">Reconhecer</button>
-                  <button type="button" class="aura-btn primary" data-res="${esc(i.id)}" style="min-height:36px;">Resolver</button>
+        stage.innerHTML = `
+          <div class="aura-grid aura-view-enter">
+            <div class="aura-card elevated span-4"><div class="aura-card-head"><span class="aura-card-title">Críticos (P1)</span></div><div class="aura-kpi" style="color:${p1 === 0 ? 'var(--aura-jade)' : 'var(--aura-crimson)'};">${p1}</div><div class="aura-sub">Indisponibilidades reais</div></div>
+            <div class="aura-card span-4"><div class="aura-card-head"><span class="aura-card-title">Abertos (P1–P4)</span></div><div class="aura-kpi">${open.length}</div><div class="aura-sub">Deduplicados por origem</div></div>
+            <div class="aura-card span-4"><div class="aura-card-head"><span class="aura-card-title">MTTR & SLA</span></div><div class="aura-kpi-sm">${esc(mttr)}</div><div class="aura-sub">SLA: ${stats.slaCompliance != null ? `${stats.slaCompliance}%` : 'N/D'}</div></div>
+
+            <div class="aura-card span-12">
+              <div class="aura-card-head" style="flex-wrap:wrap;">
+                <span class="aura-card-title">${icon('incidents', 16)} Fila de Incidentes PostgreSQL</span>
+                <div class="aura-segmented" id="inc-filter-seg">
+                  <button type="button" class="aura-seg-btn ${incFilter === 'OPEN' ? 'active' : ''}" data-if="OPEN">Abertos (${open.length})</button>
+                  <button type="button" class="aura-seg-btn ${incFilter === 'RESOLVED' ? 'active' : ''}" data-if="RESOLVED">Resolvidos (${resolved.length})</button>
+                  <button type="button" class="aura-seg-btn ${incFilter === 'ALL' ? 'active' : ''}" data-if="ALL">Todos (${incidents.length})</button>
                 </div>
               </div>
-            `).join('')}</div>` : `<div class="aura-sub" style="padding:20px; text-align:center;">Nenhum incidente aberto. Monitoramento contínuo de 30s ativo.</div>`}
+              ${shown.length > 0 ? `<div class="aura-list">${shown.map(i => `
+                <div class="aura-list-row">
+                  <div><div style="font-weight:600;">${esc(i.title)}</div><div class="aura-sub aura-mono">${esc(i.severity)} · ${esc(i.source)} · ${esc(i.status)}</div></div>
+                  <div style="display:flex; gap:8px;">
+                    ${i.status !== 'RESOLVED' ? `<button type="button" class="aura-btn" data-ack="${esc(i.id)}" style="min-height:36px;">Reconhecer</button><button type="button" class="aura-btn primary" data-res="${esc(i.id)}" style="min-height:36px;">Resolver</button>` : `<span class="aura-pill jade">RESOLVED</span>`}
+                  </div>
+                </div>
+              `).join('')}</div>` : `<div class="aura-sub" style="padding:24px; text-align:center;">Nenhum incidente nesta categoria. Monitoramento contínuo de 30s ativo.</div>`}
+            </div>
           </div>
-        </div>
-      `;
+        `;
 
-      stage.querySelectorAll('[data-ack]').forEach(b => b.addEventListener('click', async () => { await api.post(`/incidents/${encodeURIComponent(b.dataset.ack)}/ack`, {}); app.navigate('incidents'); }));
-      stage.querySelectorAll('[data-res]').forEach(b => b.addEventListener('click', async () => { await api.post(`/incidents/${encodeURIComponent(b.dataset.res)}/resolve`, { notes: 'Resolvido via NEXUS AURA' }); app.navigate('incidents'); }));
+        stage.querySelectorAll('#inc-filter-seg .aura-seg-btn').forEach(b => b.addEventListener('click', () => { incFilter = b.dataset.if; paint(); }));
+        stage.querySelectorAll('[data-ack]').forEach(b => b.addEventListener('click', async () => { await api.post(`/incidents/${encodeURIComponent(b.dataset.ack)}/ack`, {}); app.navigate('incidents'); }));
+        stage.querySelectorAll('[data-res]').forEach(b => b.addEventListener('click', async () => { await api.post(`/incidents/${encodeURIComponent(b.dataset.res)}/resolve`, { notes: 'Resolvido via NEXUS AURA' }); app.navigate('incidents'); }));
+      };
+      paint();
     }
   },
 
@@ -1091,40 +1442,77 @@ export const AuraViews = {
       const notes = (() => { try { return localStorage.getItem('nexus_scratchpad') || ''; } catch { return ''; } })();
       stage.innerHTML = `
         <div class="aura-grid aura-view-enter">
+          <div class="aura-card hero-accent span-12">
+            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+              <div>
+                <div class="aura-hero-greeting" style="font-size:22px;">${greetingPt()}</div>
+                <div class="aura-sub" style="margin-top:3px;">${datePt()} · Bloco de notas local e conectores pessoais</div>
+              </div>
+              <span class="aura-pill glacier" id="notes-save-pill">Salvo localmente</span>
+            </div>
+          </div>
           <div class="aura-card span-6"><div class="aura-card-head"><span class="aura-card-title">Ambiente Físico</span><span class="aura-pill muted">UNAVAILABLE</span></div><div class="aura-kpi-sm">N/D</div><div class="aura-sub">Nenhum sensor ambiental IoT pareado</div></div>
           <div class="aura-card span-6"><div class="aura-card-head"><span class="aura-card-title">Agenda Externa</span><span class="aura-pill muted">UNAVAILABLE</span></div><div class="aura-kpi-sm">N/D</div><div class="aura-sub">Conector de calendário não vinculado</div></div>
           <div class="aura-card span-12">
             <div class="aura-card-head"><span class="aura-card-title">${icon('personal', 16)} Notas Rápidas (Autosave Local)</span></div>
-            <textarea id="aura-notes" style="width:100%; height:150px; background:rgba(9,12,22,0.55); border:1px solid var(--aura-border); border-radius:14px; color:var(--aura-pearl); padding:14px; font-family:var(--font-family); font-size:14px; resize:none; outline:none;" placeholder="Toque para registrar notas rápidas...">${esc(notes)}</textarea>
+            <textarea id="aura-notes" style="width:100%; height:190px; background:rgba(9,12,22,0.55); border:1px solid var(--aura-border); border-radius:14px; color:var(--aura-pearl); padding:14px; font-family:var(--font-family); font-size:14px; resize:none; outline:none;" placeholder="Toque para registrar notas rápidas...">${esc(notes)}</textarea>
           </div>
         </div>
       `;
-      stage.querySelector('#aura-notes')?.addEventListener('input', e => { try { localStorage.setItem('nexus_scratchpad', e.target.value); } catch {} });
+      stage.querySelector('#aura-notes')?.addEventListener('input', e => {
+        try { localStorage.setItem('nexus_scratchpad', e.target.value); } catch {}
+        const pill = stage.querySelector('#notes-save-pill');
+        if (pill) pill.textContent = `Salvo às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
+      });
     }
   },
 
   // ==========================================================================
-  // 16. STUDIO & SETTINGS — Performance Profile, Ambient Mode, Density & Session
+  // 16. STUDIO & LIVING INTERFACE — Performance, Motion Intensity, Idle Experience & Rotation
   // ==========================================================================
   studio: {
-    title: 'Estúdio & Personalização',
+    title: 'Estúdio & Living Interface',
     render: async (stage, { app }) => {
-      const ambientPrefs = app.ambient.prefs;
+      const lp = app.living.prefs;
       const curPerf = app.perfProfile;
       const curCompact = document.body.classList.contains('aura-compact');
+      const favCandidates = ['executive', 'infrastructure', 'gaming', 'applications', 'noc', 'soc'];
 
       stage.innerHTML = `
         <div class="aura-grid aura-view-enter">
+          <div class="aura-card hero-accent span-12">
+            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+              <div>
+                <div style="font-size:18px; font-weight:700;">Living Interface Engine · Movimento, Performance & Estado Ocioso</div>
+                <div class="aura-sub" style="margin-top:3px;">Pausa automaticamente quando a aba fica oculta, durante formulários/modais, ou com <code>prefers-reduced-motion</code>.</div>
+              </div>
+              <div style="display:flex; gap:8px;">
+                <button type="button" class="aura-btn primary" id="btn-launch-ambient">${icon('ambient', 16)} Abrir Display Ambiente</button>
+                <button type="button" class="aura-btn" id="btn-reset-prefs">Restaurar Padrão</button>
+              </div>
+            </div>
+          </div>
+
           <div class="aura-card elevated span-6">
             <div class="aura-card-head"><span class="aura-card-title">${icon('studio', 16)} Perfil de Performance (iPad A9)</span><span class="aura-pill glacier">${esc(curPerf.toUpperCase())}</span></div>
-            <div class="aura-sub" style="margin-bottom:12px;">BALANCED é o padrão recomendado para o iPad 5ª Geração (2 GB RAM).</div>
+            <div class="aura-sub" style="margin-bottom:10px;">BALANCED é o padrão recomendado para operação 24/7 no iPad 5ª Geração (2 GB RAM).</div>
             <div class="aura-segmented" id="perf-picker">
               <button type="button" class="aura-seg-btn ${curPerf === 'high' ? 'active' : ''}" data-perf="high">HIGH</button>
               <button type="button" class="aura-seg-btn ${curPerf === 'balanced' ? 'active' : ''}" data-perf="balanced">BALANCED</button>
               <button type="button" class="aura-seg-btn ${curPerf === 'eco' ? 'active' : ''}" data-perf="eco">ECO</button>
             </div>
-            <div style="margin-top:16px; display:flex; align-items:center; justify-content:space-between;">
-              <span class="aura-sub">Densidade visual</span>
+
+            <div style="margin-top:16px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+              <span class="aura-sub">Intensidade de Movimento</span>
+              <div class="aura-segmented" id="motion-picker">
+                <button type="button" class="aura-seg-btn ${lp.motionIntensity === 'living' ? 'active' : ''}" data-mot="living">Viva</button>
+                <button type="button" class="aura-seg-btn ${lp.motionIntensity === 'calm' ? 'active' : ''}" data-mot="calm">Calma</button>
+                <button type="button" class="aura-seg-btn ${lp.motionIntensity === 'minimal' ? 'active' : ''}" data-mot="minimal">Mínima</button>
+              </div>
+            </div>
+
+            <div style="margin-top:14px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+              <span class="aura-sub">Densidade Visual</span>
               <div class="aura-segmented" id="density-picker">
                 <button type="button" class="aura-seg-btn ${!curCompact ? 'active' : ''}" data-d="comfortable">Confortável</button>
                 <button type="button" class="aura-seg-btn ${curCompact ? 'active' : ''}" data-d="compact">Compacta</button>
@@ -1133,25 +1521,93 @@ export const AuraViews = {
           </div>
 
           <div class="aura-card elevated span-6">
-            <div class="aura-card-head"><span class="aura-card-title">${icon('ambient', 16)} Modo Ambiente & Rotação</span><span class="aura-pill ${ambientPrefs.autoRotate ? 'jade' : 'muted'}">${ambientPrefs.autoRotate ? `${ambientPrefs.rotateSeconds}s` : 'Manual'}</span></div>
-            <div class="aura-sub" style="margin-bottom:12px;">Rotação automática pausa imediatamente ao tocar na tela.</div>
-            <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
-              <button type="button" class="aura-btn primary" id="btn-launch-ambient">${icon('ambient', 16)} Abrir Display Ambiente</button>
-              <button type="button" class="aura-btn" id="btn-toggle-rotate">${ambientPrefs.autoRotate ? 'Pausar Rotação' : 'Ativar Rotação (45s)'}</button>
-              <button type="button" class="aura-btn" id="btn-reset-prefs">Restaurar Padrão</button>
+            <div class="aura-card-head"><span class="aura-card-title">${icon('ambient', 16)} Experiência Ociosa (Sem Interação)</span><span class="aura-pill ${lp.idleEnabled ? 'jade' : 'muted'}">${lp.idleEnabled ? `${lp.idleTimeoutSec}s` : 'Desativada'}</span></div>
+            <div class="aura-list">
+              <div class="aura-list-row">
+                <span>Ativar modo ocioso automático</span>
+                <button type="button" class="aura-btn ${lp.idleEnabled ? 'primary' : ''}" id="btn-toggle-idle" style="min-height:34px; padding:0 12px; font-size:12px;">${lp.idleEnabled ? 'Ativo' : 'Desativado'}</button>
+              </div>
+              <div class="aura-list-row" style="flex-wrap:wrap;">
+                <span>Tempo de inatividade</span>
+                <div class="aura-segmented" id="idle-timeout-picker">
+                  <button type="button" class="aura-seg-btn ${lp.idleTimeoutSec === 30 ? 'active' : ''}" data-sec="30">30s</button>
+                  <button type="button" class="aura-seg-btn ${lp.idleTimeoutSec === 60 ? 'active' : ''}" data-sec="60">60s</button>
+                  <button type="button" class="aura-seg-btn ${lp.idleTimeoutSec === 120 ? 'active' : ''}" data-sec="120">120s</button>
+                </div>
+              </div>
+              <div class="aura-list-row" style="flex-wrap:wrap;">
+                <span>Ação ao ficar ocioso</span>
+                <div class="aura-segmented" id="idle-action-picker">
+                  <button type="button" class="aura-seg-btn ${lp.idleAction === 'ambient' ? 'active' : ''}" data-act="ambient">Relógio Ambiente</button>
+                  <button type="button" class="aura-seg-btn ${lp.idleAction === 'rotate' ? 'active' : ''}" data-act="rotate">Rotacionar</button>
+                  <button type="button" class="aura-seg-btn ${lp.idleAction === 'home' ? 'active' : ''}" data-act="home">Overview</button>
+                </div>
+              </div>
+              <div class="aura-list-row">
+                <span>Privacidade financeira automática no estado ocioso</span>
+                <button type="button" class="aura-btn ${lp.idlePrivacyMask ? 'primary' : ''}" id="btn-toggle-idle-mask" style="min-height:34px; padding:0 12px; font-size:12px;">${lp.idlePrivacyMask ? 'Protegido' : 'Desligado'}</button>
+              </div>
             </div>
+          </div>
+
+          <div class="aura-card span-12">
+            <div class="aura-card-head">
+              <span class="aura-card-title">${icon('overview', 16)} Rotação de Módulos Favoritos & Horário Noturno</span>
+              <span class="aura-pill ${lp.autoRotate ? 'jade' : 'muted'}">${lp.autoRotate ? `A cada ${lp.rotateSeconds}s` : 'Rotação Manual'}</span>
+            </div>
+            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-bottom:14px;">
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                ${favCandidates.map(k => {
+                  const active = (lp.favoriteModules || []).includes(k);
+                  const cat = MODULE_CATALOG.find(m => m.key === k);
+                  return `<button type="button" class="aura-btn ${active ? 'primary' : ''}" data-fav-mod="${k}" style="min-height:36px; padding:0 12px; font-size:12px;">${esc(cat?.label || k)}</button>`;
+                }).join('')}
+              </div>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <button type="button" class="aura-btn ${lp.autoRotate ? 'primary' : ''}" id="btn-toggle-rotate" style="min-height:36px; font-size:12px;">${lp.autoRotate ? 'Pausar Rotação' : 'Ativar Rotação'}</button>
+                <div class="aura-segmented" id="rot-sec-picker">
+                  <button type="button" class="aura-seg-btn ${lp.rotateSeconds === 30 ? 'active' : ''}" data-rsec="30">30s</button>
+                  <button type="button" class="aura-seg-btn ${lp.rotateSeconds === 45 ? 'active' : ''}" data-rsec="45">45s</button>
+                  <button type="button" class="aura-seg-btn ${lp.rotateSeconds === 60 ? 'active' : ''}" data-rsec="60">60s</button>
+                </div>
+              </div>
+            </div>
+            <div class="aura-sub">Modo noturno programado: ${lp.nightStartHour}h–${lp.nightEndHour}h · Tocar em qualquer ponto da tela pausa imediatamente a rotação. Formulários, modais e Integration Studio nunca são interrompidos.</div>
           </div>
         </div>
       `;
 
       stage.querySelectorAll('#perf-picker .aura-seg-btn').forEach(b => b.addEventListener('click', () => { app.setPerfProfile(b.dataset.perf); app.navigate('studio'); }));
+      stage.querySelectorAll('#motion-picker .aura-seg-btn').forEach(b => b.addEventListener('click', () => { app.living.savePrefs({ motionIntensity: b.dataset.mot }); app.navigate('studio'); }));
       stage.querySelectorAll('#density-picker .aura-seg-btn').forEach(b => b.addEventListener('click', () => { app.setDensity(b.dataset.d); app.navigate('studio'); }));
+      stage.querySelector('#btn-toggle-idle')?.addEventListener('click', () => { app.living.savePrefs({ idleEnabled: !lp.idleEnabled }); app.navigate('studio'); });
+      stage.querySelector('#btn-toggle-idle-mask')?.addEventListener('click', () => { app.living.savePrefs({ idlePrivacyMask: !lp.idlePrivacyMask }); app.navigate('studio'); });
+      stage.querySelectorAll('#idle-timeout-picker .aura-seg-btn').forEach(b => b.addEventListener('click', () => { app.living.savePrefs({ idleTimeoutSec: Number(b.dataset.sec) }); app.navigate('studio'); }));
+      stage.querySelectorAll('#idle-action-picker .aura-seg-btn').forEach(b => b.addEventListener('click', () => { app.living.savePrefs({ idleAction: b.dataset.act }); app.navigate('studio'); }));
+      stage.querySelectorAll('#rot-sec-picker .aura-seg-btn').forEach(b => b.addEventListener('click', () => { app.living.savePrefs({ rotateSeconds: Number(b.dataset.rsec) }); app.navigate('studio'); }));
+      stage.querySelectorAll('[data-fav-mod]').forEach(b => b.addEventListener('click', () => {
+        const mod = b.dataset.favMod;
+        const cur = new Set(lp.favoriteModules || []);
+        if (cur.has(mod) && cur.size > 1) cur.delete(mod);
+        else cur.add(mod);
+        app.living.savePrefs({ favoriteModules: [...cur] });
+        app.navigate('studio');
+      }));
       stage.querySelector('#btn-launch-ambient')?.addEventListener('click', () => app.ambient.open());
-      stage.querySelector('#btn-toggle-rotate')?.addEventListener('click', () => { app.ambient.savePrefs({ autoRotate: !ambientPrefs.autoRotate }); app.navigate('studio'); });
+      stage.querySelector('#btn-toggle-rotate')?.addEventListener('click', () => { app.living.savePrefs({ autoRotate: !lp.autoRotate }); app.navigate('studio'); });
       stage.querySelector('#btn-reset-prefs')?.addEventListener('click', () => {
         app.setPerfProfile('balanced');
         app.setDensity('comfortable');
-        app.ambient.savePrefs({ autoRotate: false, rotateSeconds: 45 });
+        app.living.savePrefs({
+          motionIntensity: 'living',
+          idleEnabled: true,
+          idleTimeoutSec: 60,
+          idleAction: 'ambient',
+          autoRotate: false,
+          rotateSeconds: 45,
+          idlePrivacyMask: true,
+          favoriteModules: ['executive', 'infrastructure', 'gaming', 'applications']
+        });
         app.navigate('studio');
       });
     }

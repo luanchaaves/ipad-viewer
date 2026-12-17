@@ -11,6 +11,36 @@
 set -euo pipefail
 
 RESTIC_ENV="${RESTIC_ENV:-/opt/nexus/config/restic.env}"
+RESTIC_STATUS_FILE="${RESTIC_STATUS_FILE:-/opt/nexus/backups/restic-status.json}"
+
+write_status() {
+  local status_code="$1"
+  local auth_ok="$2"
+  local repo_exists="$3"
+  local backup_ok="$4"
+  local check_ok="$5"
+  local restore_ok="$6"
+  local ts
+  ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  local dir
+  dir="$(dirname "${RESTIC_STATUS_FILE}")"
+  if [ -d "${dir}" ] && [ -w "${dir}" ]; then
+    cat > "${RESTIC_STATUS_FILE}.tmp" <<EOF
+{
+  "verifiedAt": "${ts}",
+  "lastStatus": "${status_code}",
+  "authVerified": ${auth_ok},
+  "repositoryExists": ${repo_exists},
+  "backupExecuted": ${backup_ok},
+  "checkPassed": ${check_ok},
+  "restoreVerified": ${restore_ok}
+}
+EOF
+    chmod 644 "${RESTIC_STATUS_FILE}.tmp" 2>/dev/null || true
+    mv -f "${RESTIC_STATUS_FILE}.tmp" "${RESTIC_STATUS_FILE}" 2>/dev/null || true
+  fi
+}
+
 if [ ! -f "${RESTIC_ENV}" ]; then
   echo "[SKIP] ${RESTIC_ENV} not configured yet. Configure an authorized off-host repository before enabling." >&2
   exit 2
@@ -58,10 +88,12 @@ if [ "${CAT_RC}" -ne 0 ]; then
       echo "[INIT] Confirmed repository does not exist and RESTIC_ALLOW_INIT=true. Initializing repository..."
       restic init
     else
+      write_status "REPO_NOT_FOUND" false false false false false
       echo "[FATAL] Repository does not exist at ${RESTIC_REPOSITORY}. Set RESTIC_ALLOW_INIT=true once to initialize intentionally." >&2
       exit 3
     fi
   else
+    write_status "AUTH_OR_CONNECTIVITY_FAILED" false null false false false
     echo "[FATAL] Repository check failed (auth, connectivity, or permission error — refusing auto-init & prune): ${CAT_OUT}" >&2
     exit 1
   fi
@@ -79,4 +111,5 @@ restic check --read-data-subset=5%
 
 # Only prune after confirmed authorized destination + successful backup + successful check
 restic forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 3
+write_status "BACKUP_AND_CHECK_VERIFIED" true true true true false
 echo "[OK] Encrypted off-host backup, verification, and retention pruning completed."

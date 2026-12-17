@@ -97,12 +97,15 @@ body.aura-compact {
   --pad-card: 14px;
 }
 
-/* Night Mode Dimming for 24/7 Desk Operation */
+/* Night Mode Dimming for 24/7 Desk Operation (Smooth Day/Night Transition) */
+body {
+  transition: filter 600ms var(--ease-out-expo);
+}
 body.kiosk-night-mode {
   filter: brightness(0.76) saturate(0.92);
 }
 
-/* Performance Profiles */
+/* Performance Profiles & Motion Intensity Controls */
 body[data-perf="eco"] .aura-backdrop,
 body[data-perf="eco"] .aura-dock,
 body[data-perf="eco"] .aura-sheet {
@@ -112,6 +115,28 @@ body[data-perf="eco"] .aura-sheet {
 body[data-perf="eco"] {
   --dur-view: 120ms;
   --dur-sheet: 160ms;
+}
+body[data-perf="eco"] .aura-atmosphere,
+body[data-motion="minimal"] .aura-atmosphere,
+body.aura-motion-paused .aura-atmosphere::before,
+body.aura-motion-paused .aura-atmosphere::after,
+body[data-perf="eco"] .aura-logo-mark,
+body[data-motion="minimal"] .aura-logo-mark,
+body.aura-motion-paused .aura-logo-mark {
+  animation-play-state: paused !important;
+}
+body[data-perf="eco"] .aura-atmosphere,
+body[data-motion="minimal"] .aura-atmosphere {
+  opacity: 0.35;
+}
+body[data-motion="calm"] .aura-atmosphere::before,
+body[data-motion="calm"] .aura-atmosphere::after {
+  animation-duration: 84s;
+  opacity: 0.65;
+}
+body[data-perf="high"] .aura-atmosphere::before,
+body[data-perf="high"] .aura-atmosphere::after {
+  opacity: 1;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -138,7 +163,7 @@ html, body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Subtle static atmospheric background (GPU-light, zero continuous animation) */
+/* Living Interface Engine: Atmospheric Shell + Slow GPU-Composited Orbs (48s / 68s cycles) */
 .aura-shell {
   position: relative;
   display: flex;
@@ -147,10 +172,57 @@ html, body {
   height: 100%;
   padding-top: env(safe-area-inset-top, 0px);
   padding-bottom: env(safe-area-inset-bottom, 0px);
-  background:
-    radial-gradient(ellipse 60% 45% at 15% 0%, rgba(128, 117, 245, 0.13), transparent 70%),
-    radial-gradient(ellipse 55% 40% at 88% 8%, rgba(67, 201, 239, 0.11), transparent 70%),
-    var(--aura-obsidian);
+  background: var(--aura-obsidian);
+  isolation: isolate;
+}
+
+.aura-atmosphere {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+  transition: opacity 700ms ease;
+}
+.aura-atmosphere::before,
+.aura-atmosphere::after {
+  content: '';
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+.aura-atmosphere::before {
+  width: 68vw;
+  height: 58vh;
+  top: -18vh;
+  left: -10vw;
+  background: radial-gradient(circle, rgba(128, 117, 245, 0.16) 0%, rgba(128, 117, 245, 0.04) 48%, transparent 72%);
+  animation: auraDriftA 52s ease-in-out infinite alternate;
+}
+.aura-atmosphere::after {
+  width: 64vw;
+  height: 56vh;
+  bottom: -16vh;
+  right: -12vw;
+  background: radial-gradient(circle, rgba(67, 201, 239, 0.14) 0%, rgba(69, 212, 164, 0.04) 46%, transparent 72%);
+  animation: auraDriftB 68s ease-in-out infinite alternate;
+}
+
+@keyframes auraDriftA {
+  0%   { transform: translate3d(0, 0, 0) scale(1); opacity: 0.78; }
+  50%  { transform: translate3d(7vw, 4vh, 0) scale(1.08); opacity: 1; }
+  100% { transform: translate3d(3vw, 8vh, 0) scale(0.96); opacity: 0.84; }
+}
+@keyframes auraDriftB {
+  0%   { transform: translate3d(0, 0, 0) scale(1); opacity: 0.74; }
+  50%  { transform: translate3d(-6vw, -5vh, 0) scale(1.07); opacity: 0.96; }
+  100% { transform: translate3d(-2vw, -9vh, 0) scale(0.95); opacity: 0.8; }
+}
+
+.aura-topbar, .aura-stage {
+  position: relative;
+  z-index: 2;
 }
 
 /* ============================================================================
@@ -187,6 +259,13 @@ html, body {
   font-size: 14px;
   letter-spacing: -0.04em;
   flex-shrink: 0;
+  box-shadow: 0 0 18px rgba(128, 117, 245, 0.28);
+  animation: auraMarkBreathe 32s ease-in-out infinite;
+}
+
+@keyframes auraMarkBreathe {
+  0%, 100% { box-shadow: 0 0 14px rgba(128, 117, 245, 0.24); }
+  50%      { box-shadow: 0 0 24px rgba(67, 201, 239, 0.42); }
 }
 
 .aura-brand-title {
@@ -277,6 +356,10 @@ html, body {
   -webkit-overflow-scrolling: touch;
   padding: 6px 22px calc(var(--dock-height) + 26px) 22px;
   will-change: opacity, transform;
+  transition: opacity 220ms var(--ease-out-expo), transform 220ms var(--ease-out-expo);
+}
+.aura-stage.aura-stage-loading {
+  opacity: 0.72;
 }
 
 .aura-stage::-webkit-scrollbar { width: 5px; }
@@ -288,8 +371,77 @@ html, body {
 }
 
 @keyframes auraViewIn {
-  from { opacity: 0; transform: translateY(10px); }
-  to   { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; transform: translate3d(0, 10px, 0); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+/* Staggered Editorial Card Reveal (subtle, calm, never replays on in-place telemetry ticks) */
+.aura-view-enter > .aura-card,
+.aura-view-enter > .span-5 > .aura-card {
+  animation: auraCardReveal 340ms var(--ease-out-expo) both;
+}
+.aura-view-enter > :nth-child(2) { animation-delay: 28ms; }
+.aura-view-enter > :nth-child(3) { animation-delay: 56ms; }
+.aura-view-enter > :nth-child(4) { animation-delay: 84ms; }
+.aura-view-enter > :nth-child(5) { animation-delay: 112ms; }
+.aura-view-enter > :nth-child(6) { animation-delay: 140ms; }
+@keyframes auraCardReveal {
+  from { opacity: 0; transform: translate3d(0, 8px, 0); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+/* Living Motion Micro-Effects (Ambient Sheen, Minute Flip, Real-Data Pulse, Gaming Halo, NOC Links) */
+.aura-card {
+  position: relative;
+  overflow: hidden;
+}
+.aura-sheen-sweep::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(112deg, transparent 30%, rgba(244, 246, 255, 0.045) 50%, transparent 70%);
+  transform: translateX(-100%);
+  animation: auraSheen 2400ms var(--ease-out-expo) forwards;
+}
+@keyframes auraSheen {
+  to { transform: translateX(120%); }
+}
+
+.aura-clock-flip {
+  animation: auraClockTick 420ms var(--ease-out-expo);
+}
+@keyframes auraClockTick {
+  0%   { opacity: 0.45; transform: translateY(-4px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+.aura-data-pulse {
+  animation: auraDataPulse 900ms var(--ease-out-expo);
+}
+@keyframes auraDataPulse {
+  0%   { box-shadow: 0 0 0 0 rgba(67, 201, 239, 0.32), var(--aura-shadow-card); }
+  100% { box-shadow: 0 0 0 10px rgba(67, 201, 239, 0), var(--aura-shadow-card); }
+}
+
+.gaming-active-hero {
+  border-color: rgba(69, 212, 164, 0.38) !important;
+  background: linear-gradient(135deg, rgba(69, 212, 164, 0.16) 0%, rgba(67, 201, 239, 0.10) 52%, var(--aura-surface-1) 100%) !important;
+}
+
+.noc-link-active {
+  stroke-dasharray: 8 6;
+  animation: nocFlow 2.6s linear infinite;
+}
+@keyframes nocFlow {
+  to { stroke-dashoffset: -28; }
+}
+
+.aura-dock-btn svg {
+  transition: transform 200ms var(--ease-spring);
+}
+.aura-dock-btn.active svg {
+  transform: scale(1.1);
 }
 
 /* ============================================================================
@@ -869,8 +1021,36 @@ html, body {
 }
 
 /* ============================================================================
-   RESPONSIVE IPAD PORTRAIT (768x1024) & MOBILE BREAKPOINTS (ZERO OVERFLOW)
+   ADAPTIVE DESKTOP, ULTRAWIDE & IPAD PORTRAIT BREAKPOINTS (ZERO OVERFLOW)
    ============================================================================ */
+@media (min-width: 1440px) {
+  :root {
+    --gap: 16px;
+    --pad-card: 18px;
+  }
+  .aura-grid {
+    max-width: 1760px;
+  }
+  .aura-topbar { padding: 0 32px; }
+  .aura-stage { padding: 10px 32px calc(var(--dock-height) + 30px) 32px; }
+  .aura-chart-hero { min-height: 280px !important; }
+  .aura-chart-lg { height: 260px !important; }
+  .aura-gauge-box { height: 156px !important; }
+}
+
+@media (min-width: 2100px) {
+  :root {
+    --gap: 20px;
+    --pad-card: 22px;
+  }
+  .aura-grid {
+    max-width: 2280px;
+  }
+  .aura-chart-hero { min-height: 360px !important; }
+  .aura-chart-lg { height: 320px !important; }
+  .aura-gauge-box { height: 176px !important; }
+}
+
 @media (max-width: 900px) {
   .aura-topbar { padding: 0 16px; }
   .aura-stage { padding: 6px 16px calc(var(--dock-height) + 26px) 16px; }

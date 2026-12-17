@@ -16,8 +16,11 @@
   <!-- NEXUS AURA Design System (100% Local Self-Hosted Assets) -->
   <link rel="stylesheet" href="/css/aura.css" />
 </head>
-<body data-perf="balanced">
+<body data-perf="balanced" data-motion="living">
   <div class="aura-shell" id="nexus-app">
+    <!-- Living Interface Engine: GPU-composited slow atmospheric layer (paused when hidden/eco/reduced-motion) -->
+    <div class="aura-atmosphere" aria-hidden="true"></div>
+
     <!-- Minimal Calm Top Bar (No Duplicate Clock, Zero Emojis) -->
     <header class="aura-topbar">
       <div class="aura-brand-group">

@@ -6,6 +6,7 @@ import { StreamClient } from './stream.js';
 import { KioskManager } from './kiosk.js';
 import { AuraChartManager } from './aura/charts.js';
 import { AmbientDisplayController } from './aura/ambient.js';
+import { LivingInterfaceEngine } from './aura/living-engine.js';
 import { AuraViews, MODULE_CATALOG } from './aura/views.js';
 import { icon } from './aura/icons.js';
 
@@ -18,6 +19,10 @@ class NexusAuraApp {
     this.refreshTimer = null;
     this.clockTimer = null;
     this.gamingPollTimer = null;
+    this._navSeq = 0;
+    this._navController = null;
+    this._inPlaceBusy = false;
+    this.viewState = {}; // Persistent per-view filter/range/mode state across updates
     this.perfProfile = this._loadPref('nexus_aura_perf', 'balanced');
     this.density = this._loadPref('nexus_aura_density', 'comfortable');
 
@@ -29,6 +34,7 @@ class NexusAuraApp {
 
     this.charts = new AuraChartManager();
     this.stream = new StreamClient('/api/v1/stream');
+    this.living = new LivingInterfaceEngine({ app: this });
     this.kiosk = new KioskManager({
       onLockChange: () => {},
       onMaskChange: (masked) => this._updateMaskIcon(masked),
@@ -36,8 +42,8 @@ class NexusAuraApp {
     });
 
     this.api = {
-      get: async (endpoint) => {
-        const res = await fetch(`/api/v1${endpoint}`, { credentials: 'same-origin' });
+      get: async (endpoint, { signal } = {}) => {
+        const res = await fetch(`/api/v1${endpoint}`, { credentials: 'same-origin', signal });
         if (res.status === 401) {
           this.handleSessionExpired();
           throw new Error('HTTP 401');
@@ -85,7 +91,7 @@ class NexusAuraApp {
       api: this.api,
       charts: this.charts,
       onNavigate: (viewKey) => this.navigate(viewKey),
-      onExit: () => this.navigate(this.currentViewKey, { silent: true })
+      onExit: () => this.refreshCurrentViewInPlace()
     });
   }
 
@@ -98,6 +104,7 @@ class NexusAuraApp {
     this.perfProfile = profile;
     document.body.dataset.perf = profile;
     try { localStorage.setItem('nexus_aura_perf', profile); } catch {}
+    this.living?.applyMotionAttributes();
   }
 
   setDensity(density) {
@@ -116,11 +123,7 @@ class NexusAuraApp {
     this._setupClock();
     this._setupServiceWorker();
     this.kiosk.init();
-
-    // Pause ambient module auto-rotation upon user touch/pointer interaction
-    ['pointerdown', 'keydown'].forEach(evt => {
-      window.addEventListener(evt, () => this.ambient.pauseRotationOnInteraction(), { passive: true });
-    });
+    this.living.init();
 
     // Keyboard shortcut Ctrl+K / Cmd+K for Command Palette, Escape to close modals
     window.addEventListener('keydown', (e) => {
@@ -144,11 +147,11 @@ class NexusAuraApp {
 
     this.stream.onAuthRequired = () => this.handleSessionExpired();
 
+    // Strictly separate SSE telemetry arrival from full navigation — updates active view IN PLACE
+    // preserving scroll, filters, ECharts instances, tooltips, and open Detail Sheets!
     this.stream.on('telemetry_tick', () => {
       if (this.currentUser && !this.kiosk.isLocked && !this.ambient.active && !document.hidden) {
-        if (this.currentViewKey === 'executive' || this.currentViewKey === 'infrastructure') {
-          this.navigate(this.currentViewKey, { silent: true });
-        }
+        this.refreshCurrentViewInPlace();
       }
     });
 
@@ -313,7 +316,7 @@ class NexusAuraApp {
     const tick = () => {
       const heroClock = document.getElementById('aura-hero-clock');
       if (heroClock) {
-        heroClock.textContent = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+        this.living.updateClockElement(heroClock, new Date());
       }
     };
     this.clockTimer = setInterval(tick, 1000);
@@ -365,16 +368,50 @@ class NexusAuraApp {
     this.kiosk.showLockScreen({ reason: 'Sessão encerrada com segurança.' });
   }
 
-  async navigate(viewKey, { silent = false } = {}) {
+  async refreshCurrentViewInPlace() {
+    if (this._inPlaceBusy) return;
+    const view = AuraViews[this.currentViewKey];
+    const stage = document.getElementById('nexus-stage');
+    if (!view || !stage || typeof view.updateInPlace !== 'function') return;
+
+    this._inPlaceBusy = true;
+    const expectedView = this.currentViewKey;
+    try {
+      await view.updateInPlace(stage, {
+        api: this.api,
+        charts: this.charts,
+        kiosk: this.kiosk,
+        app: this,
+        living: this.living,
+        signal: this._navController?.signal
+      });
+    } catch (err) {
+      if (err?.name !== 'AbortError' && err?.message !== 'HTTP 401') {
+        // Silent resilience on transient tick failure — keep previous real values + freshness age
+      }
+    } finally {
+      if (this.currentViewKey === expectedView) {
+        this._inPlaceBusy = false;
+      } else {
+        this._inPlaceBusy = false;
+      }
+    }
+  }
+
+  async navigate(viewKey) {
     const view = AuraViews[viewKey] || AuraViews.executive;
     const resolvedKey = AuraViews[viewKey] ? viewKey : 'executive';
-    const isSameView = this.currentViewKey === resolvedKey;
+
+    // Cancel any obsolete in-flight requests from rapid previous navigation (zero race conditions!)
+    if (this._navController) {
+      try { this._navController.abort(); } catch {}
+    }
+    this._navController = new AbortController();
+    const signal = this._navController.signal;
+    const seq = ++this._navSeq;
+
     this.currentViewKey = resolvedKey;
 
-    // Dispose old chart instances on view switch so memory stays flat across 50+ transitions
-    if (!isSameView || !silent) {
-      this.charts.disposeAll();
-    }
     if (this.gamingPollTimer) { clearInterval(this.gamingPollTimer); this.gamingPollTimer = null; }
 
     document.querySelectorAll('#aura-dock .aura-dock-btn[data-view]').forEach(btn => {
@@ -396,24 +433,69 @@ class NexusAuraApp {
 
     const stage = document.getElementById('nexus-stage');
     if (!stage) return;
-    if (!silent) {
+
+    // Keep previous rendered view visible (gentle dim) instead of wiping to an empty loading screen
+    const hasExistingContent = stage.children.length > 0 && !stage.textContent.includes('Inicializando NEXUS AURA');
+    if (hasExistingContent) {
+      stage.classList.add('aura-stage-loading');
+    } else {
       stage.innerHTML = `<div style="display:flex; align-items:center; justify-content:center; height:60%; color:var(--aura-muted); font-size:13px;">Carregando ${view.title}...</div>`;
     }
 
-    try {
-      await view.render(stage, { api: this.api, charts: this.charts, kiosk: this.kiosk, app: this });
+    // Scoped API helper that binds the navigation AbortSignal automatically
+    const scopedApi = {
+      ...this.api,
+      get: (endpoint, opts = {}) => this.api.get(endpoint, { ...opts, signal: opts.signal || signal })
+    };
 
-      // Live incremental refresh every 4s on Cockpit Gamer (updates ECharts in place without restarting entry animations)
+    try {
+      // Render off-screen in a detached container if the view supports pre-fetching, OR dispose right before paint
+      // Here we dispose previous view charts right before mounting the new view after data resolves cleanly
+      const mountStage = document.createElement('div');
+      await view.render(mountStage, {
+        api: scopedApi,
+        charts: this.charts,
+        kiosk: this.kiosk,
+        app: this,
+        living: this.living,
+        signal
+      });
+
+      // Discard stale navigation if user already clicked another tab while awaiting
+      if (seq !== this._navSeq || signal.aborted) {
+        return;
+      }
+
+      // Now cleanly swap DOM & transfer rendered view with zero blank flash!
+      const pending = [...this.charts._pendingMounts];
+      this.charts.disposeAll();
+      this.charts._pendingMounts = pending;
+      stage.innerHTML = '';
+      while (mountStage.firstChild) {
+        stage.appendChild(mountStage.firstChild);
+      }
+      stage.classList.remove('aura-stage-loading');
+      stage.scrollTop = 0;
+
+      // Flush ECharts mounts onto live connected DOM with exact pixel dimensions
+      this.charts.flushPendingMounts();
+
+      // Mount ECharts directly onto the live visible DOM so dimensions are 100% accurate
+      if (typeof view.afterMount === 'function') {
+        await view.afterMount(stage, { api: scopedApi, charts: this.charts, kiosk: this.kiosk, app: this, living: this.living, signal });
+      }
+
+      // Live incremental refresh every 4s on Cockpit Gamer (updates ECharts & KPIs in place)
       if (resolvedKey === 'gaming') {
         this.gamingPollTimer = setInterval(() => {
           if (!document.hidden && this.currentViewKey === 'gaming' && this.currentUser && !this.kiosk.isLocked) {
-            if (typeof view.updateInPlace === 'function') {
-              view.updateInPlace(stage, { api: this.api, charts: this.charts }).catch(() => {});
-            }
+            this.refreshCurrentViewInPlace();
           }
         }, 4000);
       }
     } catch (err) {
+      if (err?.name === 'AbortError' || seq !== this._navSeq) return;
+      stage.classList.remove('aura-stage-loading');
       if (err.message !== 'HTTP 401') {
         stage.innerHTML = `<div class="aura-card" style="max-width:520px; margin:40px auto;"><div style="font-weight:700; color:var(--aura-crimson);">Erro ao carregar ${view.title}</div><div class="aura-sub" style="margin-top:6px;">${err.message}</div></div>`;
       }
