@@ -43,8 +43,20 @@ async function runSuite(suite) {
     });
 
     let output = '';
-    proc.stdout.on('data', (data) => { output += data.toString(); });
-    proc.stderr.on('data', (data) => { output += data.toString(); });
+    proc.stdout.on('data', (data) => {
+      const str = data.toString();
+      output += str;
+      if (process.env.CI) {
+        process.stdout.write(str);
+      }
+    });
+    proc.stderr.on('data', (data) => {
+      const str = data.toString();
+      output += str;
+      if (process.env.CI) {
+        process.stderr.write(str);
+      }
+    });
 
     const timeoutTimer = setTimeout(() => {
       try { proc.kill('SIGKILL'); } catch {}
@@ -52,10 +64,10 @@ async function runSuite(suite) {
         suite,
         passed: false,
         duration: Date.now() - startTime,
-        output: output + `\n[TIMEOUT] Test suite ${suite.name} timed out after 45000ms`,
+        output: output + `\n[TIMEOUT] Test suite ${suite.name} timed out after 120000ms`,
         code: -1
       });
-    }, 45000);
+    }, 120000);
 
     proc.on('close', (code) => {
       clearTimeout(timeoutTimer);

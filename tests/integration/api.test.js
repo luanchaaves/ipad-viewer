@@ -25,6 +25,7 @@ test.before(async () => {
 });
 
 test.after(async () => {
+  if (server.closeAllConnections) server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));
   if (db.close) await db.close();
   try {
