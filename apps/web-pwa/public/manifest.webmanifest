@@ -1,12 +1,12 @@
 {
-  "name": "NEXUS Personal Command Center",
+  "name": "NEXUS AURA — Ambient Command Center",
   "short_name": "NEXUS",
-  "description": "24/7 Operations, NOC, SOC, Observability & Automation Platform",
+  "description": "Ambient Intelligence Display & Personal Command Center for iPadOS 16",
   "start_url": "/",
   "display": "standalone",
-  "orientation": "landscape",
-  "background_color": "#0a0d14",
-  "theme_color": "#0a0d14",
+  "orientation": "any",
+  "background_color": "#090C16",
+  "theme_color": "#090C16",
   "icons": [
     {
       "src": "/icon.svg",

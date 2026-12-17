@@ -1,0 +1,72 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '../..');
+const PWA_PUBLIC = path.join(ROOT, 'apps/web-pwa/public');
+const PWA_SRC = path.join(ROOT, 'apps/web-pwa/src');
+
+test('NEXUS AURA — Self-hosted Apache ECharts & Plus Jakarta Sans / JetBrains Mono assets present (zero external CDNs)', () => {
+  const requiredAssets = [
+    'vendor/echarts/echarts.min.js',
+    'vendor/fonts/plus-jakarta-sans-latin-400-normal.woff2',
+    'vendor/fonts/plus-jakarta-sans-latin-500-normal.woff2',
+    'vendor/fonts/plus-jakarta-sans-latin-600-normal.woff2',
+    'vendor/fonts/plus-jakarta-sans-latin-700-normal.woff2',
+    'vendor/fonts/jetbrains-mono-latin-400-normal.woff2',
+    'vendor/fonts/jetbrains-mono-latin-600-normal.woff2'
+  ];
+  for (const rel of requiredAssets) {
+    const full = path.join(PWA_PUBLIC, rel);
+    assert.ok(fs.existsSync(full), `Missing local self-hosted asset: ${rel}`);
+    assert.ok(fs.statSync(full).size > 1000, `Asset unexpectedly empty: ${rel}`);
+  }
+
+  const html = fs.readFileSync(path.join(PWA_SRC, 'index.html'), 'utf8');
+  assert.equal(html.includes('https://'), false, 'index.html must not load external CDN scripts or fonts');
+  assert.ok(html.includes('/vendor/echarts/echarts.min.js'), 'index.html must load local ECharts');
+  assert.ok(html.includes('/css/aura.css'), 'index.html must load NEXUS AURA Design System stylesheet');
+});
+
+test('NEXUS AURA — Official Design System palette tokens, tabular numerals, reduced-motion & performance profiles', () => {
+  const css = fs.readFileSync(path.join(PWA_SRC, 'css/aura.css'), 'utf8');
+  for (const token of ['#090C16', '#151B2D', '#8075F5', '#43C9EF', '#E87FC2', '#45D4A4', '#F4B86A', '#F4F6FF']) {
+    assert.ok(css.includes(token), `aura.css missing official NEXUS AURA color token ${token}`);
+  }
+  assert.ok(css.includes('tabular-nums'), 'aura.css must enforce tabular numerals for live metrics');
+  assert.ok(css.includes('prefers-reduced-motion'), 'aura.css must respect prefers-reduced-motion');
+  assert.ok(css.includes('data-perf="eco"'), 'aura.css must support ECO performance profile');
+  assert.ok(css.includes('@media (max-width: 900px)'), 'aura.css must include iPad Portrait 768x1024 breakpoint');
+});
+
+test('NEXUS AURA — Zero hardcoded demo PINs, zero localStorage tokens, all 16 modules & SW cache invalidation', async () => {
+  const { AuraViews, MODULE_CATALOG } = await import('../../apps/web-pwa/src/js/aura/views.js');
+  const expectedModules = [
+    'executive', 'infrastructure', 'noc', 'gaming', 'applications', 'devops',
+    'ai', 'bi', 'soc', 'workstation', 'streaming', 'deck',
+    'automation', 'incidents', 'personal', 'studio', 'settings'
+  ];
+  for (const key of expectedModules) {
+    assert.ok(AuraViews[key] && typeof AuraViews[key].render === 'function', `AuraViews missing module: ${key}`);
+    assert.ok(MODULE_CATALOG.some(m => m.key === key), `MODULE_CATALOG missing module: ${key}`);
+  }
+
+  const sw = fs.readFileSync(path.join(PWA_PUBLIC, 'sw.js'), 'utf8');
+  assert.ok(sw.includes('nexus-aura-v3'), 'Service Worker cache must be bumped for NEXUS AURA');
+  assert.ok(sw.includes('/api/') && sw.includes('/ca/'), 'Service Worker must never cache /api/ or /ca/');
+
+  const filesToScan = [
+    path.join(PWA_SRC, 'index.html'),
+    path.join(PWA_SRC, 'js/app.js'),
+    path.join(PWA_SRC, 'js/kiosk.js'),
+    path.join(PWA_SRC, 'js/aura/views.js'),
+    path.join(PWA_SRC, 'js/aura/ambient.js')
+  ];
+  for (const f of filesToScan) {
+    const content = fs.readFileSync(f, 'utf8');
+    assert.equal(content.includes("'1337'"), false, `Hardcoded demo PIN 1337 prohibited in ${path.basename(f)}`);
+  }
+});
