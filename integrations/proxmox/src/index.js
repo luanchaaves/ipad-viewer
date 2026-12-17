@@ -19,9 +19,9 @@ function requestJson(urlStr, options = {}) {
       const url = new URL(urlStr);
       const isHttps = url.protocol === 'https:';
       const isLoopback = url.hostname === '127.0.0.1' || url.hostname === 'localhost' || url.hostname === '::1';
-      const isProdMode = process.env.NODE_ENV === 'production' || process.env.NEXUS_MODE === 'PRODUCTION';
-      // Reject insecure HTTP for authenticated integrations (only allow local loopback mock servers outside production)
-      if (!isHttps && !(options.allowInsecureHttp || (isLoopback && !isProdMode))) {
+      const isStrictProd = process.env.NODE_ENV === 'production';
+      // Reject insecure HTTP for authenticated integrations (only allow local loopback test servers outside NODE_ENV=production)
+      if (!isHttps && !(options.allowInsecureHttp || (isLoopback && !isStrictProd))) {
         return resolve({
           ok: false,
           status: 400,
