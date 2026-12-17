@@ -52,6 +52,7 @@ const proxmox = new ProxmoxAdapter({
   token: process.env.PROXMOX_TOKEN,
   tokenId: process.env.PROXMOX_TOKEN_ID,
   tokenSecret: process.env.PROXMOX_TOKEN_SECRET,
+  pinnedFingerprint: process.env.PROXMOX_FINGERPRINT,
   allowInsecureTls: process.env.PROXMOX_INSECURE_TLS === 'true' || process.env.NEXUS_TLS_REJECT_UNAUTHORIZED === 'false'
 });
 const unifi = new UniFiAdapter({
@@ -60,6 +61,7 @@ const unifi = new UniFiAdapter({
   username: process.env.UNIFI_USER,
   password: process.env.UNIFI_PASSWORD,
   site: process.env.UNIFI_SITE || 'default',
+  pinnedFingerprint: process.env.UNIFI_FINGERPRINT,
   allowInsecureTls: process.env.UNIFI_INSECURE_TLS === 'true' || process.env.NEXUS_TLS_REJECT_UNAUTHORIZED === 'false'
 });
 const github = new GitHubAdapter({
@@ -443,30 +445,34 @@ export const server = http.createServer(async (req, res) => {
       if (!requireAuth(ROLES.VIEWER)) return;
 
       const nodes = await proxmox.getNodes();
-      const v1Workloads = await proxmox.getWorkloads('pve-v1');
-      const pve01Workloads = await proxmox.getWorkloads('pve-01');
+      const nodesWithWorkloads = await Promise.all(nodes.map(async (n) => {
+        const workloads = await proxmox.getWorkloads(n.node || n.alias || n.id);
+        return {
+          ...n,
+          workloads
+        };
+      }));
 
       // Baseline reconciliation
       const baseline = loadBaseline();
-      const liveForDrift = [
-        { id: 'node-pve-v1', name: 'pve-v1', workloads: v1Workloads },
-        { id: 'node-pve-01', name: 'pve-01', workloads: pve01Workloads }
-      ];
+      const liveForDrift = nodesWithWorkloads.map(n => ({
+        id: n.id,
+        name: n.node,
+        alias: n.alias,
+        workloads: n.workloads
+      }));
       const drifts = detectDrift(baseline.data, liveForDrift);
       const findings = loadFindings();
       const backups = loadBackups();
 
       return sendJson(res, 200, {
-        nodes: nodes.map(n => ({
-          ...n,
-          workloads: n.node === 'pve-v1' ? v1Workloads : pve01Workloads
-        })),
+        nodes: nodesWithWorkloads,
         drifts,
         findings: findings.data || null,
         backups: backups.data || [],
         telemetrySources: {
-          pveV1: nodes.find(n => n.node === 'pve-v1')?.source || TELEMETRY_SOURCES.UNAVAILABLE,
-          pve01: nodes.find(n => n.node === 'pve-01')?.source || TELEMETRY_SOURCES.UNAVAILABLE,
+          pveV1: nodes.find(n => n.node === 'v1' || n.node === 'pve-v1')?.source || TELEMETRY_SOURCES.UNAVAILABLE,
+          pve01: nodes.find(n => n.node === 'pve01' || n.node === 'pve-01')?.source || TELEMETRY_SOURCES.UNAVAILABLE,
           baseline: TELEMETRY_SOURCES.HISTORICAL
         },
         futureNode: {

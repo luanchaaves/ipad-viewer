@@ -20,7 +20,8 @@ function requestUniFi(urlStr, options = {}) {
       const isHttps = url.protocol === 'https:';
       const client = isHttps ? https : http;
       const timeoutMs = options.timeoutMs || 4000;
-      const rejectUnauthorized = options.rejectUnauthorized !== false;
+      const pinnedFingerprint = options.pinnedFingerprint ? options.pinnedFingerprint.replace(/:/g, '').toUpperCase() : null;
+      const rejectUnauthorized = pinnedFingerprint ? false : (options.rejectUnauthorized !== false);
 
       const req = client.request(urlStr, {
         method: options.method || 'GET',
@@ -28,6 +29,20 @@ function requestUniFi(urlStr, options = {}) {
         timeout: timeoutMs,
         rejectUnauthorized
       }, (res) => {
+        if (isHttps && pinnedFingerprint) {
+          const peerCert = res.socket?.getPeerCertificate();
+          const actualFp = (peerCert?.fingerprint256 || '').replace(/:/g, '').toUpperCase();
+          if (actualFp !== pinnedFingerprint) {
+            res.socket?.destroy();
+            return resolve({
+              ok: false,
+              status: 495,
+              statusText: 'TLS Fingerprint Mismatch',
+              error: `TLS_FINGERPRINT_MISMATCH: expected ${pinnedFingerprint}, received ${actualFp}`
+            });
+          }
+        }
+
         let data = '';
         res.on('data', chunk => { data += chunk; });
         res.on('end', () => {
@@ -53,7 +68,13 @@ function requestUniFi(urlStr, options = {}) {
       });
 
       req.on('error', (err) => {
-        resolve({ ok: false, status: 500, statusText: err.code || 'Network Error', error: err.message });
+        const isFpMismatch = err.message && err.message.includes('TLS_FINGERPRINT_MISMATCH');
+        resolve({
+          ok: false,
+          status: isFpMismatch ? 495 : 500,
+          statusText: isFpMismatch ? 'TLS Fingerprint Mismatch' : (err.code || 'Network Error'),
+          error: err.message
+        });
       });
 
       if (options.body) {
@@ -72,6 +93,7 @@ export class UniFiAdapter {
     username = process.env.UNIFI_USER,
     password = process.env.UNIFI_PASSWORD,
     site = process.env.UNIFI_SITE || 'default',
+    pinnedFingerprint = process.env.UNIFI_FINGERPRINT || null,
     isMock = false,
     timeoutMs = 4000,
     allowInsecureTls = false
@@ -80,6 +102,7 @@ export class UniFiAdapter {
     this.username = username || null;
     this.password = password || null;
     this.site = site;
+    this.pinnedFingerprint = pinnedFingerprint;
     this.isMock = isMock;
     this.timeoutMs = timeoutMs;
     this.allowInsecureTls = allowInsecureTls;
@@ -129,7 +152,8 @@ export class UniFiAdapter {
         remember: true
       },
       timeoutMs: this.timeoutMs,
-      rejectUnauthorized
+      rejectUnauthorized,
+      pinnedFingerprint: this.pinnedFingerprint
     });
 
     // Fallback for UniFi OS (/api/auth/login)
@@ -146,7 +170,8 @@ export class UniFiAdapter {
           remember: true
         },
         timeoutMs: this.timeoutMs,
-        rejectUnauthorized
+        rejectUnauthorized,
+        pinnedFingerprint: this.pinnedFingerprint
       });
     }
 
@@ -187,7 +212,8 @@ export class UniFiAdapter {
         'Accept': 'application/json'
       },
       timeoutMs: this.timeoutMs,
-      rejectUnauthorized
+      rejectUnauthorized,
+      pinnedFingerprint: this.pinnedFingerprint
     });
 
     // Handle session expiration / renewal
@@ -201,7 +227,8 @@ export class UniFiAdapter {
             'Accept': 'application/json'
           },
           timeoutMs: this.timeoutMs,
-          rejectUnauthorized
+          rejectUnauthorized,
+          pinnedFingerprint: this.pinnedFingerprint
         });
       }
     }

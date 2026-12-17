@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
+import https from 'node:https';
 import { TELEMETRY_SOURCES } from '../../packages/contracts/src/index.js';
 import { loadBaseline, sanitizeBaseline, detectDrift } from '../../integrations/infra-reborn/src/index.js';
 import { ProxmoxAdapter } from '../../integrations/proxmox/src/index.js';
@@ -131,4 +133,130 @@ test('UniFiAdapter — Demo Mode Isolation', async () => {
   assert.equal(metrics.source, TELEMETRY_SOURCES.DEMO);
   const devices = await adapter.getDevices();
   assert.ok(devices.every(d => d._isDemo === true && d.source === TELEMETRY_SOURCES.DEMO));
+});
+
+test('ProxmoxAdapter — Dynamic Node Resolution & Workload Snapshots', async () => {
+  const mockServer = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (req.url === '/api2/json/nodes') {
+      res.end(JSON.stringify({ data: [{ node: 'v1', status: 'online', ip: '127.0.0.1' }] }));
+    } else if (req.url === '/api2/json/nodes/v1/status') {
+      res.end(JSON.stringify({ data: { node: 'v1', cpu: 0.16, mem: 14000000000, maxmem: 16000000000, uptime: 98765 } }));
+    } else if (req.url === '/api2/json/nodes/v1/qemu') {
+      res.end(JSON.stringify({ data: [{ vmid: 101, name: 'roboled-vm', status: 'running', cpus: 4, mem: 4000000000, maxmem: 8000000000, uptime: 12345 }] }));
+    } else if (req.url === '/api2/json/nodes/v1/lxc') {
+      res.end(JSON.stringify({ data: [] }));
+    } else if (req.url === '/api2/json/nodes/v1/qemu/101/snapshot') {
+      res.end(JSON.stringify({ data: [{ name: 'snap-live', description: 'Verified state', snaptime: 1700000000, vmstate: 1 }] }));
+    } else {
+      res.end(JSON.stringify({ data: [] }));
+    }
+  });
+
+  await new Promise(r => mockServer.listen(0, '127.0.0.1', r));
+  const port = mockServer.address().port;
+
+  const adapter = new ProxmoxAdapter({
+    nodes: [
+      {
+        name: 'pve-v1', // Baseline alias
+        baseUrl: `http://127.0.0.1:${port}`,
+        tokenId: 'nexus-monitor@pve!nexus-token',
+        tokenSecret: 'mock-secret'
+      }
+    ]
+  });
+
+  // 1. Dynamic node name resolution from /nodes
+  const nodes = await adapter.getNodes();
+  assert.equal(nodes.length, 2);
+  const node1 = nodes.find(n => n.id === 'node-pve-v1');
+  assert.ok(node1);
+  assert.equal(node1.node, 'v1', 'Node name must dynamically resolve to authentic "v1" without presuming alias');
+  assert.equal(node1.alias, 'pve-v1');
+  assert.equal(node1.authStatus, 'AUTHENTICATED');
+  assert.equal(node1.source, TELEMETRY_SOURCES.LIVE_API);
+  assert.equal(node1.cpu, 0.16);
+
+  // 2. Workload collection with resolved node name
+  const workloads = await adapter.getWorkloads('v1');
+  assert.equal(workloads.length, 1);
+  assert.equal(workloads[0].vmid, 101);
+  assert.equal(workloads[0].source, TELEMETRY_SOURCES.LIVE_API);
+
+  // 3. Authentic snapshot collection
+  const snapshots = await adapter.getSnapshots('v1', 101, 'qemu');
+  assert.equal(snapshots.length, 1);
+  assert.equal(snapshots[0].name, 'snap-live');
+  assert.equal(snapshots[0].source, TELEMETRY_SOURCES.LIVE_API);
+
+  await new Promise(r => mockServer.close(r));
+});
+
+test('TLS Certificate Fingerprint Pinning — Strict Verification & Mismatch Rejection', async () => {
+  const pfxBase64 = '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';
+  const authenticFp = 'CF:A0:D3:9F:6E:0D:E8:5B:22:A9:6F:CE:FC:2A:A8:24:96:21:0B:34:72:94:6E:D5:3B:D6:69:64:88:D5:67:A6';
+  const bogusFp = '00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF';
+
+  const httpsServer = https.createServer({
+    pfx: Buffer.from(pfxBase64, 'base64'),
+    passphrase: 'password'
+  }, (req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ data: { status: 'online' } }));
+  });
+
+  await new Promise(r => httpsServer.listen(0, '127.0.0.1', r));
+  const httpsPort = httpsServer.address().port;
+
+  try {
+    // Case 1: Positive match with authentic pinned fingerprint
+    const validAdapter = new ProxmoxAdapter({
+      nodes: [
+        {
+          name: 'v1',
+          baseUrl: `https://127.0.0.1:${httpsPort}`,
+          tokenId: 'nexus-monitor@pve!nexus-token',
+          tokenSecret: 'mock-secret',
+          pinnedFingerprint: authenticFp
+        }
+      ]
+    });
+
+    const validRes = await validAdapter._queryNodeApi(validAdapter.nodes[0], '/version');
+    assert.equal(validRes.ok, true);
+    assert.equal(validRes.status, 200);
+
+    // Case 2: Negative rejection with mismatched fingerprint (MitM or wrong host protection)
+    const untrustedAdapter = new ProxmoxAdapter({
+      nodes: [
+        {
+          name: 'v1',
+          baseUrl: `https://127.0.0.1:${httpsPort}`,
+          tokenId: 'nexus-monitor@pve!nexus-token',
+          tokenSecret: 'mock-secret',
+          pinnedFingerprint: bogusFp
+        }
+      ]
+    });
+
+    const rejectedRes = await untrustedAdapter._queryNodeApi(untrustedAdapter.nodes[0], '/version');
+    assert.equal(rejectedRes.ok, false);
+    assert.equal(rejectedRes.status, 495);
+    assert.ok(rejectedRes.error.includes('TLS_FINGERPRINT_MISMATCH'));
+
+    // Case 3: UniFiAdapter TLS Fingerprint Mismatch Rejection
+    const unifiUntrusted = new UniFiAdapter({
+      controllerUrl: `https://127.0.0.1:${httpsPort}`,
+      username: 'nexus-monitor',
+      password: 'secure-password',
+      pinnedFingerprint: bogusFp
+    });
+
+    const unifiRejected = await unifiUntrusted.login();
+    assert.equal(unifiRejected.ok, false);
+    assert.equal(unifiRejected.status, 495);
+  } finally {
+    await new Promise(r => httpsServer.close(r));
+  }
 });

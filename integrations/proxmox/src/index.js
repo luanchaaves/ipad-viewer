@@ -19,7 +19,8 @@ function requestJson(urlStr, options = {}) {
       const isHttps = url.protocol === 'https:';
       const client = isHttps ? https : http;
       const timeoutMs = options.timeoutMs || 4000;
-      const rejectUnauthorized = options.rejectUnauthorized !== false;
+      const pinnedFingerprint = options.pinnedFingerprint ? options.pinnedFingerprint.replace(/:/g, '').toUpperCase() : null;
+      const rejectUnauthorized = pinnedFingerprint ? false : (options.rejectUnauthorized !== false);
 
       const req = client.request(urlStr, {
         method: options.method || 'GET',
@@ -27,6 +28,20 @@ function requestJson(urlStr, options = {}) {
         timeout: timeoutMs,
         rejectUnauthorized
       }, (res) => {
+        if (isHttps && pinnedFingerprint) {
+          const peerCert = res.socket?.getPeerCertificate();
+          const actualFp = (peerCert?.fingerprint256 || '').replace(/:/g, '').toUpperCase();
+          if (actualFp !== pinnedFingerprint) {
+            res.socket?.destroy();
+            return resolve({
+              ok: false,
+              status: 495,
+              statusText: 'TLS Fingerprint Mismatch',
+              error: `TLS_FINGERPRINT_MISMATCH: expected ${pinnedFingerprint}, received ${actualFp}`
+            });
+          }
+        }
+
         let data = '';
         res.on('data', chunk => { data += chunk; });
         res.on('end', () => {
@@ -51,7 +66,13 @@ function requestJson(urlStr, options = {}) {
       });
 
       req.on('error', (err) => {
-        resolve({ ok: false, status: 500, statusText: err.code || 'Network Error', error: err.message });
+        const isFpMismatch = err.message && err.message.includes('TLS_FINGERPRINT_MISMATCH');
+        resolve({
+          ok: false,
+          status: isFpMismatch ? 495 : 500,
+          statusText: isFpMismatch ? 'TLS Fingerprint Mismatch' : (err.code || 'Network Error'),
+          error: err.message
+        });
       });
 
       if (options.body) {
@@ -71,6 +92,7 @@ export class ProxmoxAdapter {
     token = null,
     tokenId = null,
     tokenSecret = null,
+    pinnedFingerprint = process.env.PROXMOX_FINGERPRINT || null,
     isMock = false,
     timeoutMs = 4000,
     allowInsecureTls = false
@@ -78,12 +100,19 @@ export class ProxmoxAdapter {
     this.isMock = isMock;
     this.timeoutMs = timeoutMs;
     this.allowInsecureTls = allowInsecureTls;
+    this.pinnedFingerprint = pinnedFingerprint;
 
     if (Array.isArray(nodes) && nodes.length > 0) {
-      this.nodes = nodes;
+      this.nodes = nodes.map(n => ({
+        ...n,
+        pinnedFingerprint: n.pinnedFingerprint || this.pinnedFingerprint
+      }));
     } else if (process.env.PROXMOX_NODES) {
       try {
-        this.nodes = JSON.parse(process.env.PROXMOX_NODES);
+        const parsed = JSON.parse(process.env.PROXMOX_NODES);
+        this.nodes = Array.isArray(parsed)
+          ? parsed.map(n => ({ ...n, pinnedFingerprint: n.pinnedFingerprint || this.pinnedFingerprint }))
+          : [];
       } catch {
         this.nodes = [];
       }
@@ -96,7 +125,8 @@ export class ProxmoxAdapter {
           name: 'pve-v1',
           baseUrl: host.replace(/\/+$/, ''),
           tokenId: tId,
-          tokenSecret: tSecret
+          tokenSecret: tSecret,
+          pinnedFingerprint: this.pinnedFingerprint
         }
       ];
     } else {
@@ -123,6 +153,7 @@ export class ProxmoxAdapter {
 
     const url = this._buildApiUrl(nodeConfig.baseUrl, endpoint);
     const rejectUnauthorized = nodeConfig.rejectUnauthorized ?? !this.allowInsecureTls;
+    const pinnedFingerprint = nodeConfig.pinnedFingerprint || this.pinnedFingerprint;
 
     return requestJson(url, {
       method: 'GET',
@@ -131,7 +162,8 @@ export class ProxmoxAdapter {
         'Accept': 'application/json'
       },
       timeoutMs: this.timeoutMs,
-      rejectUnauthorized
+      rejectUnauthorized,
+      pinnedFingerprint
     });
   }
 
@@ -221,8 +253,12 @@ export class ProxmoxAdapter {
       );
 
       // Find configured node credentials if any
-      const configuredNode = this.nodes.find(n => n.name === nodeName) ||
-        (this.nodes.length === 1 && this.nodes[0].name === nodeName ? this.nodes[0] : null);
+      const configuredNode = this.nodes.find(n =>
+        n.name === nodeName ||
+        n.realNode === nodeName ||
+        n.id === bNode.id ||
+        (n.baseUrl && bNode.ip && n.baseUrl.includes(bNode.ip))
+      ) || (this.nodes.length === 1 ? this.nodes[0] : null);
 
       const targetHost = configuredNode?.baseUrl
         ? new URL(configuredNode.baseUrl).hostname
@@ -254,15 +290,35 @@ export class ProxmoxAdapter {
 
       // 2. If node has API token, query authentic live API v2
       let apiResult = null;
+      let discoveredNodeName = configuredNode?.realNode || null;
+
       if (configuredNode && configuredNode.tokenId && configuredNode.tokenSecret) {
-        apiResult = await this._queryNodeApi(configuredNode, `/nodes/${nodeName}/status`);
-        if (!apiResult.ok && apiResult.status === 401) {
-          // Fallback check: cluster nodes endpoint
+        const initialTarget = discoveredNodeName || nodeName;
+        apiResult = await this._queryNodeApi(configuredNode, `/nodes/${initialTarget}/status`);
+
+        const nodeNotFound = (!apiResult.ok && (
+          apiResult.status === 404 ||
+          JSON.stringify(apiResult.data || {}).includes('does not exist')
+        )) || (apiResult.ok && Array.isArray(apiResult.data?.data) && apiResult.data.data.length === 0);
+
+        // If direct query failed because node name is an alias (like 'v1' vs 'pve-v1'), dynamically resolve from /nodes
+        if (nodeNotFound && !discoveredNodeName) {
           const clusterRes = await this._queryNodeApi(configuredNode, '/nodes');
-          if (clusterRes.ok && Array.isArray(clusterRes.data?.data)) {
-            const found = clusterRes.data.data.find(n => n.node === nodeName);
-            if (found) {
-              apiResult = { ok: true, status: 200, data: { data: found } };
+          if (clusterRes.ok && Array.isArray(clusterRes.data?.data) && clusterRes.data.data.length > 0) {
+            const matched = clusterRes.data.data.find(n =>
+              n.node === nodeName ||
+              (targetHost && n.ip === targetHost) ||
+              (nodeName === 'pve-v1' && n.node === 'v1') ||
+              (nodeName === 'pve-01' && (n.node === 'pve01' || n.node === 'pve-01'))
+            ) || clusterRes.data.data[0];
+
+            if (matched?.node) {
+              discoveredNodeName = matched.node;
+              configuredNode.realNode = discoveredNodeName;
+              apiResult = await this._queryNodeApi(configuredNode, `/nodes/${discoveredNodeName}/status`);
+              if (!apiResult.ok && matched.status) {
+                apiResult = { ok: true, status: 200, data: { data: matched } };
+              }
             }
           }
         }
@@ -271,9 +327,11 @@ export class ProxmoxAdapter {
       // Case A: Authenticated Live API Response
       if (apiResult && apiResult.ok && apiResult.data?.data) {
         let liveData = apiResult.data.data;
+        const queryTarget = discoveredNodeName || nodeName;
         if (Array.isArray(liveData)) {
-          liveData = liveData.find(n => n.node === nodeName) || liveData[0] || {};
+          liveData = liveData.find(n => n.node === queryTarget || n.node === nodeName) || liveData[0] || {};
         }
+        const effectiveNodeName = discoveredNodeName || nodeName;
         const cpuFraction = typeof liveData.cpu === 'number' ? liveData.cpu : null;
         const memUsed = liveData.memory?.used ?? liveData.mem ?? null;
         const memTotal = liveData.memory?.total ?? liveData.maxmem ?? (hardwareSpec.ramInstalledMb * 1024 * 1024);
@@ -281,7 +339,8 @@ export class ProxmoxAdapter {
 
         results.push({
           id: bNode.id,
-          node: nodeName,
+          node: effectiveNodeName,
+          alias: effectiveNodeName !== nodeName ? nodeName : undefined,
           role: bNode.role || 'Hypervisor Proxmox VE 8.x',
           ip: targetHost,
           status: liveData.status || 'online',
@@ -444,15 +503,21 @@ export class ProxmoxAdapter {
       ];
     }
 
-    const configuredNode = this.nodes.find(n => n.name === nodeName) ||
-      (this.nodes.length === 1 && this.nodes[0].name === nodeName ? this.nodes[0] : null);
+    const configuredNode = this.nodes.find(n =>
+      n.name === nodeName ||
+      n.realNode === nodeName ||
+      (nodeName === 'pve-v1' && (n.name === 'v1' || n.realNode === 'v1')) ||
+      (nodeName === 'pve-01' && (n.name === 'pve01' || n.realNode === 'pve01'))
+    ) || (this.nodes.length === 1 ? this.nodes[0] : null);
+
+    const actualNode = configuredNode?.realNode || nodeName;
 
     // If configured with API token, attempt authentic QEMU and LXC collection
     if (configuredNode && configuredNode.tokenId && configuredNode.tokenSecret) {
       try {
         const [qemuRes, lxcRes] = await Promise.all([
-          this._queryNodeApi(configuredNode, `/nodes/${nodeName}/qemu`),
-          this._queryNodeApi(configuredNode, `/nodes/${nodeName}/lxc`)
+          this._queryNodeApi(configuredNode, `/nodes/${actualNode}/qemu`),
+          this._queryNodeApi(configuredNode, `/nodes/${actualNode}/lxc`)
         ]);
 
         const workloads = [];
@@ -540,11 +605,17 @@ export class ProxmoxAdapter {
    * Query storage pools for a specific node
    */
   async getStorage(nodeName) {
-    const configuredNode = this.nodes.find(n => n.name === nodeName) ||
-      (this.nodes.length === 1 && this.nodes[0].name === nodeName ? this.nodes[0] : null);
+    const configuredNode = this.nodes.find(n =>
+      n.name === nodeName ||
+      n.realNode === nodeName ||
+      (nodeName === 'pve-v1' && (n.name === 'v1' || n.realNode === 'v1')) ||
+      (nodeName === 'pve-01' && (n.name === 'pve01' || n.realNode === 'pve01'))
+    ) || (this.nodes.length === 1 && this.nodes[0].name === nodeName ? this.nodes[0] : null);
+
+    const actualNode = configuredNode?.realNode || nodeName;
 
     if (configuredNode && configuredNode.tokenId && configuredNode.tokenSecret) {
-      const res = await this._queryNodeApi(configuredNode, `/nodes/${nodeName}/storage`);
+      const res = await this._queryNodeApi(configuredNode, `/nodes/${actualNode}/storage`);
       if (res.ok && Array.isArray(res.data?.data)) {
         return res.data.data.map(s => ({
           storage: s.storage,
@@ -571,5 +642,34 @@ export class ProxmoxAdapter {
         source: TELEMETRY_SOURCES.HISTORICAL
       }
     ];
+  }
+
+  /**
+   * Query authentic snapshots for a specific workload (VM or LXC)
+   */
+  async getSnapshots(nodeName, vmid, type = 'qemu') {
+    const configuredNode = this.nodes.find(n =>
+      n.name === nodeName ||
+      n.realNode === nodeName ||
+      (nodeName === 'pve-v1' && (n.name === 'v1' || n.realNode === 'v1')) ||
+      (nodeName === 'pve-01' && (n.name === 'pve01' || n.realNode === 'pve01'))
+    ) || (this.nodes.length === 1 ? this.nodes[0] : null);
+
+    const actualNode = configuredNode?.realNode || nodeName;
+
+    if (configuredNode && configuredNode.tokenId && configuredNode.tokenSecret) {
+      const res = await this._queryNodeApi(configuredNode, `/nodes/${actualNode}/${type}/${vmid}/snapshot`);
+      if (res.ok && Array.isArray(res.data?.data)) {
+        return res.data.data.map(s => ({
+          name: s.name,
+          description: s.description || null,
+          snaptime: s.snaptime || null,
+          vmstate: Boolean(s.vmstate),
+          source: TELEMETRY_SOURCES.LIVE_API
+        }));
+      }
+    }
+
+    return [];
   }
 }
