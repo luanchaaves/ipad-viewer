@@ -129,3 +129,49 @@ test('Database & Repository Layer — Backup & Restoration', () => {
     fs.unlinkSync(backupPath);
   } catch {}
 });
+
+test('Database & Repository Layer — PostgreSQL 16 DDL Dump & Transaction Validation', async () => {
+  const db = new NexusDatabase({ storagePath: tempDbPath });
+  db.incidents.create({ title: 'Test Alert', severity: 'P2_HIGH', source: 'pve01' });
+  db.auditLogs.append({ actor: 'admin', action: 'TEST_ACTION', resource: 'infra' });
+  db.automations.createRule({ name: 'Nightly Backup', actionKey: 'BACKUP_SYNC' });
+
+  const dumpSql = db.exportPostgresDump();
+  assert.ok(dumpSql.includes('BEGIN;'), 'Dump must contain BEGIN transaction boundary');
+  assert.ok(dumpSql.includes('COMMIT;'), 'Dump must contain COMMIT transaction boundary');
+
+  const expectedTables = [
+    'nexus_meta',
+    'nexus_users',
+    'nexus_sessions',
+    'nexus_devices',
+    'nexus_dashboards',
+    'nexus_settings',
+    'nexus_incidents',
+    'nexus_audit_logs',
+    'nexus_automations',
+    'nexus_time_series'
+  ];
+
+  for (const table of expectedTables) {
+    assert.ok(dumpSql.includes(`CREATE TABLE IF NOT EXISTS ${table}`), `Dump must contain DDL for table ${table}`);
+  }
+
+  assert.ok(dumpSql.includes('INSERT INTO nexus_incidents'));
+  assert.ok(dumpSql.includes('INSERT INTO nexus_audit_logs'));
+  assert.ok(dumpSql.includes('INSERT INTO nexus_automations'));
+
+  // Test backup and restore validation
+  const pgBackupPath = path.join(os.tmpdir(), `nexus-test-pg-backup-${Date.now()}.sql`);
+  const pgBackupRes = db.backupPostgres(pgBackupPath);
+  assert.equal(pgBackupRes.success, true);
+  assert.equal(pgBackupRes.format, 'postgresql_16_sql');
+
+  const restoreRes = await db.restorePostgres(pgBackupPath);
+  assert.equal(restoreRes.success, true);
+
+  try {
+    fs.unlinkSync(tempDbPath);
+    fs.unlinkSync(pgBackupPath);
+  } catch {}
+});

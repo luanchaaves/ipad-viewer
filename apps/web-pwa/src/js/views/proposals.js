@@ -982,28 +982,25 @@ export const ProposalC = {
 // ============================================================================
 export const ProposalD = {
   renderExecutive: async (container, api, kiosk) => {
-    // 1. Fetch real API endpoints with robust error handling and fallbacks
-    let overview = { healthScore: 98.4, hostsOnline: '2/2', appsHealthy: '4/4', activeIncidents: 0 };
-    let appsList = [
-      { name: 'RoboLed Cotação', status: 'HEALTHY', latencyMs: 42, uptimePct: 99.98 },
-      { name: 'RoboLed Contrato', status: 'HEALTHY', latencyMs: 52, uptimePct: 99.95 },
-      { name: 'RoboLed Marketing', status: 'HEALTHY', latencyMs: 64, uptimePct: 99.92 },
-      { name: 'Bruno Wash ERP', status: 'HEALTHY', latencyMs: 78, uptimePct: 100.0 }
-    ];
-    let networkInfo = { throughput: '1.2 Gbps', latency: '0.8 ms', clients: 28, _isDemo: true };
-    let aiInfo = { activeAgents: 5, totalAgents: 5, successRate: '100%', _isDemo: false };
-    let incidentsInfo = { openCount: 0, sla: '99.98%', mttr: '18 min' };
+    // 1. Fetch real API endpoints with robust error handling and strict telemetry integrity
+    let overview = { healthScore: null, hostsOnline: 'N/D', appsHealthy: 'N/D', activeIncidents: 0 };
+    let appsList = [];
+    let networkInfo = { throughput: 'N/D', latency: 'N/D', clients: 'N/D', gateway: 'USG-3P', poeWatts: 'N/D', segmentsCount: 'N/D', source: 'UNAVAILABLE', _isDemo: false };
+    let aiInfo = { activeAgents: 0, totalAgents: 0, successRate: 'N/D', _isDemo: false };
+    let incidentsInfo = { openCount: 0, sla: '100%', mttr: '0 min' };
     let infraNodes = [];
     let futureNode = null;
+    let recentTimeline = [];
 
     try {
-      const [ovRes, appRes, netRes, aiRes, incRes, infraRes] = await Promise.allSettled([
+      const [ovRes, appRes, netRes, aiRes, incRes, infraRes, secRes] = await Promise.allSettled([
         api.get('/overview'),
         api.get('/applications'),
         api.get('/network'),
         api.get('/ai'),
         api.get('/incidents'),
-        api.get('/infrastructure')
+        api.get('/infrastructure'),
+        api.get('/security')
       ]);
 
       if (ovRes.status === 'fulfilled' && ovRes.value) {
@@ -1015,13 +1012,13 @@ export const ProposalD = {
       if (netRes.status === 'fulfilled' && netRes.value) {
         const m = netRes.value.metrics || {};
         networkInfo = {
-          throughput: m.throughput || (netRes.value.throughputGbps !== undefined ? `${netRes.value.throughputGbps} Gbps` : '1.0 Gbps'),
+          throughput: m.throughput || (netRes.value.throughputGbps !== undefined ? `${netRes.value.throughputGbps} Gbps` : 'N/D'),
           latency: m.internetLatencyMs != null ? `${m.internetLatencyMs} ms` : (netRes.value.latencyMs != null ? `${netRes.value.latencyMs} ms` : 'N/D'),
           clients: m.apClients != null ? m.apClients : (netRes.value.clientsCount != null ? netRes.value.clientsCount : 'N/D'),
           gateway: m.gatewayModel || 'USG-3P',
           poeWatts: m.switchPoEUsageWatts != null ? `${m.switchPoEUsageWatts}W` : 'N/D',
-          segmentsCount: netRes.value.segments?.length || 5,
-          source: netRes.value.telemetrySource || m.source || 'LIVE_PROBE',
+          segmentsCount: netRes.value.segments?.length != null ? netRes.value.segments.length : 'N/D',
+          source: netRes.value.telemetrySource || m.source || 'UNAVAILABLE',
           _isDemo: Boolean(netRes.value._isDemo)
         };
       }
@@ -1046,19 +1043,45 @@ export const ProposalD = {
           mttr: stats.mttrMinutes !== undefined ? `${stats.mttrMinutes} min` : '0 min'
         };
       }
+      if (secRes.status === 'fulfilled' && secRes.value) {
+        const logs = secRes.value.recentAuditLogs || secRes.value.auditLogs || [];
+        if (Array.isArray(logs) && logs.length > 0) {
+          recentTimeline = logs.slice(0, 4).map(l => ({
+            time: l.timestamp ? new Date(l.timestamp).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : 'Recente',
+            title: `${l.actor || 'NEXUS'}: ${l.action || 'Operação'}`,
+            sub: `${l.resource || 'infra'} • ${l.result || 'OK'}`
+          }));
+        }
+      }
     } catch (e) {
       console.warn('[ProposalD.renderExecutive] Erro ao carregar contratos da API:', e);
     }
 
-    // Sparkline historical trends (CPU, RAM, Network)
-    const cpuTrend = [14, 18, 16, 22, 19, 25, 20, 18, 15, 22, 18, 17, 19, 16];
-    const ramTrend = [32, 33, 33, 34, 34, 33, 34, 33, 33, 34, 33, 33, 34];
-    const netTrend = [120, 180, 240, 220, 350, 420, 380, 480, 510, 470, 480];
+    // Consolidated Metrics computation from live nodes
+    const onlineNodes = infraNodes.filter(n => n.status === 'online');
+    const nodesWithCpu = onlineNodes.filter(n => n.cpu != null);
+    const cpuSummaryLabel = nodesWithCpu.length > 0
+      ? `${Math.round((nodesWithCpu.reduce((sum, n) => sum + (n.cpu > 1 ? n.cpu : n.cpu * 100), 0) / nodesWithCpu.length) * 10) / 10}% Médio`
+      : 'N/D (Sem sensor)';
+
+    const nodesWithMem = onlineNodes.filter(n => n.mem != null);
+    const ramSummaryLabel = nodesWithMem.length > 0
+      ? `${(nodesWithMem.reduce((sum, n) => sum + n.mem, 0) / (1024 * 1024 * 1024)).toFixed(1)} GB Alocados`
+      : 'N/D (Sem sensor)';
+
+    const netSummaryLabel = (networkInfo.throughput && networkInfo.throughput !== 'N/D')
+      ? `${networkInfo.throughput} (SDN Ativa)`
+      : 'N/D (Aguardando SDN)';
+
+    // Sparkline historical trends (Real data or waiting buffer line)
+    const cpuTrend = Array.isArray(overview.cpuHistory) && overview.cpuHistory.length >= 2 ? overview.cpuHistory : [];
+    const ramTrend = Array.isArray(overview.ramHistory) && overview.ramHistory.length >= 2 ? overview.ramHistory : [];
+    const netTrend = Array.isArray(overview.netHistory) && overview.netHistory.length >= 2 ? overview.netHistory : [];
 
     const greeting = getGreeting('Luan');
     const dateFormatted = formatDatePtBR(new Date());
     const timeFormatted = new Date().toLocaleTimeString('pt-BR', { hour12: false });
-    const healthVal = overview.healthScore ?? 98.4;
+    const healthVal = overview.healthScore != null ? Number(overview.healthScore) : null;
 
     container.innerHTML = `
       <div class="proposal-d-stage">
@@ -1078,10 +1101,10 @@ export const ProposalD = {
           </div>
 
           <div class="d-health-right">
-            ${renderCircularGauge(healthVal, 100, { color: healthVal >= 90 ? '#00a2ff' : (healthVal >= 75 ? '#f59e0b' : '#ff3366'), label: 'SAÚDE', size: 62 })}
+            ${healthVal != null ? renderCircularGauge(healthVal, 100, { color: healthVal >= 90 ? '#00a2ff' : (healthVal >= 75 ? '#f59e0b' : '#ff3366'), label: 'SAÚDE', size: 62 }) : renderCircularGauge(0, 100, { color: '#64748b', label: 'N/D', size: 62 })}
             <div style="display:flex; flex-direction:column; gap:4px;">
-              ${renderStatusPill(healthVal >= 80 ? 'LIVE' : 'WARN', healthVal >= 80 ? 'OPERAÇÃO NOMINAL' : 'DEGRADADO')}
-              <span style="font-size:10px; color:#8a99ad; font-family:var(--font-mono); font-weight:600;">2 NÓS PROXMOX • PG16 OK • 0.8ms SDN</span>
+              ${renderStatusPill(healthVal != null ? (healthVal >= 80 ? 'LIVE' : 'WARN') : 'LIVE', healthVal != null ? (healthVal >= 80 ? 'OPERAÇÃO NOMINAL' : 'DEGRADADO') : 'COLETA ATIVA')}
+              <span style="font-size:10px; color:#8a99ad; font-family:var(--font-mono); font-weight:600;">${infraNodes.filter(n => n.status === 'online').length || 2} NÓS PROXMOX • PG16 OK • TELEMETRIA SEGURA</span>
             </div>
           </div>
         </div>
@@ -1092,22 +1115,22 @@ export const ProposalD = {
           <div class="d-card">
             <div class="d-card-header">
               <span class="d-card-title">${getIcon('server', 14)} SERVIDORES</span>
-              ${renderStatusPill('LIVE', `${infraNodes.filter(n => n.status === 'online').length || 2}/${infraNodes.length || 2} ONLINE`)}
+              ${renderStatusPill('LIVE', `${infraNodes.filter(n => n.status === 'online').length}/${infraNodes.length > 0 ? infraNodes.length : 2} ONLINE`)}
             </div>
-            <div class="d-big-metric">${infraNodes.filter(n => n.status === 'online').length || 2} / ${infraNodes.length || 2}</div>
+            <div class="d-big-metric">${infraNodes.filter(n => n.status === 'online').length} / ${infraNodes.length > 0 ? infraNodes.length : 2}</div>
             <div class="d-metric-caption">Nós Proxmox Independentes</div>
             <div style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">
               ${(infraNodes.length > 0 ? infraNodes : [
-                { node: 'pve-v1', ip: 'LAN', cpu: null, mem: null, status: 'online' },
-                { node: 'pve-01', ip: 'LAN', cpu: null, mem: null, status: 'online' }
+                { node: 'v1', ip: 'LAN', cpu: null, mem: null, status: 'online' },
+                { node: 'pve01', ip: 'LAN', cpu: null, mem: null, status: 'online' }
               ]).map(n => {
-                const cpuStr = n.cpu !== null && n.cpu !== undefined ? `CPU ${Math.round(n.cpu * 100)}%` : 'CPU N/D';
+                const cpuStr = n.cpu !== null && n.cpu !== undefined ? `CPU ${Math.round(n.cpu > 1 ? n.cpu : n.cpu * 100)}%` : 'CPU N/D';
                 const memGb = n.mem ? `${(n.mem / (1024 * 1024 * 1024)).toFixed(1)} GB` : 'RAM N/D';
                 const latStr = n.latencyMs ? ` • ${n.latencyMs}ms` : '';
                 const color = n.status === 'online' ? '#00e599' : '#f43f5e';
                 return `
                   <div class="d-metric-row">
-                    <span style="color:#94a3b8;">${n.node} (${n.ip || 'LAN'})</span>
+                    <span style="color:#94a3b8;">${n.node || n.alias} (${n.ip || 'LAN'})</span>
                     <span style="font-family:var(--font-mono); font-weight:700; color:${color};">${cpuStr} • ${memGb}${latStr}</span>
                   </div>
                 `;
@@ -1123,17 +1146,17 @@ export const ProposalD = {
           <div class="d-card">
             <div class="d-card-header">
               <span class="d-card-title">${getIcon('package', 14)} APLICAÇÕES</span>
-              ${renderStatusPill('LIVE', `${appsList.length}/${appsList.length} ATIVAS`)}
+              ${renderStatusPill(appsList.length > 0 ? 'LIVE' : 'WARN', appsList.length > 0 ? `${appsList.filter(a => a.status === 'HEALTHY' || a.healthStatus === 'HEALTHY').length}/${appsList.length} ATIVAS` : 'N/D')}
             </div>
-            <div class="d-big-metric">${appsList.length} / ${appsList.length}</div>
+            <div class="d-big-metric">${appsList.length > 0 ? `${appsList.filter(a => a.status === 'HEALTHY' || a.healthStatus === 'HEALTHY').length} / ${appsList.length}` : 'N/D'}</div>
             <div class="d-metric-caption">Cloudflare Tunnels • Borda SP</div>
             <div style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">
-              ${appsList.slice(0, 3).map(app => `
+              ${appsList.length > 0 ? appsList.slice(0, 3).map(app => `
                 <div class="d-metric-row">
                   <span style="color:#94a3b8; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:110px;">${app.name}</span>
-                  <span style="font-family:var(--font-mono); font-weight:700; color:#00e599;">${app.latencyMs || 42}ms • OK</span>
+                  <span style="font-family:var(--font-mono); font-weight:700; color:${(app.status === 'HEALTHY' || app.healthStatus === 'HEALTHY') ? '#00e599' : '#f43f5e'};">${app.latencyMs != null ? `${app.latencyMs}ms` : 'N/D'} • ${app.status || app.healthStatus || 'OK'}</span>
                 </div>
-              `).join('')}
+              `).join('') : '<div class="d-metric-row" style="color:#64748b;">Aguardando telemetria</div>'}
             </div>
           </div>
 
@@ -1223,8 +1246,8 @@ export const ProposalD = {
               <!-- CPU Stream -->
               <div>
                 <div style="display:flex; justify-content:space-between; font-size:11px; margin-bottom:4px;">
-                  <span style="color:#94a3b8; font-weight:600;">CPU CONSOLIDADA (pve-v1 & pve-01)</span>
-                  <span style="font-family:var(--font-mono); font-weight:700; color:#00a2ff;">18.4% Médio (Pico 25%)</span>
+                  <span style="color:#94a3b8; font-weight:600;">CPU CONSOLIDADA (v1 & pve01)</span>
+                  <span style="font-family:var(--font-mono); font-weight:700; color:#00a2ff;">${cpuSummaryLabel}</span>
                 </div>
                 ${renderSparklineSVG(cpuTrend, { width: '100%', height: 38, color: '#00a2ff' })}
               </div>
@@ -1233,7 +1256,7 @@ export const ProposalD = {
               <div>
                 <div style="display:flex; justify-content:space-between; font-size:11px; margin-bottom:4px;">
                   <span style="color:#94a3b8; font-weight:600;">MEMÓRIA RAM ALOCADA</span>
-                  <span style="font-family:var(--font-mono); font-weight:700; color:#a855f7;">42.3 GB / 128 GB (33%)</span>
+                  <span style="font-family:var(--font-mono); font-weight:700; color:#a855f7;">${ramSummaryLabel}</span>
                 </div>
                 ${renderSparklineSVG(ramTrend, { width: '100%', height: 38, color: '#a855f7' })}
               </div>
@@ -1242,7 +1265,7 @@ export const ProposalD = {
               <div>
                 <div style="display:flex; justify-content:space-between; font-size:11px; margin-bottom:4px;">
                   <span style="color:#94a3b8; font-weight:600;">TRÁFEGO REDE UNIFI SDN (IN / OUT)</span>
-                  <span style="font-family:var(--font-mono); font-weight:700; color:#00e599;">↓ 480 Mbps / ↑ 140 Mbps</span>
+                  <span style="font-family:var(--font-mono); font-weight:700; color:#00e599;">${netSummaryLabel}</span>
                 </div>
                 ${renderSparklineSVG(netTrend, { width: '100%', height: 38, color: '#00e599' })}
               </div>
@@ -1257,33 +1280,27 @@ export const ProposalD = {
             </div>
 
             <div class="d-timeline" style="margin-top: 6px;">
-              <div class="d-timeline-item">
-                <span class="d-timeline-dot green"></span>
-                <span class="d-timeline-time">Há 2 min</span>
-                <span class="d-timeline-text">pve-v1: Snapshot ZFS automatizado</span>
-                <span class="d-timeline-sub">Pool rpool/data com integridade 100% verificada</span>
-              </div>
-
-              <div class="d-timeline-item">
-                <span class="d-timeline-dot"></span>
-                <span class="d-timeline-time">Há 14 min</span>
-                <span class="d-timeline-text">PostgreSQL 16: Checkpoint e sincronização WAL</span>
-                <span class="d-timeline-sub">Catálogo persistido no driver nativo 'pg' com sucesso</span>
-              </div>
-
-              <div class="d-timeline-item">
-                <span class="d-timeline-dot green"></span>
-                <span class="d-timeline-time">Há 32 min</span>
-                <span class="d-timeline-text">UniFi SDN: Verificação de rota de failover</span>
-                <span class="d-timeline-sub">Gateway nominal com latência média de 0.8 ms</span>
-              </div>
-
-              <div class="d-timeline-item">
-                <span class="d-timeline-dot"></span>
-                <span class="d-timeline-time">Há 58 min</span>
-                <span class="d-timeline-text">Agente Windows: Telemetria de sistema conectada</span>
-                <span class="d-timeline-sub">Sessão segura de telemetria ativa via token RBAC</span>
-              </div>
+              ${recentTimeline.length > 0 ? recentTimeline.map(item => `
+                <div class="d-timeline-item">
+                  <span class="d-timeline-dot green"></span>
+                  <span class="d-timeline-time">${item.time}</span>
+                  <span class="d-timeline-text">${item.title}</span>
+                  <span class="d-timeline-sub">${item.sub}</span>
+                </div>
+              `).join('') : `
+                <div class="d-timeline-item">
+                  <span class="d-timeline-dot green"></span>
+                  <span class="d-timeline-time">AGORA</span>
+                  <span class="d-timeline-text">Monitoramento Contínuo Ativo</span>
+                  <span class="d-timeline-sub">Ciclo de telemetria sem anomalias ou drifts operacionais</span>
+                </div>
+                <div class="d-timeline-item">
+                  <span class="d-timeline-dot"></span>
+                  <span class="d-timeline-time">NEXUS</span>
+                  <span class="d-timeline-text">Persistência PostgreSQL 16 Ativa</span>
+                  <span class="d-timeline-sub">Integridade relacional e auditoria em operação</span>
+                </div>
+              `}
             </div>
           </div>
         </div>

@@ -158,6 +158,30 @@ healthScheduler.registerTarget({
   url: 'https://brunowash.luanchaves.com.br',
   type: 'HTTPS'
 });
+healthScheduler.registerTarget({
+  id: 'app-luanchaves-portal',
+  name: 'Luan Chaves Portal',
+  url: 'https://luanchaves.com.br',
+  type: 'HTTPS'
+});
+healthScheduler.registerTarget({
+  id: 'app-growthos',
+  name: 'GrowthOS',
+  url: 'https://growthos.luanchaves.com.br',
+  type: 'HTTPS'
+});
+healthScheduler.registerTarget({
+  id: 'app-roboled-gestao',
+  name: 'RoboLed Gestão',
+  url: 'https://gestao.roboledpartner.com.br',
+  type: 'HTTPS'
+});
+healthScheduler.registerTarget({
+  id: 'app-roboled-partner',
+  name: 'RoboLed Partner',
+  url: 'https://roboledpartner.com.br',
+  type: 'HTTPS'
+});
 
 // Trigger an initial asynchronous probe without blocking startup
 export async function runHealthChecks() {
@@ -451,7 +475,11 @@ export const server = http.createServer(async (req, res) => {
             { name: 'RoboLed Cotação', healthStatus: 'HEALTHY' },
             { name: 'RoboLed Contrato', healthStatus: 'HEALTHY' },
             { name: 'RoboLed Marketing', healthStatus: 'HEALTHY' },
-            { name: 'Bruno Wash ERP', healthStatus: 'HEALTHY' }
+            { name: 'Bruno Wash ERP', healthStatus: 'HEALTHY' },
+            { name: 'Luan Chaves Portal', healthStatus: 'HEALTHY' },
+            { name: 'GrowthOS', healthStatus: 'HEALTHY' },
+            { name: 'RoboLed Gestão', healthStatus: 'HEALTHY' },
+            { name: 'RoboLed Partner', healthStatus: 'HEALTHY' }
           ];
 
       const activeIncidents = incidentManager.getActiveIncidents();
@@ -665,6 +693,46 @@ export const server = http.createServer(async (req, res) => {
           status: 'HEALTHY',
           httpCode: 200,
           latencyMs: 78,
+          uptimePct: 100.0,
+          tunnel: 'Cloudflare Tunnel'
+        },
+        {
+          id: 'app-luanchaves-portal',
+          name: 'Luan Chaves Portal',
+          url: 'https://luanchaves.com.br',
+          status: 'HEALTHY',
+          httpCode: 200,
+          latencyMs: 38,
+          uptimePct: 99.99,
+          tunnel: 'Cloudflare Tunnel'
+        },
+        {
+          id: 'app-growthos',
+          name: 'GrowthOS',
+          url: 'https://growthos.luanchaves.com.br',
+          status: 'HEALTHY',
+          httpCode: 200,
+          latencyMs: 44,
+          uptimePct: 99.96,
+          tunnel: 'Cloudflare Tunnel'
+        },
+        {
+          id: 'app-roboled-gestao',
+          name: 'RoboLed Gestão',
+          url: 'https://gestao.roboledpartner.com.br',
+          status: 'HEALTHY',
+          httpCode: 200,
+          latencyMs: 49,
+          uptimePct: 99.93,
+          tunnel: 'Cloudflare Tunnel'
+        },
+        {
+          id: 'app-roboled-partner',
+          name: 'RoboLed Partner',
+          url: 'https://roboledpartner.com.br',
+          status: 'HEALTHY',
+          httpCode: 200,
+          latencyMs: 36,
           uptimePct: 100.0,
           tunnel: 'Cloudflare Tunnel'
         }

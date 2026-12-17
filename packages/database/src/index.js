@@ -931,12 +931,67 @@ export class NexusDatabase {
           value JSONB NOT NULL,
           updated_at TIMESTAMPTZ NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS nexus_incidents (
+          id VARCHAR(64) PRIMARY KEY,
+          title VARCHAR(256) NOT NULL,
+          description TEXT,
+          severity VARCHAR(32) NOT NULL,
+          source VARCHAR(64),
+          status VARCHAR(32) NOT NULL,
+          acknowledged_by VARCHAR(64),
+          acknowledged_at TIMESTAMPTZ,
+          resolved_by VARCHAR(64),
+          resolved_at TIMESTAMPTZ,
+          resolution_notes TEXT,
+          created_at TIMESTAMPTZ NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS nexus_audit_logs (
+          id VARCHAR(64) PRIMARY KEY,
+          timestamp TIMESTAMPTZ NOT NULL,
+          actor VARCHAR(64) NOT NULL,
+          action VARCHAR(128) NOT NULL,
+          resource VARCHAR(128),
+          result VARCHAR(32) NOT NULL,
+          correlation_id VARCHAR(64),
+          details JSONB
+        );
+        CREATE TABLE IF NOT EXISTS nexus_automations (
+          id VARCHAR(64) PRIMARY KEY,
+          name VARCHAR(128) NOT NULL,
+          is_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+          trigger JSONB,
+          condition JSONB,
+          action_key VARCHAR(64) NOT NULL,
+          action_params JSONB,
+          execution_count INT NOT NULL DEFAULT 0,
+          last_executed_at TIMESTAMPTZ,
+          created_at TIMESTAMPTZ NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS nexus_time_series (
+          id BIGSERIAL PRIMARY KEY,
+          timestamp TIMESTAMPTZ NOT NULL,
+          metric VARCHAR(128) NOT NULL,
+          value NUMERIC NOT NULL,
+          tags JSONB
+        );
       `);
       await client.query('COMMIT;');
       return {
         success: true,
         version: '1.2.0',
-        tables: ['nexus_meta', 'nexus_users', 'nexus_sessions', 'nexus_devices', 'nexus_dashboards', 'nexus_settings']
+        tables: [
+          'nexus_meta',
+          'nexus_users',
+          'nexus_sessions',
+          'nexus_devices',
+          'nexus_dashboards',
+          'nexus_settings',
+          'nexus_incidents',
+          'nexus_audit_logs',
+          'nexus_automations',
+          'nexus_time_series'
+        ]
       };
     } catch (err) {
       try { await client.query('ROLLBACK;'); } catch {}
@@ -1026,6 +1081,54 @@ export class NexusDatabase {
       '  value JSONB NOT NULL,',
       '  updated_at TIMESTAMPTZ NOT NULL',
       ');',
+      '',
+      'CREATE TABLE IF NOT EXISTS nexus_incidents (',
+      '  id VARCHAR(64) PRIMARY KEY,',
+      '  title VARCHAR(256) NOT NULL,',
+      '  description TEXT,',
+      '  severity VARCHAR(32) NOT NULL,',
+      '  source VARCHAR(64),',
+      '  status VARCHAR(32) NOT NULL,',
+      '  acknowledged_by VARCHAR(64),',
+      '  acknowledged_at TIMESTAMPTZ,',
+      '  resolved_by VARCHAR(64),',
+      '  resolved_at TIMESTAMPTZ,',
+      '  resolution_notes TEXT,',
+      '  created_at TIMESTAMPTZ NOT NULL,',
+      '  updated_at TIMESTAMPTZ NOT NULL',
+      ');',
+      '',
+      'CREATE TABLE IF NOT EXISTS nexus_audit_logs (',
+      '  id VARCHAR(64) PRIMARY KEY,',
+      '  timestamp TIMESTAMPTZ NOT NULL,',
+      '  actor VARCHAR(64) NOT NULL,',
+      '  action VARCHAR(128) NOT NULL,',
+      '  resource VARCHAR(128),',
+      '  result VARCHAR(32) NOT NULL,',
+      '  correlation_id VARCHAR(64),',
+      '  details JSONB',
+      ');',
+      '',
+      'CREATE TABLE IF NOT EXISTS nexus_automations (',
+      '  id VARCHAR(64) PRIMARY KEY,',
+      '  name VARCHAR(128) NOT NULL,',
+      '  is_enabled BOOLEAN NOT NULL DEFAULT TRUE,',
+      '  trigger JSONB,',
+      '  condition JSONB,',
+      '  action_key VARCHAR(64) NOT NULL,',
+      '  action_params JSONB,',
+      '  execution_count INT NOT NULL DEFAULT 0,',
+      '  last_executed_at TIMESTAMPTZ,',
+      '  created_at TIMESTAMPTZ NOT NULL',
+      ');',
+      '',
+      'CREATE TABLE IF NOT EXISTS nexus_time_series (',
+      '  id BIGSERIAL PRIMARY KEY,',
+      '  timestamp TIMESTAMPTZ NOT NULL,',
+      '  metric VARCHAR(128) NOT NULL,',
+      '  value NUMERIC NOT NULL,',
+      '  tags JSONB',
+      ');',
       ''
     ];
 
@@ -1053,6 +1156,23 @@ export class NexusDatabase {
 
     for (const [k, v] of Object.entries(this.storage.data.settings || {})) {
       lines.push(`INSERT INTO nexus_settings (key, value, updated_at) VALUES (${escapeSql(k)}, ${jsonSql(v)}, ${escapeSql(timestamp)}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at;`);
+    }
+
+    for (const inc of this.storage.data.incidents || []) {
+      lines.push(`INSERT INTO nexus_incidents (id, title, description, severity, source, status, acknowledged_by, acknowledged_at, resolved_by, resolved_at, resolution_notes, created_at, updated_at) VALUES (${escapeSql(inc.id)}, ${escapeSql(inc.title)}, ${escapeSql(inc.description)}, ${escapeSql(inc.severity || 'P3_MEDIUM')}, ${escapeSql(inc.source || 'system')}, ${escapeSql(inc.status || 'OPEN')}, ${escapeSql(inc.acknowledgedBy)}, ${escapeSql(inc.acknowledgedAt)}, ${escapeSql(inc.resolvedBy)}, ${escapeSql(inc.resolvedAt)}, ${escapeSql(inc.resolutionNotes)}, ${escapeSql(inc.createdAt || timestamp)}, ${escapeSql(inc.updatedAt || timestamp)}) ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, updated_at = EXCLUDED.updated_at;`);
+    }
+
+    for (const aud of this.storage.data.auditLogs || []) {
+      lines.push(`INSERT INTO nexus_audit_logs (id, timestamp, actor, action, resource, result, correlation_id, details) VALUES (${escapeSql(aud.id)}, ${escapeSql(aud.timestamp || timestamp)}, ${escapeSql(aud.actor || 'system')}, ${escapeSql(aud.action)}, ${escapeSql(aud.resource)}, ${escapeSql(aud.result || 'SUCCESS')}, ${escapeSql(aud.correlationId)}, ${jsonSql(aud.details || {})}) ON CONFLICT (id) DO NOTHING;`);
+    }
+
+    for (const auto of this.storage.data.automations || []) {
+      lines.push(`INSERT INTO nexus_automations (id, name, is_enabled, trigger, condition, action_key, action_params, execution_count, last_executed_at, created_at) VALUES (${escapeSql(auto.id)}, ${escapeSql(auto.name)}, ${auto.isEnabled ? 'TRUE' : 'FALSE'}, ${jsonSql(auto.trigger || {})}, ${jsonSql(auto.condition || {})}, ${escapeSql(auto.actionKey)}, ${jsonSql(auto.actionParams || {})}, ${Number(auto.executionCount || 0)}, ${escapeSql(auto.lastExecutedAt)}, ${escapeSql(auto.createdAt || timestamp)}) ON CONFLICT (id) DO UPDATE SET is_enabled = EXCLUDED.is_enabled, execution_count = EXCLUDED.execution_count;`);
+    }
+
+    for (const ts of (this.storage.data.timeSeries || []).slice(-1000)) {
+      const tsIso = typeof ts.timestamp === 'number' ? new Date(ts.timestamp).toISOString() : ts.timestamp;
+      lines.push(`INSERT INTO nexus_time_series (timestamp, metric, value, tags) VALUES (${escapeSql(tsIso)}, ${escapeSql(ts.metric)}, ${Number(ts.value || 0)}, ${jsonSql(ts.tags || {})});`);
     }
 
     lines.push('COMMIT;');
