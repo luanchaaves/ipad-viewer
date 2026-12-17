@@ -61,6 +61,7 @@ test.before(async () => {
 test.after(async () => {
   if (server.closeAllConnections) server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));
+  if (db.close) await db.close();
   try {
     if (fs.existsSync(isolatedDbPath)) fs.unlinkSync(isolatedDbPath);
   } catch {}
@@ -993,63 +994,71 @@ test('Production Mode — PostgreSQL Operational Source of Truth & Container Rec
     return;
   }
 
-  // 1. Initialize DB with PostgreSQL connection
+  let dbInstance1 = null;
+  let dbInstance2 = null;
   const instance1Path = path.join(os.tmpdir(), `nexus-container-1-${Date.now()}.json`);
-  const dbInstance1 = new NexusDatabase({ storagePath: instance1Path });
-  await dbInstance1.initPostgres(databaseUrl);
-
-  const testUnique = Date.now().toString(36);
-  const testUserId = `usr-persisted-${testUnique}`;
-  const testUsername = `user_${testUnique}`;
-
-  // 2. Create entities in Container Instance 1
-  dbInstance1.users.create({
-    id: testUserId,
-    username: testUsername,
-    email: `${testUsername}@nexus.internal`,
-    passwordHash: 'salt:hash12345',
-    role: 'OPERATOR'
-  });
-
-  dbInstance1.incidents.create({
-    id: `inc-${testUnique}`,
-    title: `Postgres Persistence Test ${testUnique}`,
-    severity: 'MEDIUM',
-    status: 'TRIGGERED',
-    source: 'TEST_SUITE'
-  });
-
-  dbInstance1.auditLogs.append({
-    action: 'TEST_PERSISTENCE',
-    actor: testUsername,
-    details: { unique: testUnique }
-  });
-
-  // 3. Simulate Container Destruction: completely wipe local storage and memory
-  try { fs.unlinkSync(instance1Path); } catch {}
-
-  // 4. Simulate Container Recreation: instantiate brand new NexusDatabase with fresh local path
   const instance2Path = path.join(os.tmpdir(), `nexus-container-2-${Date.now()}.json`);
-  const dbInstance2 = new NexusDatabase({ storagePath: instance2Path });
 
-  // Before connecting to Postgres, the local fresh file knows nothing of testUserId
-  assert.equal(dbInstance2.users.findById(testUserId), null);
+  try {
+    // 1. Initialize DB with PostgreSQL connection
+    dbInstance1 = new NexusDatabase({ storagePath: instance1Path });
+    await dbInstance1.initPostgres(databaseUrl);
 
-  // Initialize and hydrate from PostgreSQL
-  await dbInstance2.initPostgres(databaseUrl);
+    const testUnique = Date.now().toString(36);
+    const testUserId = `usr-persisted-${testUnique}`;
+    const testUsername = `user_${testUnique}`;
 
-  // 5. Verify 100% data restored from PostgreSQL tables into the recreated container
-  const restoredUser = dbInstance2.users.findById(testUserId);
-  assert.ok(restoredUser, 'User must be restored from PostgreSQL tables on container recreation');
-  assert.equal(restoredUser.username, testUsername);
+    // 2. Create entities in Container Instance 1
+    dbInstance1.users.create({
+      id: testUserId,
+      username: testUsername,
+      email: `${testUsername}@nexus.internal`,
+      passwordHash: 'salt:hash12345',
+      role: 'OPERATOR'
+    });
 
-  const restoredIncident = dbInstance2.incidents.findById(`inc-${testUnique}`);
-  assert.ok(restoredIncident, 'Incident must be restored from PostgreSQL tables on container recreation');
-  assert.equal(restoredIncident.title, `Postgres Persistence Test ${testUnique}`);
+    dbInstance1.incidents.create({
+      id: `inc-${testUnique}`,
+      title: `Postgres Persistence Test ${testUnique}`,
+      severity: 'MEDIUM',
+      status: 'TRIGGERED',
+      source: 'TEST_SUITE'
+    });
 
-  const restoredAudit = dbInstance2.auditLogs.query({ limit: 100 });
-  assert.ok(restoredAudit.some(l => l.action === 'TEST_PERSISTENCE' && l.actor === testUsername));
+    dbInstance1.auditLogs.append({
+      action: 'TEST_PERSISTENCE',
+      actor: testUsername,
+      details: { unique: testUnique }
+    });
 
-  try { fs.unlinkSync(instance2Path); } catch {}
+    // 3. Simulate Container Destruction: completely wipe local storage and memory
+    try { fs.unlinkSync(instance1Path); } catch {}
+
+    // 4. Simulate Container Recreation: instantiate brand new NexusDatabase with fresh local path
+    dbInstance2 = new NexusDatabase({ storagePath: instance2Path });
+
+    // Before connecting to Postgres, the local fresh file knows nothing of testUserId
+    assert.equal(dbInstance2.users.findById(testUserId), null);
+
+    // Initialize and hydrate from PostgreSQL
+    await dbInstance2.initPostgres(databaseUrl);
+
+    // 5. Verify 100% data restored from PostgreSQL tables into the recreated container
+    const restoredUser = dbInstance2.users.findById(testUserId);
+    assert.ok(restoredUser, 'User must be restored from PostgreSQL tables on container recreation');
+    assert.equal(restoredUser.username, testUsername);
+
+    const restoredIncident = dbInstance2.incidents.findById(`inc-${testUnique}`);
+    assert.ok(restoredIncident, 'Incident must be restored from PostgreSQL tables on container recreation');
+    assert.equal(restoredIncident.title, `Postgres Persistence Test ${testUnique}`);
+
+    const restoredAudit = dbInstance2.auditLogs.query({ limit: 100 });
+    assert.ok(restoredAudit.some(l => l.action === 'TEST_PERSISTENCE' && l.actor === testUsername));
+  } finally {
+    if (dbInstance1?.close) await dbInstance1.close();
+    if (dbInstance2?.close) await dbInstance2.close();
+    try { if (fs.existsSync(instance1Path)) fs.unlinkSync(instance1Path); } catch {}
+    try { if (fs.existsSync(instance2Path)) fs.unlinkSync(instance2Path); } catch {}
+  }
 });
 

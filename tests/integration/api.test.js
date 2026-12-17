@@ -4,6 +4,8 @@ import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
 
+process.env.NODE_ENV = 'test';
+process.env.NEXUS_MODE = 'TEST';
 const isolatedDbPath = path.join(os.tmpdir(), `nexus-api-test-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
 process.env.NEXUS_STORAGE_PATH = isolatedDbPath;
 
@@ -24,6 +26,7 @@ test.before(async () => {
 
 test.after(async () => {
   await new Promise((resolve) => server.close(resolve));
+  if (db.close) await db.close();
   try {
     if (fs.existsSync(isolatedDbPath)) fs.unlinkSync(isolatedDbPath);
   } catch {}

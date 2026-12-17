@@ -902,6 +902,11 @@ export class NexusDatabase {
       console.log(`[NexusDatabase] PostgreSQL 16 operational persistence initialized: ${config.database}@${config.host}`);
       return true;
     } catch (err) {
+      if (this.pgPool) {
+        try { await this.pgPool.end(); } catch {}
+        this.pgPool = null;
+        this.storage.pgPool = null;
+      }
       if (isProd) {
         throw new Error(`[NexusDatabase] FATAL: Failed to initialize PostgreSQL in PRODUCTION: ${err.message}`);
       }
