@@ -20,7 +20,8 @@ function requestUniFi(urlStr, options = {}) {
       const url = new URL(urlStr);
       const isHttps = url.protocol === 'https:';
       const isLoopback = url.hostname === '127.0.0.1' || url.hostname === 'localhost' || url.hostname === '::1';
-      if (!isHttps && !(options.allowInsecureHttp || (isLoopback && process.env.NODE_ENV === 'test'))) {
+      const isProdMode = process.env.NODE_ENV === 'production' || process.env.NEXUS_MODE === 'PRODUCTION';
+      if (!isHttps && !(options.allowInsecureHttp || (isLoopback && !isProdMode))) {
         return resolve({
           ok: false,
           status: 400,

@@ -19,8 +19,9 @@ function requestJson(urlStr, options = {}) {
       const url = new URL(urlStr);
       const isHttps = url.protocol === 'https:';
       const isLoopback = url.hostname === '127.0.0.1' || url.hostname === 'localhost' || url.hostname === '::1';
-      // Reject insecure HTTP for authenticated integrations outside local test harnesses
-      if (!isHttps && !(options.allowInsecureHttp || (isLoopback && process.env.NODE_ENV === 'test'))) {
+      const isProdMode = process.env.NODE_ENV === 'production' || process.env.NEXUS_MODE === 'PRODUCTION';
+      // Reject insecure HTTP for authenticated integrations (only allow local loopback mock servers outside production)
+      if (!isHttps && !(options.allowInsecureHttp || (isLoopback && !isProdMode))) {
         return resolve({
           ok: false,
           status: 400,
@@ -269,9 +270,30 @@ export class ProxmoxAdapter {
       { id: 'node-pve-01', name: 'pve-01', role: 'Homelab Proxmox VE 8.x' }
     ];
 
+    // Merge all dynamically configured Proxmox nodes (e.g., pve-03 or nodes registered via Config Studio)
+    const allTargetNodes = [...baselineNodes];
+    for (const cn of this.nodes) {
+      const alreadyIncluded = allTargetNodes.some(bn =>
+        bn.id === cn.id ||
+        bn.name === cn.name ||
+        (cn.realNode && bn.name === cn.realNode) ||
+        (bn.ip && cn.baseUrl && cn.baseUrl.includes(bn.ip))
+      );
+      if (!alreadyIncluded) {
+        let hostIp = null;
+        try { hostIp = cn.baseUrl ? new URL(cn.baseUrl).hostname : null; } catch {}
+        allTargetNodes.push({
+          id: cn.id || `node-${cn.name}`,
+          name: cn.name || cn.realNode || 'pve-node',
+          role: cn.role || 'Hypervisor Proxmox VE',
+          ip: hostIp
+        });
+      }
+    }
+
     const results = [];
 
-    for (const bNode of baselineNodes) {
+    for (const bNode of allTargetNodes) {
       const nodeName = bNode.name;
       const invMatch = inventory.data?.physical_hardware?.find(h =>
         h.id === (bNode.id === 'node-pve-v1' ? 'PHYS-01' : 'PHYS-02') ||
