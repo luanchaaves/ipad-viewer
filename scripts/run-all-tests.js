@@ -14,6 +14,7 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 
 const testSuites = [
   { name: 'Security & Cryptography Unit Tests', file: 'tests/unit/security.test.js' },
+  { name: 'PKI, X.509 CDP & Binary DER CRL Regression Tests', file: 'tests/unit/pki.test.js' },
   { name: 'Negative Auth & Brute Force Rate Limiting Tests', file: 'tests/unit/auth-negative.test.js' },
   { name: 'Persistence & Repository Unit Tests', file: 'tests/unit/persistence.test.js' },
   { name: 'Desktop Telemetry Agents Unit Tests', file: 'tests/unit/agents.test.js' },
