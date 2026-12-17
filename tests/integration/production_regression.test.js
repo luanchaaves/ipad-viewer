@@ -21,6 +21,7 @@ process.env.NEXUS_STORAGE_PATH = isolatedDbPath;
 
 const { server, db, healthScheduler } = await import('../../apps/core-api/src/index.js');
 const { ProxmoxAdapter } = await import('../../integrations/proxmox/src/index.js');
+const { GitHubAdapter, isAllReposSelector } = await import('../../integrations/github/src/index.js');
 const { IncidentManager } = await import('../../packages/incident-engine/src/index.js');
 const { WindowsAgent } = await import('../../agents/windows/src/index.js');
 
@@ -1600,6 +1601,157 @@ test('Integration Studio — ADMIN RBAC, Write-Only Secrets, SSRF Guard, Live Ho
   await fetch(`${baseUrl}/api/v1/integrations/int-studio-backup-test`, { method: 'DELETE', headers: { Cookie: adminCookie } });
   const studioAfterDel = await (await fetch(`${baseUrl}/api/v1/integrations/studio`, { headers: { Cookie: adminCookie } })).json();
   assert.equal(studioAfterDel.effectiveState.proxmox.find(n => n.alias === 'pve-studio-test'), undefined, 'Deleted Proxmox override must hot-unload immediately');
+
+  // 14. GitHub ALL auto-discovery behavioral proof (pagination, private & future repos, TTL cache, rate limit, RBAC & PAT preservation)
+  assert.equal(isAllReposSelector('ALL'), true);
+  assert.equal(isAllReposSelector('Todos os repositórios'), true);
+  assert.equal(isAllReposSelector(['ALL']), true);
+  assert.equal(isAllReposSelector(['ipad-viewer']), false);
+
+  // KIOSK must be blocked (403) from /integrations/github/discover-repos
+  const kioskGhDisc = await fetch(`${baseUrl}/api/v1/integrations/github/discover-repos`, {
+    method: 'POST',
+    headers: { Cookie: kioskCookie, 'Content-Type': 'application/json' },
+    body: '{}'
+  });
+  assert.equal(kioskGhDisc.status, 403, 'KIOSK role must be blocked from GitHub repo discovery endpoint');
+
+  // Mock paginated GitHub API server (page 1 + page 2 + newly created future repo + Actions runs + rate-limit header)
+  let ghRequests = 0;
+  let includeFutureRepo = false;
+  let mockRemaining = 4900;
+  const mockGh = http.createServer((req, res) => {
+    ghRequests++;
+    assert.equal(req.headers.authorization, 'Bearer ghp_test_pat_12345');
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('x-ratelimit-remaining', String(mockRemaining));
+    res.setHeader('x-ratelimit-reset', String(Math.floor(Date.now() / 1000) + 3600));
+
+    const parsedUrl = new URL(req.url, 'http://127.0.0.1');
+    const pageNum = parsedUrl.searchParams.get('page');
+    if (parsedUrl.pathname === '/user/repos' && pageNum === '1') {
+      res.setHeader('Link', '<http://127.0.0.1/user/repos?page=2>; rel="next"');
+      res.writeHead(200);
+      return res.end(JSON.stringify([
+        { id: 1, full_name: 'luanchaaves/ipad-viewer', name: 'ipad-viewer', owner: { login: 'luanchaaves' }, private: false, archived: false, default_branch: 'main', pushed_at: '2026-12-17T10:00:00Z' },
+        { id: 2, full_name: 'luanchaaves/roboled-private', name: 'roboled-private', owner: { login: 'luanchaaves' }, private: true, archived: false, default_branch: 'main', pushed_at: '2026-12-17T11:00:00Z' }
+      ]));
+    }
+    if (parsedUrl.pathname === '/user/repos' && pageNum === '2') {
+      const page2 = [
+        { id: 3, full_name: 'luanchaaves/growthos-private', name: 'growthos-private', owner: { login: 'luanchaaves' }, private: true, archived: false, default_branch: 'main', pushed_at: '2026-12-17T12:00:00Z' }
+      ];
+      if (includeFutureRepo) {
+        page2.push({ id: 4, full_name: 'luanchaaves/future-project-2027', name: 'future-project-2027', owner: { login: 'luanchaaves' }, private: true, archived: false, default_branch: 'main', pushed_at: '2026-12-17T15:00:00Z' });
+      }
+      res.writeHead(200);
+      return res.end(JSON.stringify(page2));
+    }
+    if (req.url.includes('/actions/runs')) {
+      const repoMatch = req.url.match(/^\/repos\/([^/]+\/[^/]+)\/actions\/runs/);
+      const repoFull = repoMatch ? repoMatch[1] : 'luanchaaves/ipad-viewer';
+      res.writeHead(200);
+      return res.end(JSON.stringify({
+        workflow_runs: [{
+          id: 1000 + ghRequests,
+          name: `CI ${repoFull}`,
+          head_branch: 'main',
+          conclusion: 'success',
+          status: 'completed',
+          run_number: 10,
+          head_sha: 'abcdef123456',
+          run_started_at: '2026-12-17T14:00:00Z',
+          updated_at: '2026-12-17T14:01:30Z',
+          html_url: `https://github.com/${repoFull}/actions/runs/10`
+        }]
+      }));
+    }
+    res.writeHead(404);
+    res.end(JSON.stringify({ message: 'Not found' }));
+  });
+  await new Promise(r => mockGh.listen(0, '127.0.0.1', r));
+  try {
+    const ghPort = mockGh.address().port;
+    const ghAdapter = new GitHubAdapter({
+      token: 'ghp_test_pat_12345',
+      owner: 'luanchaaves',
+      repoMode: 'ALL',
+      isMock: false,
+      apiBaseUrl: `http://127.0.0.1:${ghPort}`,
+      repoDiscoveryTtlMs: 60000
+    });
+
+    // Discover across page=1 + page=2 (public + private)
+    const d1 = await ghAdapter.discoverAuthorizedRepos();
+    assert.equal(d1.ok, true);
+    assert.equal(d1.repos.length, 3, 'Must paginate and discover all 3 public+private repos');
+    assert.equal(d1.repos.filter(r => r.private).length, 2, 'Must include private repositories');
+    assert.equal(d1.fromCache, false);
+
+    // Second call uses TTL cache (zero extra HTTP calls)
+    const reqsBeforeCache = ghRequests;
+    const dCached = await ghAdapter.discoverAuthorizedRepos();
+    assert.equal(dCached.fromCache, true);
+    assert.equal(ghRequests, reqsBeforeCache);
+
+    // Newly created future repository syncs automatically on refresh
+    includeFutureRepo = true;
+    const d2 = await ghAdapter.discoverAuthorizedRepos({ forceRefresh: true });
+    assert.equal(d2.repos.length, 4, 'Newly created future repo must be discovered automatically');
+    assert.ok(d2.repos.some(r => r.name === 'future-project-2027'));
+
+    // Real pipelines collected for ALL discovered repos
+    const pipesAll = await ghAdapter.getPipelines({ forceRefresh: true });
+    assert.equal(pipesAll.length, 4, 'Must monitor real Actions pipelines for all 4 discovered repos');
+
+    // Rate-limit guard serves cached discovery instead of hammering API when quota < 15
+    mockRemaining = 5;
+    ghAdapter._cache.rateLimitRemaining = 5;
+    const dRateLimited = await ghAdapter.discoverAuthorizedRepos({ forceRefresh: true });
+    assert.equal(dRateLimited.rateLimited, true, 'Must protect rate limit when remaining < 15');
+    assert.equal(dRateLimited.repos.length, 4);
+
+    // Switching to SELECTED mode restricts pipelines strictly to selected repos
+    ghAdapter.updateConfig({ repoMode: 'SELECTED', repos: ['luanchaaves/roboled-private'] });
+    const pipesSel = await ghAdapter.getPipelines({ forceRefresh: true });
+    assert.equal(pipesSel.length, 1);
+    assert.equal(pipesSel[0].repository, 'luanchaaves/roboled-private');
+  } finally {
+    await new Promise(r => mockGh.close(r));
+  }
+
+  // Save GITHUB integration with PAT -> update to ALL without resending PAT -> PAT MUST be preserved!
+  const ghSave1 = await fetch(`${baseUrl}/api/v1/integrations`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      id: 'int-studio-gh-test',
+      type: 'GITHUB',
+      name: 'GitHub DevOps',
+      endpoint: 'https://api.github.com',
+      secret: 'github_pat_keep_me_encrypted',
+      config: { owner: 'luanchaaves', repoMode: 'SELECTED', repos: ['ipad-viewer'] }
+    })
+  });
+  assert.equal(ghSave1.status, 201);
+
+  const ghSave2 = await fetch(`${baseUrl}/api/v1/integrations`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      id: 'int-studio-gh-test',
+      type: 'GITHUB',
+      name: 'GitHub DevOps',
+      endpoint: 'https://api.github.com',
+      config: { owner: 'luanchaaves', repoMode: 'ALL', repos: ['ALL'] }
+    })
+  });
+  assert.equal(ghSave2.status, 201);
+  const storedGh = db.integrations.findById('int-studio-gh-test', { includeSecrets: true });
+  assert.equal(storedGh.secret, 'github_pat_keep_me_encrypted', 'Updating GitHub repoMode to ALL without secret must preserve stored PAT');
+  const studioGh = await (await fetch(`${baseUrl}/api/v1/integrations/studio`, { headers: { Cookie: adminCookie } })).json();
+  assert.equal(studioGh.effectiveState.github.repoMode, 'ALL', 'Hot-reloaded GitHub connector must switch immediately to ALL mode');
+  await fetch(`${baseUrl}/api/v1/integrations/int-studio-gh-test`, { method: 'DELETE', headers: { Cookie: adminCookie } });
 });
 
 

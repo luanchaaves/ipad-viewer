@@ -1010,6 +1010,8 @@ export const AuraViews = {
       const configured = Boolean(d.configured);
       const src = configured ? 'LIVE_API' : (d.source || 'UNAVAILABLE');
       const pipelines = Array.isArray(d.pipelines) ? d.pipelines : [];
+      const discoveredCount = d.discoveredReposCount ?? (Array.isArray(d.repositories) ? d.repositories.length : 0);
+      const isAllMode = d.repoMode === 'ALL';
       const dora = d.dora || {};
 
       stage.innerHTML = `
@@ -1018,16 +1020,17 @@ export const AuraViews = {
             <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
               <div>
                 <div style="font-size:18px; font-weight:700;">GitHub Actions & Métricas DORA</div>
-                <div class="aura-sub" style="margin-top:3px;">${configured ? 'Conectado via API GitHub com cache & rate-limit protegidos.' : 'Integração aguardando PAT fine-grained read-only. Zero pipelines ou métricas DORA sintéticas.'}</div>
+                <div class="aura-sub" style="margin-top:3px;">${configured ? `Conectado via API GitHub · Escopo ${isAllMode ? 'ALL (Auto-Descoberta de Públicos, Privados e Futuros)' : 'Projetos Selecionados'} · Rate limit: ${d.rateLimitRemaining ?? 'N/D'}` : 'Integração aguardando PAT fine-grained read-only. Zero pipelines ou métricas DORA sintéticas.'}</div>
               </div>
               <div style="display:flex; gap:8px; align-items:center;">
+                ${configured ? `<span class="aura-pill ${isAllMode ? 'jade' : 'iris'}">${isAllMode ? `ALL · ${discoveredCount} REPOS` : `${discoveredCount} REPOS`}</span>` : ''}
                 ${sourcePill(src)}
-                ${!configured && app.currentUser?.role === 'ADMIN' ? `<button type="button" class="aura-btn primary" id="devops-open-studio" style="min-height:36px; font-size:12px;">Configurar GitHub no Studio</button>` : ''}
+                ${app.currentUser?.role === 'ADMIN' ? `<button type="button" class="aura-btn primary" id="devops-open-studio" style="min-height:36px; font-size:12px;">${configured ? 'Gerenciar no Studio' : 'Configurar GitHub no Studio'}</button>` : ''}
               </div>
             </div>
           </div>
 
-          <div class="aura-card elevated span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Pipelines</span>${sourcePill(src)}</div><div class="aura-kpi">${pipelines.length}</div><div class="aura-sub">Repositórios monitorados</div></div>
+          <div class="aura-card elevated span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Repositórios</span>${sourcePill(src)}</div><div class="aura-kpi">${discoveredCount}</div><div class="aura-sub">${pipelines.length} run(s) recentes</div></div>
           <div class="aura-card span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Deploy Freq</span><span class="aura-pill muted">DORA</span></div><div class="aura-kpi-sm">${esc(dora.deploymentFrequency ?? 'N/D')}</div><div class="aura-sub">Amostra real</div></div>
           <div class="aura-card span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Failure Rate</span><span class="aura-pill muted">DORA</span></div><div class="aura-kpi-sm">${esc(dora.changeFailureRate ?? 'N/D')}</div><div class="aura-sub">CI Runs reais</div></div>
           <div class="aura-card span-3 span-md-6"><div class="aura-card-head"><span class="aura-card-title">Lead Time</span><span class="aura-pill muted">DORA</span></div><div class="aura-kpi-sm">${esc(dora.leadTime ?? 'N/D')}</div><div class="aura-sub">Sem valores sintéticos</div></div>

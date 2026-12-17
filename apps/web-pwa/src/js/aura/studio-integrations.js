@@ -116,6 +116,7 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
   let activeCat = 'PROXMOX';
   let editingId = null;
   let probedTls = null;
+  let discoveredGhRepos = null; // In-memory list returned by POST /integrations/github/discover-repos
   let feedback = null;
   // Strictly in-memory form draft state during editing — NEVER written to localStorage/sessionStorage.
   // Cleared immediately upon save, cancel, category switch, navigation away, or session end.
@@ -157,6 +158,7 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
       username: val('#is-username'),
       site: val('#is-site'),
       owner: val('#is-owner'),
+      repoMode: container.querySelector('#is-gh-mode .aura-seg-btn.active')?.dataset?.ghMode || draft?.repoMode,
       repos: val('#is-repos'),
       serviceStage: val('#is-stage'),
       retentionDaily: val('#is-ret-d'),
@@ -217,10 +219,12 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
       `;
     } else if (activeCat === 'GITHUB') {
       const g = eff.github || {};
+      const isAllMode = g.repoMode === 'ALL';
       liveSummaryHtml = `
         <div class="aura-list">
           <div class="aura-list-row"><span>Owner / Org</span><span class="aura-mono">${esc(g.owner || 'N/D')}</span></div>
-          <div class="aura-list-row"><span>Repositórios Supervisionados</span><span class="aura-mono">${(g.repos || []).length}</span></div>
+          <div class="aura-list-row"><span>Escopo de Repositórios</span><span class="aura-pill ${isAllMode ? 'jade' : 'iris'}">${isAllMode ? 'ALL · AUTO-SYNC' : `SELECIONADOS (${(g.repos || []).length})`}</span></div>
+          <div class="aura-list-row"><span>Repositórios Descobertos</span><span class="aura-mono">${g.discoveredReposCount != null ? `${g.discoveredReposCount} autorizados` : (isAllMode ? 'Auto-descoberta ativa' : `${(g.repos || []).length} fixos`)}</span></div>
           <div class="aura-list-row"><span>Token · Rate Limit</span><span><span class="aura-pill ${g.configured ? 'jade' : 'amber'}">${g.configured ? 'PAT ATIVO' : 'SEM PAT'}</span> <span class="aura-mono" style="margin-left:6px;">${g.rateLimitRemaining ?? 'N/D'}</span></span></div>
         </div>
       `;
@@ -318,19 +322,52 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
         </div>
       `;
     } else if (activeCat === 'GITHUB') {
-      const ownerVal = d?.owner !== undefined ? d.owner : (curCfg.owner || 'luanchaaves');
-      const reposVal = d?.repos !== undefined ? d.repos : (Array.isArray(curCfg.repos) ? curCfg.repos.join(', ') : (curCfg.repos || ''));
+      const ownerVal = d?.owner !== undefined ? d.owner : (curCfg.owner || eff.github?.owner || 'luanchaaves');
+      const curGhMode = d?.repoMode || curCfg.repoMode || eff.github?.repoMode || 'ALL';
+      const reposVal = d?.repos !== undefined
+        ? d.repos
+        : (curGhMode === 'ALL' ? 'ALL' : (Array.isArray(curCfg.repos) ? curCfg.repos.join(', ') : (curCfg.repos || '')));
+      const selectedSet = new Set(
+        String(reposVal || '').split(',').map(s => s.trim()).filter(s => s && s.toUpperCase() !== 'ALL' && s.toUpperCase() !== 'TODOS')
+      );
       extraFieldsHtml = `
+        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
+          <div class="aura-segmented" id="is-gh-mode">
+            <button type="button" class="aura-seg-btn ${curGhMode === 'ALL' ? 'active' : ''}" data-gh-mode="ALL">Todos os repositórios (ALL)</button>
+            <button type="button" class="aura-seg-btn ${curGhMode !== 'ALL' ? 'active' : ''}" data-gh-mode="SELECTED">Projetos específicos</button>
+          </div>
+          <button type="button" class="aura-btn" id="is-gh-discover-btn" style="min-height:36px; padding:0 12px; font-size:12px;">Descobrir Repositórios (PAT Atual)</button>
+        </div>
         <div style="display:grid; grid-template-columns:1fr 2fr; gap:10px;">
           <div>
             <label class="aura-sub" style="display:block; margin-bottom:4px;">Owner / Organização</label>
             <input id="is-owner" class="aura-input aura-mono" placeholder="luanchaaves" value="${esc(ownerVal)}">
           </div>
           <div>
-            <label class="aura-sub" style="display:block; margin-bottom:4px;">Repositórios (separados por vírgula)</label>
-            <input id="is-repos" class="aura-input aura-mono" placeholder="ipad-viewer, sistema-cotacao" value="${esc(reposVal)}">
+            <label class="aura-sub" style="display:block; margin-bottom:4px;">${curGhMode === 'ALL' ? 'Escopo Automático (ALL / Todos)' : 'Repositórios (separados por vírgula ou ALL)'}</label>
+            <input id="is-repos" class="aura-input aura-mono" ${curGhMode === 'ALL' ? 'readonly' : ''} placeholder="ALL ou owner/repo1, owner/repo2" value="${esc(curGhMode === 'ALL' ? 'ALL' : reposVal)}">
           </div>
         </div>
+        <div class="aura-sub" style="font-size:11.5px;">
+          ${curGhMode === 'ALL'
+            ? 'Modo <strong>ALL</strong> ativo: descobre e sincroniza automaticamente todos os repositórios autorizados pelo PAT (públicos, privados e novos projetos futuros) com cache e controle de rate limit.'
+            : 'Modo <strong>Projetos específicos</strong>: informe nomes separados por vírgula ou toque nos repositórios descobertos abaixo.'}
+        </div>
+        ${Array.isArray(discoveredGhRepos) ? `
+          <div class="aura-card" style="padding:10px 12px; background:rgba(15,20,36,0.65); max-height:170px; overflow-y:auto;">
+            <div class="aura-sub" style="margin-bottom:8px; font-weight:600; color:var(--aura-glacier);">
+              Repositórios autorizados pelo PAT (${discoveredGhRepos.length} encontrados · ${discoveredGhRepos.filter(r => r.private).length} privados):
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:6px;">
+              ${discoveredGhRepos.map(r => {
+                const isSel = curGhMode === 'ALL' || selectedSet.has(r.fullName) || selectedSet.has(r.name);
+                return `<button type="button" class="aura-btn ${isSel ? 'primary' : ''}" data-gh-pick="${esc(r.fullName)}" style="min-height:30px; padding:0 10px; font-size:11px;">
+                  ${esc(r.name)} <span style="opacity:0.75; font-size:10px;">${r.private ? 'PRIV' : 'PUB'}</span>
+                </button>`;
+              }).join('')}
+            </div>
+          </div>
+        ` : ''}
       `;
     } else if (activeCat === 'APPLICATION') {
       const stageVal = d?.serviceStage !== undefined ? d.serviceStage : (curCfg.serviceStage || 'PUBLISHED');
@@ -561,6 +598,67 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
       paint();
     });
 
+    // GitHub ALL / SELECTED mode toggle & live authorized repository discovery (preserves stored PAT & form draft!)
+    container.querySelectorAll('#is-gh-mode .aura-seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        captureDraftFromDom();
+        if (!draft) draft = { cat: activeCat, editingId };
+        const nextMode = btn.dataset.ghMode;
+        draft.repoMode = nextMode;
+        if (nextMode === 'ALL') {
+          draft.repos = 'ALL';
+        } else if (String(draft.repos || '').trim().toUpperCase() === 'ALL') {
+          draft.repos = Array.isArray(discoveredGhRepos)
+            ? discoveredGhRepos.slice(0, 8).map(r => r.fullName).join(', ')
+            : '';
+        }
+        paint();
+      });
+    });
+
+    container.querySelector('#is-gh-discover-btn')?.addEventListener('click', async () => {
+      captureDraftFromDom();
+      const tempSecret = draft?.secret?.trim() || undefined;
+      const owner = draft?.owner?.trim() || undefined;
+      feedback = { ok: true, message: 'Descobrindo repositórios autorizados pelo PAT no GitHub (com paginação)...' };
+      paint();
+      try {
+        const res = await api.post('/integrations/github/discover-repos', {
+          secret: tempSecret,
+          owner,
+          forceRefresh: true
+        });
+        if (res?.success) {
+          discoveredGhRepos = Array.isArray(res.repos) ? res.repos : [];
+          feedback = {
+            ok: true,
+            message: `${res.total} repositório(s) autorizado(s) descoberto(s) (${res.privateCount} privados) · Rate limit restante: ${res.rateLimitRemaining ?? 'N/D'}.`
+          };
+          await loadData();
+        } else {
+          feedback = { ok: false, message: res?.error || 'Falha ao descobrir repositórios no GitHub' };
+        }
+      } catch (err) {
+        feedback = { ok: false, message: `Erro na descoberta GitHub: ${err.message}` };
+      }
+      paint();
+    });
+
+    container.querySelectorAll('[data-gh-pick]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        captureDraftFromDom();
+        if (!draft) draft = { cat: activeCat, editingId };
+        const repoFull = btn.dataset.ghPick;
+        draft.repoMode = 'SELECTED';
+        const curList = String(draft.repos || '').split(',').map(s => s.trim()).filter(s => s && s.toUpperCase() !== 'ALL' && s.toUpperCase() !== 'TODOS');
+        const idx = curList.indexOf(repoFull);
+        if (idx >= 0) curList.splice(idx, 1);
+        else curList.push(repoFull);
+        draft.repos = curList.join(', ');
+        paint();
+      });
+    });
+
     // Save & Hot-Reload form
     container.querySelector('#is-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -590,8 +688,16 @@ export async function renderIntegrationStudio(container, { api, app, currentUser
         if (fp) config.pinnedFingerprint = fp;
       } else if (activeCat === 'GITHUB') {
         config.owner = container.querySelector('#is-owner')?.value?.trim() || 'luanchaaves';
-        const reposRaw = container.querySelector('#is-repos')?.value?.trim();
-        if (reposRaw) config.repos = reposRaw.split(',').map(s => s.trim()).filter(Boolean);
+        const selectedMode = container.querySelector('#is-gh-mode .aura-seg-btn.active')?.dataset?.ghMode || 'ALL';
+        const reposRaw = container.querySelector('#is-repos')?.value?.trim() || '';
+        const isAllTxt = ['ALL', '*', 'TODOS', 'TODOS OS REPOSITÓRIOS', 'TODOS OS REPOSITORIOS'].includes(reposRaw.toUpperCase());
+        if (selectedMode === 'ALL' || isAllTxt || !reposRaw) {
+          config.repoMode = 'ALL';
+          config.repos = ['ALL'];
+        } else {
+          config.repoMode = 'SELECTED';
+          config.repos = reposRaw.split(',').map(s => s.trim()).filter(Boolean);
+        }
       } else if (activeCat === 'APPLICATION') {
         config.serviceStage = container.querySelector('#is-stage')?.value || 'PUBLISHED';
       } else if (activeCat === 'BACKUP') {

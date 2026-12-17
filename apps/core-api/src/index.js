@@ -44,7 +44,7 @@ import { NexusDatabase } from '../../../packages/database/src/index.js';
 import { loadBaseline, loadFindings, loadBackups, sanitizeBaseline, detectDrift } from '../../../integrations/infra-reborn/src/index.js';
 import { ProxmoxAdapter } from '../../../integrations/proxmox/src/index.js';
 import { UniFiAdapter } from '../../../integrations/unifi/src/index.js';
-import { GitHubAdapter } from '../../../integrations/github/src/index.js';
+import { GitHubAdapter, isAllReposSelector } from '../../../integrations/github/src/index.js';
 import { BusinessSystemsAdapter } from '../../../integrations/business-systems/src/index.js';
 import { importPhoneBoxExport } from '../../../integrations/phonebox/src/index.js';
 import { WindowsAgent } from '../../../agents/windows/src/index.js';
@@ -340,21 +340,29 @@ export function syncDynamicIntegrationsToConnectors() {
     unifi.updateConfig(envUnifiConfig);
   }
 
-  // 3. GitHub DevOps (PostgreSQL dynamic overrides env bootstrap)
+  // 3. GitHub DevOps (PostgreSQL dynamic overrides env bootstrap; supports ALL auto-discovery or SELECTED repos)
   const dynGithub = dynamicRecords.find(r => String(r.type).toUpperCase() === 'GITHUB' && r.enabled);
   if (dynGithub) {
-    const parsedRepos = Array.isArray(dynGithub.config?.repos)
-      ? dynGithub.config.repos
-      : (typeof dynGithub.config?.repos === 'string'
-        ? dynGithub.config.repos.split(',').map(s => s.trim()).filter(Boolean)
-        : undefined);
+    const rawRepos = dynGithub.config?.repos;
+    const isAll = dynGithub.config?.repoMode === 'ALL' || isAllReposSelector(rawRepos);
+    const parsedRepos = isAll
+      ? []
+      : (Array.isArray(rawRepos)
+        ? rawRepos
+        : (typeof rawRepos === 'string'
+          ? rawRepos.split(',').map(s => s.trim()).filter(Boolean)
+          : undefined));
     github.updateConfig({
       token: dynGithub.secret || envGithubConfig.token,
       owner: dynGithub.config?.owner || envGithubConfig.owner,
-      repos: parsedRepos && parsedRepos.length > 0 ? parsedRepos : envGithubConfig.repos
+      repoMode: isAll ? 'ALL' : 'SELECTED',
+      repos: isAll ? [] : (parsedRepos && parsedRepos.length > 0 ? parsedRepos : envGithubConfig.repos)
     });
   } else {
-    github.updateConfig(envGithubConfig);
+    github.updateConfig({
+      ...envGithubConfig,
+      repoMode: isAllReposSelector(envGithubConfig.repos) ? 'ALL' : 'SELECTED'
+    });
   }
 
   // 4. OBS Studio (PostgreSQL dynamic overrides env bootstrap)
@@ -630,15 +638,25 @@ async function runIntegrationProtocolTest(recWithSecret) {
       const rateRem = ghRes.headers.get('x-ratelimit-remaining');
       if (ghRes.ok) {
         const userJson = await ghRes.json().catch(() => ({}));
+        const ghTester = new GitHubAdapter({
+          token: recWithSecret.secret,
+          owner: recWithSecret.config?.owner || userJson.login || 'luanchaaves',
+          repoMode: recWithSecret.config?.repoMode === 'ALL' || isAllReposSelector(recWithSecret.config?.repos) ? 'ALL' : 'SELECTED',
+          isMock: false
+        });
+        const disc = await ghTester.discoverAuthorizedRepos({ forceRefresh: true, maxPages: 3 });
+        const repoCount = disc.ok ? disc.repos.length : null;
+        const privCount = disc.ok ? disc.repos.filter(r => r.private).length : 0;
         return {
           success: true,
           status: 'AUTHENTICATED_READ_ONLY',
           httpCode: ghRes.status,
-          latencyMs,
+          latencyMs: Date.now() - t0,
           authVerified: true,
           readOnlyVerified: true,
           tlsVerified: true,
-          details: `Authenticated as '${userJson.login || 'token-user'}' (rate limit remaining: ${rateRem ?? 'N/D'})`
+          discoveredReposCount: repoCount,
+          details: `Authenticated as '${userJson.login || 'token-user'}' — ${repoCount != null ? `${repoCount} repos authorized (${privCount} private)` : 'repos check skipped'} · rate limit: ${ghTester._cache.rateLimitRemaining ?? rateRem ?? 'N/D'}`
         };
       }
       return {
@@ -1625,6 +1643,8 @@ export const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, {
           status: 'DISCONNECTED',
           configured: false,
+          repoMode: github.repoMode || 'SELECTED',
+          repositories: [],
           pipelines: [],
           dora: null,
           error: 'GitHub Integration token unconfigured in production'
@@ -1633,7 +1653,18 @@ export const server = http.createServer(async (req, res) => {
 
       const pipelines = await github.getPipelines();
       const dora = await github.getDoraMetrics();
-      return sendJson(res, 200, { status: 'CONNECTED', configured: true, pipelines, dora });
+      const discovered = Array.isArray(github._cache?.discoveredRepos) ? github._cache.discoveredRepos : [];
+      return sendJson(res, 200, {
+        status: 'CONNECTED',
+        configured: true,
+        source: github.isMock ? TELEMETRY_SOURCES.DEMO : TELEMETRY_SOURCES.LIVE_API,
+        repoMode: github.repoMode || 'SELECTED',
+        repositories: discovered,
+        discoveredReposCount: github.repoMode === 'ALL' ? discovered.length : (github.repos?.length || 0),
+        rateLimitRemaining: github._cache?.rateLimitRemaining ?? null,
+        pipelines,
+        dora
+      });
     }
 
     // ---------------------------------------------------------
@@ -2479,7 +2510,10 @@ export const server = http.createServer(async (req, res) => {
           },
           github: {
             owner: github.org || 'luanchaaves',
+            repoMode: github.repoMode || 'SELECTED',
             repos: github.repos || [],
+            discoveredReposCount: Array.isArray(github._cache?.discoveredRepos) ? github._cache.discoveredRepos.length : null,
+            discoveredAt: github._cache?.discoveredAt ? new Date(github._cache.discoveredAt).toISOString() : null,
             hasSecret: Boolean(github.token),
             rateLimitRemaining: github._cache?.rateLimitRemaining ?? null,
             configSource: dynGithubRec ? 'POSTGRES_DYNAMIC' : (envGithubConfig.token ? 'ENV_BOOTSTRAP' : 'UNCONFIGURED'),
@@ -2525,6 +2559,64 @@ export const server = http.createServer(async (req, res) => {
             configured: Boolean(activeBackupConfig.repository && activeBackupConfig.authorizedDest && activeBackupConfig.hasSecret)
           }
         }
+      });
+    }
+
+    if (pathname === '/api/v1/integrations/github/discover-repos' && method === 'POST') {
+      if (!requireAuth(ROLES.ADMIN)) return;
+      const body = await getBody();
+      // Reuse stored PAT from PostgreSQL or env without ever exposing it; allow temporary unsaved PAT if provided during initial setup
+      const dynGithubRec = db.integrations.list({ includeSecrets: true }).find(i => String(i.type).toUpperCase() === 'GITHUB');
+      const tokenToUse = (typeof body.secret === 'string' && body.secret.trim().length > 0)
+        ? body.secret.trim()
+        : (dynGithubRec?.secret || github.token || null);
+
+      if (!tokenToUse) {
+        return sendJson(res, 400, { success: false, error: 'Nenhum PAT GitHub configurado. Salve ou informe um PAT read-only primeiro.' });
+      }
+
+      const forceRefresh = body.forceRefresh !== false;
+      let result;
+      if (tokenToUse === github.token && !github.isMock) {
+        result = await github.discoverAuthorizedRepos({ forceRefresh });
+      } else {
+        const tempGh = new GitHubAdapter({
+          token: tokenToUse,
+          owner: body.owner || github.org || 'luanchaaves',
+          repoMode: 'ALL',
+          isMock: false
+        });
+        result = await tempGh.discoverAuthorizedRepos({ forceRefresh: true });
+      }
+
+      const audit = createAuditEntry({
+        actor: authUser?.username || 'admin',
+        action: 'DISCOVER_GITHUB_REPOS',
+        resource: 'INTEGRATION:GITHUB',
+        result: result.ok ? 'SUCCESS' : 'FAILURE',
+        correlationId,
+        details: { repoCount: Array.isArray(result.repos) ? result.repos.length : 0, fromCache: Boolean(result.fromCache) }
+      });
+      await db.auditLogs.createAsync(audit);
+      auditLogs.unshift(audit);
+
+      if (!result.ok) {
+        return sendJson(res, result.status === 401 ? 401 : 502, {
+          success: false,
+          error: result.error || 'Falha ao descobrir repositórios no GitHub',
+          rateLimitRemaining: result.rateLimitRemaining ?? null
+        });
+      }
+
+      return sendJson(res, 200, {
+        success: true,
+        total: result.repos.length,
+        privateCount: result.repos.filter(r => r.private).length,
+        fromCache: Boolean(result.fromCache),
+        rateLimited: Boolean(result.rateLimited),
+        rateLimitRemaining: result.rateLimitRemaining ?? null,
+        discoveredAt: result.discoveredAt || new Date().toISOString(),
+        repos: result.repos
       });
     }
 
