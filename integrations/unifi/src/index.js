@@ -1,6 +1,6 @@
 /**
  * NEXUS — UniFi SDN Controller Integration Adapter
- * Gateway: USG-3P, Switch: US-16-150W, AP: U7-LR / UAP-LR, Controller v10.6.101 (Ubuntu LXC)
+ * Gateway: USG-3P, Switch: US-16-150W, AP: AC LR (UAP-AC-LR), Controller (Ubuntu LXC)
  * Implements full session login and cookie renewal, live telemetry queries, and strict read-only security.
  * Completely eliminates static fallbacks (38.4W, 18 clients, 8.1ms WAN) in real mode.
  * Classifies data provenance: LIVE_API, LIVE_PROBE, HISTORICAL, DEMO, UNAVAILABLE.
@@ -19,6 +19,17 @@ function requestUniFi(urlStr, options = {}) {
     try {
       const url = new URL(urlStr);
       const isHttps = url.protocol === 'https:';
+      const isLoopback = url.hostname === '127.0.0.1' || url.hostname === 'localhost' || url.hostname === '::1';
+      if (!isHttps && !(options.allowInsecureHttp || (isLoopback && process.env.NODE_ENV === 'test'))) {
+        return resolve({
+          ok: false,
+          status: 400,
+          statusText: 'Insecure Protocol Rejected',
+          headers: {},
+          data: null,
+          error: 'INSECURE_HTTP_REJECTED: HTTPS is required for authenticated UniFi Controller connections'
+        });
+      }
       const client = isHttps ? https : http;
       const timeoutMs = options.timeoutMs || 4000;
       const pinnedFingerprint = options.pinnedFingerprint ? options.pinnedFingerprint.replace(/:/g, '').toUpperCase() : null;
@@ -286,9 +297,9 @@ export class UniFiAdapter {
           updatedAt: new Date().toISOString()
         },
         {
-          id: 'dev-u7-lr',
-          name: 'UniFi Access Point Long Range',
-          model: 'U7-LR',
+          id: 'dev-ac-lr',
+          name: 'UniFi Access Point AC LR',
+          model: 'AC LR',
           role: 'ACCESS_POINT',
           ip: '10.0.9.5',
           mac: '78:8a:20:77:88:99',
@@ -298,7 +309,6 @@ export class UniFiAdapter {
           clientsConnected: 18,
           channel2G: 6,
           channel5G: 44,
-          channel6G: 37,
           _isDemo: true,
           source: TELEMETRY_SOURCES.DEMO,
           updatedAt: new Date().toISOString()
@@ -413,19 +423,18 @@ export class UniFiAdapter {
         updatedAt: new Date().toISOString()
       },
       {
-        id: 'dev-u7-lr',
-        name: 'UniFi Access Point Long Range',
-        model: 'U7-LR',
+        id: 'dev-ac-lr',
+        name: 'UniFi Access Point AC LR',
+        model: 'AC LR',
         role: 'ACCESS_POINT',
         ip: apHw.management_ip || apHw.ip,
-        mac: apHw.mac || '74:83:c2:cc:fd:12',
+        mac: apHw.mac || null,
         status: apProbe.open ? 'HEALTHY' : 'DEGRADED',
         authStatus,
         latencyMs: apProbe.latencyMs,
         clientsConnected: null, // Strictly null: no fake 18 clients
-        channel2G: 6,
-        channel5G: 44,
-        channel6G: 37,
+        channel2G: null,
+        channel5G: null,
         _isDemo: false,
         source: apProbe.open ? TELEMETRY_SOURCES.LIVE_PROBE : TELEMETRY_SOURCES.UNAVAILABLE,
         updatedAt: new Date().toISOString()
@@ -477,7 +486,13 @@ export class UniFiAdapter {
       };
     }
 
-    // Dynamic Live Topology Graph
+    // Dynamic Topology Graph — prefer live authenticated UniFi devices; mark non-discovered links honestly as HISTORICAL/UNKNOWN
+    const liveDevices = await this.getDevices();
+    const hasLiveApi = liveDevices.some(d => d.source === TELEMETRY_SOURCES.LIVE_API);
+    const liveUsg = liveDevices.find(d => d.role === 'GATEWAY');
+    const liveSw = liveDevices.find(d => d.role === 'SWITCH');
+    const liveAp = liveDevices.find(d => d.role === 'ACCESS_POINT');
+
     const inventory = loadInventory();
     const hwList = inventory.data?.physical_hardware || [];
 
@@ -487,25 +502,28 @@ export class UniFiAdapter {
     const v1Hw = hwList.find(h => h.id === 'PHYS-01') || { management_ip: '10.0.12.10' };
     const pve01Hw = hwList.find(h => h.id === 'PHYS-02') || { management_ip: '10.0.12.18' };
 
+    const apModel = liveAp?.model || 'AC LR';
+    const linkSource = hasLiveApi ? TELEMETRY_SOURCES.LIVE_API : TELEMETRY_SOURCES.HISTORICAL;
+
     const links = [
-      { source: 'usg-3p', target: 'us-16-150w', port: 'LAN1 -> Port 1', speed: '1 Gbps', status: 'ONLINE' },
-      { source: 'us-16-150w', target: 'u7-lr', port: 'Port 8 (PoE+)', speed: '1 Gbps', status: 'ONLINE' },
-      { source: 'us-16-150w', target: 'pve-v1', port: 'Port 3', speed: '1 Gbps', status: 'ONLINE' },
-      { source: 'us-16-150w', target: 'pve-01', port: 'Port 4', speed: '1 Gbps', status: 'ONLINE' },
-      { source: 'us-16-150w', target: 'pc-gamer', port: 'Port 5', speed: '1 Gbps', status: 'ONLINE' },
-      { source: 'u7-lr', target: 'ipad-kiosk', port: 'Wi-Fi 5GHz (V_WIFI)', speed: '433 Mbps', status: 'ONLINE' },
-      { source: 'us-16-150w', target: 'pve-03', port: 'Port 6 (Planned)', speed: '1 Gbps', status: 'PENDING_PSU' }
+      { source: 'usg-3p', target: 'us-16-150w', port: 'LAN1 -> Port 1', speed: hasLiveApi ? '1 Gbps' : null, status: liveSw?.status || 'HISTORICAL', provenance: linkSource },
+      { source: 'us-16-150w', target: 'ap-01', port: 'PoE Port', speed: hasLiveApi ? '1 Gbps' : null, status: liveAp?.status || 'HISTORICAL', provenance: linkSource },
+      { source: 'us-16-150w', target: 'pve-v1', port: 'V_LAB Trunk', speed: null, status: 'HISTORICAL', provenance: TELEMETRY_SOURCES.HISTORICAL },
+      { source: 'us-16-150w', target: 'pve-01', port: 'V_LAB Trunk', speed: null, status: 'HISTORICAL', provenance: TELEMETRY_SOURCES.HISTORICAL },
+      { source: 'us-16-150w', target: 'pve-03', port: 'V_LAB Trunk', speed: null, status: 'HISTORICAL', provenance: TELEMETRY_SOURCES.HISTORICAL },
+      { source: 'us-16-150w', target: 'pc-gamer', port: 'V_LAB Access', speed: null, status: 'HISTORICAL', provenance: TELEMETRY_SOURCES.HISTORICAL },
+      { source: 'ap-01', target: 'ipad-kiosk', port: 'V_WIFI (WLAN)', speed: null, status: 'HISTORICAL', provenance: TELEMETRY_SOURCES.HISTORICAL }
     ];
 
     const nodes = [
-      { id: 'usg-3p', label: 'USG-3P Gateway', type: 'GATEWAY', ip: usgHw.management_ip, vlan: 1, status: 'ONLINE' },
-      { id: 'us-16-150w', label: 'US-16-150W Switch', type: 'SWITCH', ip: swHw.management_ip || swHw.ip, vlan: 1, status: 'ONLINE' },
-      { id: 'u7-lr', label: 'U7-LR Access Point', type: 'AP', ip: apHw.management_ip || apHw.ip, vlan: 1, status: 'ONLINE' },
-      { id: 'pve-v1', label: 'pve-v1 (Positivo Master C6300)', type: 'HYPERVISOR', ip: v1Hw.management_ip, vlan: 4, status: 'ONLINE' },
-      { id: 'pve-01', label: 'pve-01 (Homelab SFF Host)', type: 'HYPERVISOR', ip: pve01Hw.management_ip, vlan: 4, status: 'ONLINE' },
-      { id: 'pc-gamer', label: 'Gaming PC (Win11 PC-LUAN)', type: 'DESKTOP', ip: '10.0.12.20', vlan: 4, status: 'ONLINE' },
-      { id: 'ipad-kiosk', label: 'iPad 5th Gen (Kiosk PWA)', type: 'PWA_KIOSK', ip: '10.0.13.50', vlan: 2, status: 'ONLINE' },
-      { id: 'pve-03', label: 'nexus-core (Proxmox 03)', type: 'FUTURE_HOST', ip: '10.0.12.30', vlan: 4, status: 'PENDING_HARDWARE_PSU' }
+      { id: 'usg-3p', label: 'USG-3P Gateway', type: 'GATEWAY', ip: liveUsg?.ip || usgHw.management_ip, vlan: 1, status: liveUsg?.status || 'UNKNOWN', source: liveUsg?.source || TELEMETRY_SOURCES.HISTORICAL },
+      { id: 'us-16-150w', label: 'US-16-150W Switch', type: 'SWITCH', ip: liveSw?.ip || swHw.management_ip || swHw.ip, vlan: 1, status: liveSw?.status || 'UNKNOWN', source: liveSw?.source || TELEMETRY_SOURCES.HISTORICAL },
+      { id: 'ap-01', label: `AP-01 (${apModel})`, type: 'AP', ip: liveAp?.ip || apHw.management_ip || apHw.ip, vlan: 1, status: liveAp?.status || 'UNKNOWN', source: liveAp?.source || TELEMETRY_SOURCES.HISTORICAL },
+      { id: 'pve-v1', label: 'pve-v1 (Proxmox Host 1)', type: 'HYPERVISOR', ip: v1Hw.management_ip, vlan: 4, status: 'HISTORICAL', source: TELEMETRY_SOURCES.HISTORICAL },
+      { id: 'pve-01', label: 'pve-01 (Proxmox Host 2)', type: 'HYPERVISOR', ip: pve01Hw.management_ip, vlan: 4, status: 'HISTORICAL', source: TELEMETRY_SOURCES.HISTORICAL },
+      { id: 'pve-03', label: 'pve-03 (NEXUS Dedicated Host)', type: 'HYPERVISOR', ip: '10.0.12.30', vlan: 4, status: 'OPERATIONAL_HOST', source: TELEMETRY_SOURCES.HISTORICAL },
+      { id: 'pc-gamer', label: 'Gaming PC (Win11 PC-LUAN)', type: 'DESKTOP', ip: '10.0.12.20', vlan: 4, status: 'HISTORICAL', source: TELEMETRY_SOURCES.HISTORICAL },
+      { id: 'ipad-kiosk', label: 'iPad 5th Gen (Kiosk PWA)', type: 'PWA_KIOSK', ip: '10.0.13.50', vlan: 2, status: 'HISTORICAL', source: TELEMETRY_SOURCES.HISTORICAL }
     ];
 
     return {
@@ -513,7 +531,8 @@ export class UniFiAdapter {
       links,
       edges: links,
       _isDemo: false,
-      source: TELEMETRY_SOURCES.HISTORICAL
+      source: hasLiveApi ? TELEMETRY_SOURCES.LIVE_API : TELEMETRY_SOURCES.HISTORICAL,
+      collectedAt: new Date().toISOString()
     };
   }
 
@@ -567,28 +586,30 @@ export class UniFiAdapter {
     }
 
     const devices = await this.getDevices();
-    const usg = devices.find(d => d.model === 'USG-3P') || {};
-    const sw = devices.find(d => d.model === 'US-16-150W') || {};
-    const ap = devices.find(d => d.model === 'U7-LR') || {};
+    const usg = devices.find(d => d.role === 'GATEWAY' || d.model === 'USG-3P') || {};
+    const sw = devices.find(d => d.role === 'SWITCH' || d.model === 'US-16-150W') || {};
+    const ap = devices.find(d => d.role === 'ACCESS_POINT') || {};
     const ctrl = devices.find(d => d.role === 'CONTROLLER') || {};
 
     const isLiveApi = devices.some(d => d.source === TELEMETRY_SOURCES.LIVE_API);
 
     return {
-      gatewayModel: 'UniFi USG-3P',
+      gatewayModel: usg.model || 'UniFi USG-3P',
       gatewayStatus: usg.status || 'UNKNOWN',
       gatewayLatencyMs: usg.latencyMs ?? null,
-      wanStatus: usg.wanStatus || (usg.status === 'HEALTHY' ? 'ONLINE' : 'DEGRADED'),
-      internetLatencyMs: usg.wanLatencyMs ?? null, // Real ping to 1.1.1.1 or null (never fake 8.1ms)
-      switchPoEUsageWatts: sw.poeWattsUsed ?? null, // Real poeWatts or null (never fake 38.4W)
+      wanStatus: usg.wanStatus || (usg.status === 'HEALTHY' ? 'ONLINE' : 'UNKNOWN'),
+      internetLatencyMs: usg.wanLatencyMs ?? null,
+      switchPoEUsageWatts: sw.poeWattsUsed ?? null,
       switchPoEMaxWatts: sw.poeWattsMax ?? 150.0,
-      switchPortsActive: sw.portsActive ?? null,   // Real or null
+      switchPortsActive: sw.portsActive ?? null,
       switchPortsTotal: sw.portsTotal ?? 16,
-      apClients: ap.clientsConnected ?? null,      // Real or null (never fake 18 clients)
-      controllerStatus: ctrl.status || 'UNKNOWN',
-      controllerVersion: ctrl.version || '10.6.101',
-      throughput: '1.0 Gbps',
-      source: isLiveApi ? TELEMETRY_SOURCES.LIVE_API : TELEMETRY_SOURCES.LIVE_PROBE
+      apModel: ap.model || 'AC LR',
+      apClients: ap.clientsConnected ?? null,
+      controllerStatus: ctrl.status || (isLiveApi ? 'ONLINE' : 'UNKNOWN'),
+      controllerVersion: ctrl.version || null,
+      throughput: isLiveApi ? '1.0 Gbps' : null,
+      source: isLiveApi ? TELEMETRY_SOURCES.LIVE_API : TELEMETRY_SOURCES.LIVE_PROBE,
+      collectedAt: new Date().toISOString()
     };
   }
 }

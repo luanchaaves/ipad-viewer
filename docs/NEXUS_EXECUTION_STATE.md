@@ -1,61 +1,30 @@
-# NEXUS COMMAND CENTER — ESTADO DE EXECUÇÃO (EXECUTION STATE)
+# NEXUS COMMAND CENTER — ESTADO DE EXECUÇÃO (OPERAÇÃO NEXUS INFINITY)
 
-**Data de Atualização:** 2026-12-16T22:25:00-03:00  
+**Data de Atualização:** 2026-12-16T23:45:00-03:00  
 **Branch:** `feature/nexus-foundation`  
-**Estado Geral:** MILESTONE 18 — FINAL ACCEPTANCE GATE CERTIFIED  
-**Homologação Automatizada:** 9/9 Suítes Verdes (41.2s) | Security Scan: 0 Leaks / 0 Private IPs  
+**Classificação Geral Atual:** `READY_FOR_DEPLOYMENT` (Quality Gate Definitivo 100% aprovado; execução remota em `pve-03` e comissionamento autenticado bloqueados apenas por credenciais SSH/API não provisionadas localmente).
 
 ---
 
-## 1. Tabela de Estado das Fases (18/18)
+## 1. Estado das Fases — Operação NEXUS Infinity
 
-| Fase | Descrição | Status | Testes / Evidências |
+| Fase | Escopo | Status | Evidência / Bloqueio |
 |---|---|---|---|
-| **Fase 01** | Auditoria e Consolidação | `COMPLETED` | Auditoria completa, limpeza de código morto, 9 documentos de memória permanente versionados em `docs/`. |
-| **Fase 02** | Integridade Global da Telemetria | `COMPLETED` | Taxonomia 6-tier (`LIVE_API`, `LIVE_AGENT`, etc.), eliminação total de fallbacks fictícios, agregação dinâmica de CPU/RAM. |
-| **Fase 03** | Gaming e Workstation | `VALIDATED_PHYSICAL` | PresentMon 2.6.1 real, streaming contínuo sem dados fictícios, normalização null/ND e CS2 real no PC-LUAN. |
-| **Fase 04** | Infrastructure Center | `IMPLEMENTED_NOT_PHYSICALLY_VALIDATED` | Pre-flight TLS Pinning certificado (socket destruído antes de headers), Proxmox v1 e pve01, privsep=1 ACL PVEAuditor. Host pve-03 bloqueado aguardando PSU. |
-| **Fase 05** | Network Operations Center | `IMPLEMENTED_NOT_PHYSICALLY_VALIDATED` | Conector UniFi autenticado com Pre-flight TLS Pinning, sessão com cookie e CSRF token, topologia USG-3P/US-16/U7-LR. |
-| **Fase 06** | Applications & Business Systems | `VALIDATED_AUTOMATED` | HealthCheckScheduler com 8 targets categorizados: 5 `PUBLISHED` (RoboLed Cotação, Contrato, Mkt, Bruno Wash, Portal Luan Chaves) e 3 `DEVELOPMENT` (GrowthOS, RoboLed Gestão, Partner). |
-| **Fase 07** | DevOps Command Center | `VALIDATED_AUTOMATED` | GitHub Actions API, rate limiting, pipeline status e histórico de execuções. |
-| **Fase 08** | Observabilidade e Incidentes | `VALIDATED_AUTOMATED` | IncidentEngine, P1-P4 SLA, deduplicação, flapping suppression, health scheduler ativo. |
-| **Fase 09** | Security Operations Center | `VALIDATED_AUTOMATED` | RBAC, session revocation, audit log, pre-flight TLS pinning e cálculo dinâmico de findings rotulados como `HISTORICAL`. |
-| **Fase 10** | AI & Automation Center | `VALIDATED_AUTOMATED` | AutomationEngine, regras ativas, supervisão de agentes em `STANDBY` (zero agentes sinteticamente ativos) e pipeline de eventos. |
-| **Fase 11** | Streaming e Stream Deck | `VALIDATED_AUTOMATED` | OBS WebSocket v5 connector read-only com fail-closed (503), Stream Deck allowlist, ingestão de layout JSON PhoneBox. |
-| **Fase 12** | BI e Personal Command | `VALIDATED_AUTOMATED` | Business Intelligence, agregação de métricas com mascaramento rigoroso de faturamento para sessões Kiosk. |
-| **Fase 13** | Dashboard Studio & Settings | `VALIDATED_AUTOMATED` | Edição dinâmica de configurações, persistência relacional de layouts e widgets customizáveis. |
-| **Fase 14** | PostgreSQL e Persistência Real | `VALIDATED_AUTOMATED` | PostgreSQL 16 como fonte da verdade operacional em PRODUCTION. Iniciação com DDL migrations, write-through SQL em todas as mutações, fail-fast fatal se banco indisponível, e restauração comprovada pós-recriação do container. |
-| **Fase 15** | Segurança Global e DevSecOps | `VALIDATED_AUTOMATED` | Rate limiting, brute-force protection, CSP, input sanitization e scanner de 98 arquivos com zero vazamento. |
-| **Fase 16** | NEXUS Signature e iPadOS 16 | `VALIDATED_AUTOMATED` | Layout 4:3 1024x768, touch targets 44px, dock flutuante de navegação, memory soak test limpo (162ms). |
-| **Fase 17** | Deployment Definitivo | `VALIDATED_AUTOMATED` | Docker Compose de produção com `HOST=0.0.0.0`, PostgreSQL 16 e Core API, runbook de operações e `.env.production.local`. |
-| **Fase 18** | Homologação Global | `VALIDATED_AUTOMATED` | Suíte master com 9/9 suítes verdes (Unit, Negative Auth, Persistence, Agents, Engines, Infra Reborn, Memory Soak, Core API, Production Mode). Teste contínuo 168h classificado como `PENDING_PHYSICAL_IPAD_DEPLOYMENT`. |
-
----
-
-## 2. Registro de Bloqueios e Impedimentos Externos
-
-1. **Hardware Físico Mini PC 3 (pve-03 / nexus-core):**
-   - *Status:* `BLOCKED_ON_HARDWARE_PSU`
-   - *Descrição:* Aguardando entrega física da fonte de alimentação do Mini PC 3 para instalação física no rack e comissionamento do nó Proxmox 3.
-   - *Mitigação:* A stack Docker de produção está pronta e validada localmente.
-
-2. **Roteamento de Rede do UniFi Controller:**
-   - *Status:* `IMPLEMENTED_NOT_PHYSICALLY_VALIDATED`
-   - *Descrição:* O conector view-only do UniFi com pre-flight TLS pinning está implementado e coberto por testes. A validação com o controlador físico depende de liberação de rota na LAN interna.
-
-3. **Desktop Workstation OBS WebSocket:**
-   - *Status:* `IMPLEMENTED_NOT_PHYSICALLY_VALIDATED`
-   - *Descrição:* O cliente OBS WebSocket v5 opera em modo fail-closed estrito (503 quando desligado). A integração ao vivo depende da estação de trabalho física estar ligada com o OBS Studio e o servidor WebSocket ativos.
-
-4. **Teste de Estabilidade Contínua de 168h:**
-   - *Status:* `PENDING_PHYSICAL_IPAD_DEPLOYMENT`
-   - *Descrição:* A homologação automatizada de consumo de memória WebKit (500 ciclos DOM) passou com zero vazamentos. O teste de queima contínuo de 168 horas (7 dias) iniciará imediatamente após o iPad ser instalado no suporte com Acesso Guiado ativo.
-
----
-
-## 3. Próximos Passos Operacionais
-
-1. Instalar fisicamente o Mini PC 3 (`nexus-core`) quando a fonte for entregue.
-2. Iniciar contêineres Docker (`docker compose up -d`).
-3. Emparelhar o iPad de 5ª Geração no modo Guided Access (Acesso Guiado) apontando para o IP/domínio da LAN.
-4. Iniciar contagem regressiva do teste de estabilidade de 168 horas no quiosque.
+| **Fase 01** | Quality Gate Definitivo (PostgreSQL Transacional, CI, TLS/SSRF, Telemetria) | `VALIDATED` | SQL transacional (`commitMutation` + `BEGIN/COMMIT/ROLLBACK`) antes da resposta HTTP; zero JSON operacional ou ressurreição em `PRODUCTION`; 12 tabelas + índices; fix `pg_isready -U nexus -d nexus_db` na CI; SSRF + rejeição HTTP inseguro; 9/9 suítes verdes. |
+| **Fase 02** | Preparação do Proxmox `pve-03` (PVE 9.3.1 / Trixie) | `BLOCKED` | Host `pve-03` alcançável via ICMP/TCP 22/8006 e certificado TLS verificado; script idempotente `infrastructure/proxmox/01-prepare-pve03.sh` pronto. Bloqueio: chave SSH/senha `root` do `pve-03` indisponível localmente. |
+| **Fase 03** | Criação da VM `nexus-core` (VMID 100, Ubuntu 24.04) | `BLOCKED` | Script idempotente `infrastructure/proxmox/02-create-vm-nexus-core.sh` pronto (OVMF, q35, 4 vCPU host, 8192MB RAM sem ballooning, 80GiB `local-lvm` SSD+discard, verificação SHA256 + ARP). Dependente do acesso SSH ao `pve-03`. |
+| **Fase 04** | Preparação do Ubuntu 24.04 LTS (`nexus-core`) | `BLOCKED` | Script `infrastructure/proxmox/03-prepare-ubuntu-nexus.sh` pronto (Docker Engine, UFW 22/80/443, `/opt/nexus`, permissões 700/600, rotação de logs). Dependente da Fase 03. |
+| **Fase 05** | Deployment Definitivo (Docker Compose + HTTPS Nginx + Backup) | `IMPLEMENTED_NOT_PHYSICALLY_VALIDATED` | `docker-compose.yml` endurecido: apenas reverse proxy 80/443 publicado; `core-api` e `postgres` isolados na rede interna; `pg-backup` consistente com verificação `pg_restore --list`; `generate-private-ca.sh` compatível com iPadOS 16 Safari (SAN + <= 397d). |
+| **Fase 06** | Homologação do Banco em Produção | `IMPLEMENTED_NOT_PHYSICALLY_VALIDATED` | Comprovado em CI PostgreSQL 16 real (incluindo recriação de container, rollback em outage, zero ressurreição JSON e restauração isolada em banco temporário); script `verify-pg-restore.sh` pronto para execução pós-deploy na VM. |
+| **Fase 07** | Integração dos Três Proxmox (`v1`, `pve01`, `pve-03`) | `BLOCKED` | Adaptador multi-node 3 hosts sem fingerprints hardcoded implementado; `pve-03` e `v1` alcançáveis na porta 8006 com fingerprints TLS extraídos; `pve01` offline/inalcançável no momento; tokens `PROXMOX_TOKEN_SECRET` vazios em `.env.production.local`. |
+| **Fase 08** | UniFi Network Operations | `BLOCKED` | Adaptador atualizado (modelo `AC LR` corrigido, topologia sem links/velocidades inventados, HTTPS obrigatório); controlador alcançável na porta 8443 com fingerprint TLS extraído; `UNIFI_PASSWORD` vazio em `.env.production.local`. |
+| **Fase 09** | Sistemas Empresariais (8 Aplicações) | `VALIDATED` | Probing empírico ao vivo confirmou **6 PUBLISHED** (incluindo `roboledpartner.com.br` HTTP 200; `brunowash.luanchaves.com.br` retornou HTTP 530 real do Cloudflare Tunnel) e **2 DEVELOPMENT** (`growthos`, `gestao.roboledpartner.com.br` DNS `ENOTFOUND`). |
+| **Fase 10** | DevOps Command Center (GitHub) | `IMPLEMENTED_NOT_PHYSICALLY_VALIDATED` | Multi-repo real (8 repositórios reais de `luanchaaves`), TTL cache 60s, proteção de rate limit e métricas DORA calculadas apenas com amostra real (>=5 runs), nunca inventadas. |
+| **Fase 11** | Windows Agent & Gaming Center | `VALIDATED` | Homologação física prévia no PC-LUAN preservada integralmente; migração do `NEXUS_URL` aguarda HTTPS operacional da VM `nexus-core`. |
+| **Fase 12** | Observabilidade, NOC & Incidentes | `VALIDATED` | HealthCheckScheduler, incidentes persistidos em PostgreSQL (`createAsync`/`acknowledgeAsync`/`resolveAsync`), retenção automática de `nexus_time_series` e endpoint `/api/v1/observability/soak`. |
+| **Fase 13** | SOC, AI, Automações, BI & Streaming | `VALIDATED` | SOC com postura dinâmica (sem `HARDENED` fixo) + controles runtime reais; BI e Personal sem dados sintéticos em produção (`UNAVAILABLE`/`null`); agentes AI em `STANDBY`; ações remotas bloqueadas (403) sob `NEXUS_READ_ONLY_MODE=true`. |
+| **Fase 14** | Central de Configurações (Config Studio) | `VALIDATED` | Endpoints `/api/v1/settings` e `/api/v1/integrations` (CRUD + `/test`) com criptografia AES-256-GCM, mascaramento de segredos e proteção SSRF persistidos em PostgreSQL (`nexus_integrations`). |
+| **Fase 15** | NEXUS Signature & iPadOS 16 | `IMPLEMENTED_NOT_PHYSICALLY_VALIDATED` | Identidade Signature preservada integralmente; corrigidos labels `AC LR` e `pve-03`; CA privada + perfil `/ca/nexus-root-ca.crt` preparados. Validação física no iPad (VLAN 2 -> VLAN 4) pendente do deploy da VM. |
+| **Fase 16** | Backup, DR & Retenção | `IMPLEMENTED_NOT_PHYSICALLY_VALIDATED` | Serviço `pg-backup` com checagem de disco (>=15% livre), retenção 7d, verificação automática e `verify-pg-restore.sh`. Destino de cópia off-host criptografada permanece como risco pendente até definição do proprietário. |
+| **Fase 17** | Resiliência & Operação 24/7 | `IMPLEMENTED_NOT_PHYSICALLY_VALIDATED` | Graceful shutdown (`SIGTERM`/`SIGINT`), `/api/v1/ready` acoplado ao PostgreSQL, políticas `restart: unless-stopped`, limites de CPU/RAM e rotação de logs configurados. Testes de reboot da VM/host pendentes da Fase 03/05. |
+| **Fase 18** | CI/CD, Certificação & Soak 168h | `IMPLEMENTED_NOT_PHYSICALLY_VALIDATED` | CI obrigatória com PostgreSQL 16 real (sem skips silenciosos) e 9/9 suítes aprovadas; rotina independente `soak-168h-monitor.sh` pronta. Teste físico de 168h: `PENDING_PHYSICAL_IPAD_DEPLOYMENT`. |

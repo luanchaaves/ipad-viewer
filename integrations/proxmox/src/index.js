@@ -18,6 +18,16 @@ function requestJson(urlStr, options = {}) {
     try {
       const url = new URL(urlStr);
       const isHttps = url.protocol === 'https:';
+      const isLoopback = url.hostname === '127.0.0.1' || url.hostname === 'localhost' || url.hostname === '::1';
+      // Reject insecure HTTP for authenticated integrations outside local test harnesses
+      if (!isHttps && !(options.allowInsecureHttp || (isLoopback && process.env.NODE_ENV === 'test'))) {
+        return resolve({
+          ok: false,
+          status: 400,
+          statusText: 'Insecure Protocol Rejected',
+          error: 'INSECURE_HTTP_REJECTED: HTTPS is required for authenticated Proxmox API connections'
+        });
+      }
       const client = isHttps ? https : http;
       const timeoutMs = options.timeoutMs || 4000;
       const pinnedFingerprint = options.pinnedFingerprint ? options.pinnedFingerprint.replace(/:/g, '').toUpperCase() : null;
@@ -137,6 +147,17 @@ export class ProxmoxAdapter {
     } else {
       this.nodes = [];
     }
+  }
+
+  /**
+   * Dynamically register or update hypervisor nodes from Config Studio / PostgreSQL
+   */
+  updateNodes(nodes = []) {
+    if (!Array.isArray(nodes)) return;
+    this.nodes = nodes.map(n => ({
+      ...n,
+      pinnedFingerprint: n.pinnedFingerprint || this.pinnedFingerprint
+    }));
   }
 
   /**

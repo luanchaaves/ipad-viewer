@@ -140,13 +140,14 @@ export const Views = {
     title: 'Infrastructure Center',
     render: async (container, api) => {
       let nodesData = [];
-      let futureNode = { name: 'nexus-core (pve-03)', status: 'PENDING_HARDWARE_PSU' };
+      let futureNode = { name: 'pve-03 (nexus-core)', status: 'INSTALLED_PROXMOX_9_3' };
       if (api) {
         try {
           const res = await api.get('/infrastructure');
           if (res && res.nodes) {
             nodesData = res.nodes;
-            if (res.futureNode) futureNode = res.futureNode;
+            if (res.dedicatedNexusHost) futureNode = res.dedicatedNexusHost;
+            else if (res.futureNode) futureNode = res.futureNode;
           }
         } catch {}
       }
@@ -277,7 +278,7 @@ export const Views = {
         poeWatts: 'N/D',
         clients: 'N/D',
         gatewayModel: 'USG-3P',
-        apModel: 'U7-LR'
+        apModel: 'AC LR'
       };
       if (api) {
         try {
@@ -286,6 +287,7 @@ export const Views = {
             netMetrics.wanLatency = res.metrics.internetLatencyMs != null ? `${res.metrics.internetLatencyMs} ms` : 'N/D';
             netMetrics.poeWatts = res.metrics.switchPoEUsageWatts != null ? `${res.metrics.switchPoEUsageWatts} W` : 'N/D';
             netMetrics.clients = res.metrics.apClients != null ? res.metrics.apClients : 'N/D';
+            if (res.metrics.apModel) netMetrics.apModel = res.metrics.apModel;
           }
         } catch {}
       }

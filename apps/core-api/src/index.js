@@ -29,7 +29,7 @@ if (process.env.NODE_ENV !== 'test' && typeof process.loadEnvFile === 'function'
 
 // Engines & Security
 import { ROLES, validateActionPayload, validateAiEvent, NEXUS_MODES, getNexusMode, INTEGRATION_STATUS, TELEMETRY_SOURCES } from '../../../packages/contracts/src/index.js';
-import { signToken, verifyToken, hasRole, createAuditEntry, RateLimiter, SECURITY_HEADERS, sanitizeLog, verifyPassword, hashPassword } from '../../../packages/security/src/index.js';
+import { signToken, verifyToken, hasRole, createAuditEntry, RateLimiter, SECURITY_HEADERS, sanitizeLog, verifyPassword, hashPassword, validateSafeEndpointUrl } from '../../../packages/security/src/index.js';
 import { calculateHealthScore, HealthCheckScheduler } from '../../../packages/monitoring-engine/src/index.js';
 import { analyzeFrametimes } from '../../../packages/gaming-engine/src/index.js';
 import { CircuitBreaker, executeRule } from '../../../packages/automation-engine/src/index.js';
@@ -79,7 +79,7 @@ let proxmoxNodes = [];
 if (process.env.PROXMOX_NODES) {
   try { proxmoxNodes = JSON.parse(process.env.PROXMOX_NODES); } catch {}
 }
-if (proxmoxNodes.length === 0 && (process.env.PROXMOX_NODE_V1_URL || process.env.PROXMOX_NODE_01_URL)) {
+if (proxmoxNodes.length === 0 && (process.env.PROXMOX_NODE_V1_URL || process.env.PROXMOX_NODE_01_URL || process.env.PROXMOX_NODE_03_URL)) {
   const defaultTokenId = process.env.PROXMOX_TOKEN_ID || (process.env.PROXMOX_USER ? `${process.env.PROXMOX_USER}!nexus-token` : 'nexus-monitor@pve!nexus-token');
   const defaultSecret = process.env.PROXMOX_TOKEN_SECRET || process.env.PROXMOX_TOKEN || '';
   if (process.env.PROXMOX_NODE_V1_URL) {
@@ -89,7 +89,7 @@ if (proxmoxNodes.length === 0 && (process.env.PROXMOX_NODE_V1_URL || process.env
       baseUrl: process.env.PROXMOX_NODE_V1_URL,
       tokenId: process.env.PROXMOX_NODE_V1_TOKEN_ID || defaultTokenId,
       tokenSecret: process.env.PROXMOX_NODE_V1_TOKEN_SECRET || defaultSecret,
-      pinnedFingerprint: process.env.PROXMOX_NODE_V1_FINGERPRINT || process.env.PROXMOX_FINGERPRINT || 'B6:BB:05:10:05:52:A2:94:7F:48:4F:47:33:72:7A:51:9A:45:87:9B:CF:D1:46:02:92:31:EA:AA:A8:A2:65:6F'
+      pinnedFingerprint: process.env.PROXMOX_NODE_V1_FINGERPRINT || process.env.PROXMOX_FINGERPRINT || null
     });
   }
   if (process.env.PROXMOX_NODE_01_URL) {
@@ -99,7 +99,17 @@ if (proxmoxNodes.length === 0 && (process.env.PROXMOX_NODE_V1_URL || process.env
       baseUrl: process.env.PROXMOX_NODE_01_URL,
       tokenId: process.env.PROXMOX_NODE_01_TOKEN_ID || defaultTokenId,
       tokenSecret: process.env.PROXMOX_NODE_01_TOKEN_SECRET || defaultSecret,
-      pinnedFingerprint: process.env.PROXMOX_NODE_01_FINGERPRINT || process.env.PROXMOX_FINGERPRINT || '7B:7D:95:F9:37:E8:E4:62:04:A9:26:E0:BE:EB:DB:A5:3F:C5:4C:92:EC:A0:AF:E6:C0:0F:B1:B1:9A:8E:08:BE'
+      pinnedFingerprint: process.env.PROXMOX_NODE_01_FINGERPRINT || process.env.PROXMOX_FINGERPRINT || null
+    });
+  }
+  if (process.env.PROXMOX_NODE_03_URL) {
+    proxmoxNodes.push({
+      id: 'node-pve-03',
+      name: 'pve-03',
+      baseUrl: process.env.PROXMOX_NODE_03_URL,
+      tokenId: process.env.PROXMOX_NODE_03_TOKEN_ID || defaultTokenId,
+      tokenSecret: process.env.PROXMOX_NODE_03_TOKEN_SECRET || defaultSecret,
+      pinnedFingerprint: process.env.PROXMOX_NODE_03_FINGERPRINT || process.env.PROXMOX_FINGERPRINT || null
     });
   }
 }
@@ -127,8 +137,8 @@ const github = new GitHubAdapter({
   token: process.env.GITHUB_TOKEN,
   owner: process.env.GITHUB_OWNER || 'luanchaaves'
 });
-const business = new BusinessSystemsAdapter({ maskConfidential: false });
-const businessMasked = new BusinessSystemsAdapter({ maskConfidential: true });
+const business = new BusinessSystemsAdapter({ maskConfidential: false, isMock });
+const businessMasked = new BusinessSystemsAdapter({ maskConfidential: true, isMock });
 const windowsAgent = new WindowsAgent();
 const supervisor = new AgentSupervisor();
 const incidentManager = new IncidentManager();
@@ -202,7 +212,7 @@ healthScheduler.registerTarget({
   name: 'RoboLed Partner',
   url: 'https://roboledpartner.com.br',
   type: 'HTTPS',
-  serviceStage: 'DEVELOPMENT'
+  serviceStage: 'PUBLISHED'
 });
 
 // Trigger an initial asynchronous probe without blocking startup
@@ -348,21 +358,66 @@ export const server = http.createServer(async (req, res) => {
 
   try {
     // ---------------------------------------------------------
-    // 0. HEALTH & SSE STREAM
+    // 0. HEALTH, READINESS & SSE STREAM
     // ---------------------------------------------------------
     if (pathname === '/api/v1/health' && method === 'GET') {
       const pgStatus = await db.checkPostgresConnection();
-      return sendJson(res, 200, {
-        status: 'UP',
+      const degraded = isProduction && process.env.DATABASE_URL && !pgStatus.connected;
+      return sendJson(res, degraded ? 503 : 200, {
+        status: degraded ? 'DEGRADED' : 'UP',
         uptime: process.uptime(),
         mode: currentMode,
         timestamp: new Date().toISOString(),
-        version: '1.0.0-foundation',
+        version: '1.3.0-infinity',
         database: {
           store: pgStatus.connected ? 'postgresql_16_operational' : (isProduction ? 'FAIL_FAST_DISCONNECTED' : 'persistent_json_store'),
           sourceOfTruth: pgStatus.connected ? 'PostgreSQL 16' : (isProduction ? 'DATABASE_DISCONNECTED' : 'Local JSON'),
           postgres: pgStatus
         }
+      });
+    }
+
+    if (pathname === '/api/v1/ready' && method === 'GET') {
+      if (isProduction) {
+        const pgReady = await db.isPostgresReady();
+        if (!pgReady) {
+          return sendJson(res, 503, {
+            ready: false,
+            reason: 'PostgreSQL 16 connection pool is not ready',
+            timestamp: new Date().toISOString()
+          });
+        }
+      }
+      return sendJson(res, 200, {
+        ready: true,
+        mode: currentMode,
+        timestamp: new Date().toISOString()
+      });
+    }
+
+    if (pathname === '/api/v1/observability/soak' && method === 'GET') {
+      if (!requireAuth(ROLES.VIEWER)) return;
+      const mem = process.memoryUsage();
+      const pgReady = await db.isPostgresReady();
+      const devices = db.devices.list({ sanitize: true });
+      const ipadDevice = devices.find(d => d.deviceType === 'IPAD' || (d.name || '').toLowerCase().includes('ipad'));
+      const uptimeHours = Number((process.uptime() / 3600).toFixed(2));
+      const soakCertified = Boolean(ipadDevice && ipadDevice.status === 'ONLINE' && uptimeHours >= 168);
+      return sendJson(res, 200, {
+        status: soakCertified ? 'CERTIFIED_168H' : 'PENDING_PHYSICAL_IPAD_DEPLOYMENT',
+        targetHours: 168,
+        observedUptimeHours: uptimeHours,
+        postgresReady: pgReady,
+        memoryMb: {
+          rss: Math.round(mem.rss / 1024 / 1024),
+          heapUsed: Math.round(mem.heapUsed / 1024 / 1024),
+          heapTotal: Math.round(mem.heapTotal / 1024 / 1024)
+        },
+        activeSseClients: sseClients.size,
+        pairedDevicesCount: devices.length,
+        onlineDevicesCount: devices.filter(d => d.status === 'ONLINE').length,
+        ipadKioskDetected: Boolean(ipadDevice),
+        collectedAt: new Date().toISOString()
       });
     }
 
@@ -416,11 +471,9 @@ export const server = http.createServer(async (req, res) => {
         if (kioskValid) {
           const token = signToken({ role: ROLES.KIOSK, username: 'kiosk-ipad' });
           const entry = createAuditEntry({ actor: 'kiosk-ipad', action: 'LOGIN', resource: 'AUTH', correlationId });
+          await db.sessions.createAsync({ token, userId: 'usr-kiosk-01', role: ROLES.KIOSK, username: 'kiosk-ipad', ipAddress: clientIp, deviceInfo: req.headers['user-agent'] || 'kiosk' });
+          await db.auditLogs.createAsync(entry);
           auditLogs.unshift(entry);
-          try {
-            db.sessions.create({ token, userId: 'usr-kiosk-01', role: ROLES.KIOSK, username: 'kiosk-ipad' });
-            db.auditLogs.create(entry);
-          } catch {}
           return sendJson(res, 200, { token, user: { username: 'kiosk-ipad', role: ROLES.KIOSK } });
         }
       }
@@ -441,11 +494,9 @@ export const server = http.createServer(async (req, res) => {
           if (isValid) {
             const token = signToken({ role: persistedUser.role, username: persistedUser.username });
             const entry = createAuditEntry({ actor: persistedUser.username, action: 'LOGIN', resource: 'AUTH', correlationId });
+            await db.sessions.createAsync({ token, userId: persistedUser.id, role: persistedUser.role, username: persistedUser.username, ipAddress: clientIp, deviceInfo: req.headers['user-agent'] || 'client' });
+            await db.auditLogs.createAsync(entry);
             auditLogs.unshift(entry);
-            try {
-              db.sessions.create({ token, userId: persistedUser.id, role: persistedUser.role, username: persistedUser.username });
-              db.auditLogs.create(entry);
-            } catch {}
             return sendJson(res, 200, { token, user: { username: persistedUser.username, role: persistedUser.role } });
           }
         }
@@ -455,12 +506,12 @@ export const server = http.createServer(async (req, res) => {
       if (!isProduction) {
         if (username === 'kiosk' && password === 'kiosk') {
           const token = signToken({ role: ROLES.KIOSK, username: 'kiosk-ipad' });
-          try { db.sessions.create({ token, userId: 'usr-kiosk-01', role: ROLES.KIOSK, username: 'kiosk-ipad' }); } catch {}
+          await db.sessions.createAsync({ token, userId: 'usr-kiosk-01', role: ROLES.KIOSK, username: 'kiosk-ipad' });
           return sendJson(res, 200, { token, user: { username: 'kiosk-ipad', role: ROLES.KIOSK } });
         }
         if (username === 'admin' && (password === 'admin' || password === 'nexus2026')) {
           const token = signToken({ role: ROLES.ADMIN, username: 'admin' });
-          try { db.sessions.create({ token, userId: 'usr-admin-01', role: ROLES.ADMIN, username: 'admin' }); } catch {}
+          await db.sessions.createAsync({ token, userId: 'usr-admin-01', role: ROLES.ADMIN, username: 'admin' });
           return sendJson(res, 200, { token, user: { username: 'admin', role: ROLES.ADMIN } });
         }
       }
@@ -473,15 +524,15 @@ export const server = http.createServer(async (req, res) => {
         return sendJson(res, 401, { error: 'Authentication required' });
       }
       if (authUser.session?.id) {
-        db.sessions.revoke(authUser.session.id);
+        await db.sessions.revokeAsync(authUser.session.id);
       }
       if (authUser.token) {
         const hash = crypto.createHash('sha256').update(authUser.token).digest('hex');
-        db.sessions.revoke(hash);
+        await db.sessions.revokeAsync(hash);
       }
       const audit = createAuditEntry({ actor: authUser.username, action: 'LOGOUT', resource: 'AUTH', correlationId });
+      await db.auditLogs.createAsync(audit);
       auditLogs.unshift(audit);
-      try { db.auditLogs.create(audit); } catch {}
       return sendJson(res, 200, { success: true, message: 'Session revoked successfully' });
     }
 
@@ -560,6 +611,7 @@ export const server = http.createServer(async (req, res) => {
       const findings = loadFindings();
       const backups = loadBackups();
 
+      const pve03Node = nodesWithWorkloads.find(n => n.node === 'pve-03' || n.alias === 'pve-03' || n.id === 'node-pve-03');
       return sendJson(res, 200, {
         nodes: nodesWithWorkloads,
         drifts,
@@ -568,20 +620,20 @@ export const server = http.createServer(async (req, res) => {
         telemetrySources: {
           pveV1: nodes.find(n => n.node === 'v1' || n.node === 'pve-v1')?.source || TELEMETRY_SOURCES.UNAVAILABLE,
           pve01: nodes.find(n => n.node === 'pve01' || n.node === 'pve-01')?.source || TELEMETRY_SOURCES.UNAVAILABLE,
+          pve03: pve03Node?.source || TELEMETRY_SOURCES.UNAVAILABLE,
           baseline: TELEMETRY_SOURCES.HISTORICAL
         },
-        futureNode: {
-          name: 'nexus-core (Proxmox 03)',
-          status: 'PENDING_HARDWARE_PSU',
-          targetIp: '10.0.12.30 (V_LAB)',
-          assignedRole: 'Dedicated NEXUS 24/7 Hosting',
+        dedicatedNexusHost: {
+          name: 'pve-03 (nexus-core)',
+          status: pve03Node ? (pve03Node.status === 'online' ? 'OPERATIONAL' : pve03Node.status.toUpperCase()) : 'INSTALLED_PROXMOX_9_3',
+          assignedRole: 'Dedicated NEXUS 24/7 Hosting (VM nexus-core)',
           specs: {
-            cpu: 'Intel Core SFF Host',
-            ram: '16GB DDR4',
-            storage: '512GB NVMe SSD',
-            plannedPort: 'US-16-150W Port 6'
+            proxmoxVersion: 'Proxmox VE 9.3.1 (Debian Trixie)',
+            cpu: 'Intel Core i5-10500T (6C/12T @ 3.8 GHz)',
+            ram: '16 GB DDR4 (15 GiB usable)',
+            storage: 'WALRAM 240 GB SSD (local-lvm 130.3 GiB)'
           },
-          source: TELEMETRY_SOURCES.HISTORICAL
+          source: pve03Node?.source || TELEMETRY_SOURCES.HISTORICAL
         }
       });
     }
@@ -760,7 +812,7 @@ export const server = http.createServer(async (req, res) => {
           id: 'app-roboled-partner',
           name: 'RoboLed Partner',
           url: 'https://roboledpartner.com.br',
-          serviceStage: 'DEVELOPMENT',
+          serviceStage: 'PUBLISHED',
           status: 'HEALTHY',
           httpCode: 200,
           latencyMs: 36,
@@ -797,21 +849,43 @@ export const server = http.createServer(async (req, res) => {
       const total = findingsData.total_findings || findingsList.length;
       const closed = findingsData.summary_by_status?.CLOSED ?? findingsList.filter(f => f.lifecycle_state === 'CLOSED').length;
       const acceptedRisks = findingsData.summary_by_status?.ACCEPTED_RISK ?? findingsList.filter(f => f.lifecycle_state === 'ACCEPTED_RISK').length;
+      const openFindings = Math.max(0, total - closed - acceptedRisks);
+
+      const activeSessionsCount = (db.storage.data.sessions || []).filter(s => !s.revokedAt && new Date(s.expiresAt).getTime() > Date.now()).length;
+      const devicesList = db.devices.list({ sanitize: true });
+      const activeIncidents = incidentManager.getActiveIncidents();
+      const pgReady = await db.isPostgresReady();
+      const hasCriticalIncidents = activeIncidents.some(i => i.severity === 'P1_CRITICAL');
+      const dynamicPosture = (hasCriticalIncidents || (isProduction && !pgReady) || openFindings > 0) ? 'ATTENTION_REQUIRED' : 'MONITORED';
 
       return sendJson(res, 200, {
-        posture: 'HARDENED',
+        posture: dynamicPosture,
         source: TELEMETRY_SOURCES.HISTORICAL,
+        runtimeControlsSource: TELEMETRY_SOURCES.LIVE_API,
+        collectedAt: new Date().toISOString(),
         auditDate: findingsData.audit_date || '2026-12-14',
+        runtimeSecurity: {
+          rbacEnforced: true,
+          postgresPersistenceReady: pgReady,
+          readOnlyActionsMode: process.env.NEXUS_READ_ONLY_MODE === 'true',
+          tlsPinningConfigured: Boolean(process.env.PROXMOX_NODE_V1_FINGERPRINT || process.env.PROXMOX_NODE_03_FINGERPRINT || process.env.UNIFI_FINGERPRINT),
+          activeSessionsCount,
+          pairedDevicesCount: devicesList.length,
+          onlineDevicesCount: devicesList.filter(d => d.status === 'ONLINE').length,
+          activeIncidentsCount: activeIncidents.length
+        },
         findingsSummary: {
           total,
           closed,
-          acceptedRisks
+          acceptedRisks,
+          open: openFindings
         },
         findings: findingsList.map(f => ({
           id: f.id,
           title: f.title,
           severity: f.severity,
-          status: f.lifecycle_state || f.status
+          status: f.lifecycle_state || f.status,
+          source: TELEMETRY_SOURCES.HISTORICAL
         })),
         recentAuditLogs: db.auditLogs.query({ limit: 10 }),
         sanitizedBaseline: sanitized
@@ -1175,8 +1249,16 @@ export const server = http.createServer(async (req, res) => {
     if (pathname === '/api/v1/automations' && method === 'GET') {
       if (!requireAuth(ROLES.VIEWER)) return;
 
+      const persistedRules = db.automations.getRules();
+      if (isProduction) {
+        return sendJson(res, 200, {
+          rules: persistedRules,
+          source: TELEMETRY_SOURCES.LIVE_API
+        });
+      }
+
       return sendJson(res, 200, {
-        rules: [
+        rules: persistedRules.length > 0 ? persistedRules : [
           {
             id: 'rule-night-mode',
             name: 'Activate Night Mode at 23:00',
@@ -1191,7 +1273,8 @@ export const server = http.createServer(async (req, res) => {
             trigger: { type: 'EVENT', eventType: 'game.started' },
             actionKey: 'action.dashboard.switch_gaming'
           }
-        ]
+        ],
+        source: TELEMETRY_SOURCES.DEMO
       });
     }
 
@@ -1201,17 +1284,43 @@ export const server = http.createServer(async (req, res) => {
     if (pathname === '/api/v1/incidents' && method === 'GET') {
       if (!requireAuth(ROLES.VIEWER)) return;
 
+      const dbIncidents = db.incidents.list();
+      const memIncidents = Array.from(incidentManager.incidents.values());
+      const mergedMap = new Map();
+      for (const i of dbIncidents) mergedMap.set(i.id, i);
+      for (const i of memIncidents) if (!mergedMap.has(i.id)) mergedMap.set(i.id, i);
+
       return sendJson(res, 200, {
-        incidents: Array.from(incidentManager.incidents.values()),
+        incidents: Array.from(mergedMap.values()),
         stats: incidentManager.calculateStats()
       });
+    }
+
+    if (pathname === '/api/v1/incidents' && method === 'POST') {
+      if (!requireAuth(ROLES.OPERATOR)) return;
+      const body = await getBody();
+      if (!body.title) return sendJson(res, 400, { error: 'Missing required incident field: title' });
+      const created = await db.incidents.createAsync({
+        id: body.id,
+        title: body.title,
+        description: body.description || '',
+        severity: body.severity || 'P3_MEDIUM',
+        source: body.source || authUser?.username || 'operator'
+      });
+      incidentManager.createIncident(created);
+      const audit = createAuditEntry({ actor: authUser?.username || 'operator', action: 'CREATE_INCIDENT', resource: `INCIDENT:${created.id}`, correlationId });
+      await db.auditLogs.createAsync(audit);
+      auditLogs.unshift(audit);
+      return sendJson(res, 201, { success: true, incident: created });
     }
 
     if (pathname.startsWith('/api/v1/incidents/') && pathname.endsWith('/ack') && method === 'POST') {
       if (!requireAuth(ROLES.OPERATOR)) return;
 
       const id = pathname.split('/')[4];
-      const inc = incidentManager.acknowledge(id, authUser?.username || 'Operator');
+      const actor = authUser?.username || 'Operator';
+      const dbInc = await db.incidents.acknowledgeAsync(id, actor);
+      const inc = incidentManager.acknowledge(id, actor) || dbInc;
       return sendJson(res, 200, { incident: inc });
     }
 
@@ -1220,7 +1329,9 @@ export const server = http.createServer(async (req, res) => {
 
       const id = pathname.split('/')[4];
       const { notes } = await getBody();
-      const inc = incidentManager.resolve(id, authUser?.username || 'Operator', notes);
+      const actor = authUser?.username || 'Operator';
+      const dbInc = await db.incidents.resolveAsync(id, actor, notes);
+      const inc = incidentManager.resolve(id, actor, notes) || dbInc;
       return sendJson(res, 200, { incident: inc });
     }
 
@@ -1229,6 +1340,21 @@ export const server = http.createServer(async (req, res) => {
     // ---------------------------------------------------------
     if (pathname === '/api/v1/personal' && method === 'GET') {
       if (!requireAuth(ROLES.VIEWER)) return;
+
+      if (isProduction) {
+        return sendJson(res, 200, {
+          weather: null,
+          pomodoro: db.settings.get('personal.pomodoro', {
+            state: 'IDLE',
+            focusMinutes: 25,
+            breakMinutes: 5,
+            remainingSeconds: 1500
+          }),
+          cameras: db.settings.get('personal.cameras', []),
+          source: TELEMETRY_SOURCES.UNAVAILABLE,
+          collectedAt: new Date().toISOString()
+        });
+      }
 
       return sendJson(res, 200, {
         weather: {
@@ -1247,7 +1373,8 @@ export const server = http.createServer(async (req, res) => {
         cameras: [
           { id: 'cam-lab', name: 'Studio & Lab Camera', ip: '10.0.10.12', streamUrl: '/api/v1/camera/mjpeg?id=lab' },
           { id: 'cam-desk', name: '3D Printer / Desk View', ip: '10.0.10.15', streamUrl: '/api/v1/camera/mjpeg?id=desk' }
-        ]
+        ],
+        source: TELEMETRY_SOURCES.DEMO
       });
     }
 
@@ -1294,10 +1421,10 @@ export const server = http.createServer(async (req, res) => {
       if (!body.slug || !body.name) {
         return sendJson(res, 400, { error: 'Missing required dashboard fields: slug and name' });
       }
-      const saved = db.dashboards.saveDashboard(body.slug, body);
+      const saved = await db.dashboards.saveDashboardAsync(body.slug, body);
       const audit = createAuditEntry({ actor: authUser?.username || 'kiosk', action: 'CREATE_DASHBOARD', resource: `DASHBOARD:${body.slug}`, correlationId });
+      await db.auditLogs.createAsync(audit);
       auditLogs.unshift(audit);
-      try { db.auditLogs.create(audit); } catch {}
       return sendJson(res, 201, { success: true, dashboard: saved });
     }
 
@@ -1306,10 +1433,10 @@ export const server = http.createServer(async (req, res) => {
 
       const slug = pathname.split('/')[4];
       const body = await getBody();
-      const saved = db.dashboards.saveDashboard(slug, { ...body, slug });
+      const saved = await db.dashboards.saveDashboardAsync(slug, { ...body, slug });
       const audit = createAuditEntry({ actor: authUser?.username || 'kiosk', action: 'UPDATE_DASHBOARD', resource: `DASHBOARD:${slug}`, correlationId });
+      await db.auditLogs.createAsync(audit);
       auditLogs.unshift(audit);
-      try { db.auditLogs.create(audit); } catch {}
       return sendJson(res, 200, { success: true, dashboard: saved });
     }
 
@@ -1317,10 +1444,94 @@ export const server = http.createServer(async (req, res) => {
       if (!requireAuth(ROLES.ADMIN)) return;
 
       const slug = pathname.split('/')[4];
-      const deleted = db.dashboards.deleteDashboard(slug);
+      const deleted = await db.dashboards.deleteDashboardAsync(slug);
       const audit = createAuditEntry({ actor: authUser?.username || 'kiosk', action: 'DELETE_DASHBOARD', resource: `DASHBOARD:${slug}`, correlationId });
+      await db.auditLogs.createAsync(audit);
       auditLogs.unshift(audit);
-      try { db.auditLogs.create(audit); } catch {}
+      return sendJson(res, 200, { success: deleted });
+    }
+
+    // Settings & Config Studio Endpoints (Phase 14)
+    if (pathname === '/api/v1/settings' && method === 'GET') {
+      if (!requireAuth(ROLES.OPERATOR)) return;
+      return sendJson(res, 200, { settings: db.settings.all() });
+    }
+
+    if (pathname === '/api/v1/settings' && method === 'PUT') {
+      if (!requireAuth(ROLES.ADMIN)) return;
+      const body = await getBody();
+      if (!body || typeof body !== 'object') {
+        return sendJson(res, 400, { error: 'Invalid settings payload' });
+      }
+      const updated = {};
+      for (const [k, v] of Object.entries(body)) {
+        updated[k] = await db.settings.setAsync(k, v);
+      }
+      const audit = createAuditEntry({ actor: authUser?.username || 'admin', action: 'UPDATE_SETTINGS', resource: 'SETTINGS', correlationId, details: { keys: Object.keys(updated) } });
+      await db.auditLogs.createAsync(audit);
+      auditLogs.unshift(audit);
+      return sendJson(res, 200, { success: true, settings: db.settings.all() });
+    }
+
+    // Dynamic Integrations Management (AES-256-GCM Encrypted Secrets + SSRF Guard)
+    if (pathname === '/api/v1/integrations' && method === 'GET') {
+      if (!requireAuth(ROLES.OPERATOR)) return;
+      return sendJson(res, 200, { integrations: db.integrations.list({ includeSecrets: false }) });
+    }
+
+    if (pathname === '/api/v1/integrations' && method === 'POST') {
+      if (!requireAuth(ROLES.ADMIN)) return;
+      const body = await getBody();
+      if (!body.name || !body.type) {
+        return sendJson(res, 400, { error: 'Missing required fields: name and type' });
+      }
+      if (body.endpoint) {
+        const allowPrivateLan = ['PROXMOX', 'UNIFI', 'OBS', 'WORKSTATION'].includes(String(body.type).toUpperCase());
+        const urlCheck = validateSafeEndpointUrl(body.endpoint, { requireHttps: body.type !== 'OBS', allowPrivateLan, allowLoopback: false });
+        if (!urlCheck.valid) {
+          return sendJson(res, 400, { error: `Invalid integration endpoint: ${urlCheck.error}` });
+        }
+      }
+      const saved = await db.integrations.upsertAsync(body);
+      const audit = createAuditEntry({ actor: authUser?.username || 'admin', action: 'UPSERT_INTEGRATION', resource: `INTEGRATION:${saved.id}`, correlationId });
+      await db.auditLogs.createAsync(audit);
+      auditLogs.unshift(audit);
+      return sendJson(res, 201, { success: true, integration: saved });
+    }
+
+    if (pathname.startsWith('/api/v1/integrations/') && pathname.endsWith('/test') && method === 'POST') {
+      if (!requireAuth(ROLES.ADMIN)) return;
+      const id = pathname.split('/')[4];
+      const rec = db.integrations.findById(id, { includeSecrets: false });
+      if (!rec) return sendJson(res, 404, { error: `Integration ${id} not found` });
+      if (!rec.endpoint) return sendJson(res, 400, { error: 'Integration has no endpoint configured' });
+
+      const allowPrivateLan = ['PROXMOX', 'UNIFI', 'OBS', 'WORKSTATION'].includes(String(rec.type).toUpperCase());
+      const urlCheck = validateSafeEndpointUrl(rec.endpoint, { requireHttps: rec.type !== 'OBS', allowPrivateLan, allowLoopback: false });
+      if (!urlCheck.valid) {
+        return sendJson(res, 400, { error: `SSRF guard rejected test endpoint: ${urlCheck.error}` });
+      }
+
+      const t0 = Date.now();
+      try {
+        const probeRes = await fetch(rec.endpoint, { method: 'HEAD', signal: AbortSignal.timeout(4000) });
+        const latencyMs = Date.now() - t0;
+        const status = probeRes.ok ? 'REACHABLE' : `HTTP_${probeRes.status}`;
+        await db.integrations.recordTestResultAsync(id, status);
+        return sendJson(res, 200, { success: probeRes.ok, status, httpCode: probeRes.status, latencyMs });
+      } catch (err) {
+        await db.integrations.recordTestResultAsync(id, 'UNREACHABLE');
+        return sendJson(res, 200, { success: false, status: 'UNREACHABLE', error: err.message, latencyMs: Date.now() - t0 });
+      }
+    }
+
+    if (pathname.startsWith('/api/v1/integrations/') && !pathname.includes('/phonebox/') && method === 'DELETE') {
+      if (!requireAuth(ROLES.ADMIN)) return;
+      const id = pathname.split('/')[4];
+      const deleted = await db.integrations.deleteAsync(id);
+      const audit = createAuditEntry({ actor: authUser?.username || 'admin', action: 'DELETE_INTEGRATION', resource: `INTEGRATION:${id}`, correlationId });
+      await db.auditLogs.createAsync(audit);
+      auditLogs.unshift(audit);
       return sendJson(res, 200, { success: deleted });
     }
 
@@ -1335,7 +1546,7 @@ export const server = http.createServer(async (req, res) => {
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, '-')
           .replace(/^-|-$/g, '');
-        const saved = db.dashboards.saveDashboard(slug, {
+        const saved = await db.dashboards.saveDashboardAsync(slug, {
           slug,
           name: imported.dashboardName,
           icon: 'Smartphone',
@@ -1343,8 +1554,8 @@ export const server = http.createServer(async (req, res) => {
           source: 'phonebox_export'
         });
         const audit = createAuditEntry({ actor: authUser?.username || 'kiosk', action: 'INGEST_PHONEBOX', resource: `DASHBOARD:${slug}`, correlationId });
+        await db.auditLogs.createAsync(audit);
         auditLogs.unshift(audit);
-        try { db.auditLogs.create(audit); } catch {}
         return sendJson(res, 200, { success: true, dashboard: saved, totalImported: imported.totalImported });
       } catch (err) {
         return sendJson(res, 400, { error: 'Failed to ingest PhoneBox layout', details: err.message });
@@ -1369,7 +1580,7 @@ export const server = http.createServer(async (req, res) => {
       }
 
       const apiKey = 'nxkey_' + crypto.randomBytes(24).toString('hex');
-      const device = db.devices.register({
+      const device = await db.devices.registerAsync({
         id: deviceId,
         name: deviceName || deviceId,
         platform: platform || 'unknown',
@@ -1378,8 +1589,8 @@ export const server = http.createServer(async (req, res) => {
         status: 'PAIRED'
       });
       const audit = createAuditEntry({ actor: deviceId, action: 'PAIR_DEVICE', resource: `DEVICE:${deviceId}`, correlationId });
+      await db.auditLogs.createAsync(audit);
       auditLogs.unshift(audit);
-      try { db.auditLogs.create(audit); } catch {}
       return sendJson(res, 200, { success: true, device: db.devices.sanitize(device), apiKey });
     }
 
@@ -1398,9 +1609,9 @@ export const server = http.createServer(async (req, res) => {
         }
       }
 
-      const updatedDevice = db.devices.heartbeat(deviceId, metrics);
+      const updatedDevice = await db.devices.heartbeatAsync(deviceId, metrics);
       if (metrics) {
-        try { db.timeSeries.record({ deviceId, ...metrics }); } catch {}
+        await db.timeSeries.recordAsync({ deviceId, ...metrics });
       }
       return sendJson(res, 200, { success: true, device: db.devices.sanitize(updatedDevice) });
     }
@@ -1410,6 +1621,16 @@ export const server = http.createServer(async (req, res) => {
 
       const devices = db.devices.list({ sanitize: true });
       return sendJson(res, 200, { devices });
+    }
+
+    if (pathname.startsWith('/api/v1/devices/') && method === 'DELETE') {
+      if (!requireAuth(ROLES.ADMIN)) return;
+      const id = pathname.split('/')[4];
+      const revoked = await db.devices.revokeAsync(id);
+      const audit = createAuditEntry({ actor: authUser?.username || 'admin', action: 'REVOKE_DEVICE', resource: `DEVICE:${id}`, correlationId });
+      await db.auditLogs.createAsync(audit);
+      auditLogs.unshift(audit);
+      return sendJson(res, 200, { success: revoked });
     }
 
     // ---------------------------------------------------------
@@ -1451,6 +1672,15 @@ export const server = http.createServer(async (req, res) => {
       }
 
       if (!requireAuth(ROLES.OPERATOR)) return;
+
+      if (isProduction && process.env.NEXUS_READ_ONLY_MODE === 'true') {
+        const audit = createAuditEntry({ actor: authUser?.username || 'operator', action: 'ACTION_BLOCKED_READ_ONLY', resource: 'ACTION_ENGINE', result: 'DENIED', correlationId });
+        try { await db.auditLogs.createAsync(audit); } catch {}
+        return sendJson(res, 403, {
+          success: false,
+          error: 'Remote actions are disabled while NEXUS operates in read-only supervision mode.'
+        });
+      }
 
       const { actionKey, params = {} } = await getBody();
       const val = validateActionPayload(actionKey, params);
@@ -1699,13 +1929,55 @@ export const server = http.createServer(async (req, res) => {
     // Route not found
     return sendJson(res, 404, { error: `Endpoint ${method} ${pathname} not found` });
   } catch (err) {
-    return sendJson(res, 500, { error: 'Internal Server Error', message: err.message, correlationId });
+    const isDbOutage = err?.message && (
+      err.message.includes('PostgreSQL') ||
+      err.message.includes('ECONNREFUSED') ||
+      err.message.includes('Connection terminated')
+    );
+    return sendJson(res, isDbOutage ? 503 : 500, {
+      error: isDbOutage ? 'Database Service Unavailable' : 'Internal Server Error',
+      message: err.message,
+      correlationId
+    });
   }
 });
 
-// Auto-start server if executed directly
+// Auto-start server if executed directly (strictly awaiting PostgreSQL init before accepting traffic)
 if (process.env.NODE_ENV !== 'test') {
-  server.listen(PORT, HOST, () => {
-    console.log(`[NEXUS Core API] Listening on http://${HOST}:${PORT}`);
+  const startServer = async () => {
+    if (initPostgresPromise) {
+      await initPostgresPromise;
+    }
+    // Start periodic health scheduler & time-series retention in production
+    if (process.env.NODE_ENV === 'production' || process.env.NEXUS_MODE === 'PRODUCTION') {
+      healthScheduler.start(60000);
+      const retentionDays = parseInt(process.env.METRICS_RETENTION_DAYS || '30', 10);
+      setInterval(() => {
+        db.timeSeries.purgeOlderThanAsync(retentionDays).catch(() => {});
+      }, 6 * 3600 * 1000).unref();
+    }
+    server.listen(PORT, HOST, () => {
+      console.log(`[NEXUS Core API] Listening on http://${HOST}:${PORT} (mode=${mode})`);
+    });
+  };
+  startServer().catch(err => {
+    console.error(`[NEXUS Core API] FATAL startup failure: ${err.message}`);
+    process.exit(1);
   });
+
+  const gracefulShutdown = async (signal) => {
+    console.log(`[NEXUS Core API] Received ${signal}, draining connections cleanly...`);
+    try { healthScheduler.stop(); } catch {}
+    for (const client of sseClients) {
+      try { client.end(); } catch {}
+    }
+    sseClients.clear();
+    server.close(async () => {
+      await db.close();
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 8000).unref();
+  };
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 }

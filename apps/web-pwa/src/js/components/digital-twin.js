@@ -66,10 +66,10 @@ export class DigitalTwinTopology {
             <text x="32" y="68" fill="#f8fafc" font-size="9">16 PORTS OK</text>
           </g>
 
-          <!-- Node: UniFi AP U7-LR -->
+          <!-- Node: UniFi AP AC LR -->
           <g transform="translate(460, 40)">
             <rect width="130" height="75" rx="8" fill="#161e2e" stroke="#00ff88" stroke-width="1.5" />
-            <text x="65" y="26" fill="#00ff88" font-size="12" font-weight="bold" text-anchor="middle">U7-LR AP</text>
+            <text x="65" y="26" fill="#00ff88" font-size="12" font-weight="bold" text-anchor="middle">AP-01 (AC LR)</text>
             <text x="65" y="44" fill="#94a3b8" font-size="10" text-anchor="middle">Long Range (Wi-Fi)</text>
             <circle cx="20" cy="60" r="4" fill="#00ff88" />
             <text x="32" y="63" fill="#f8fafc" font-size="9">V_WIFI ACTIVE</text>
@@ -93,13 +93,13 @@ export class DigitalTwinTopology {
             <text x="32" y="68" fill="#f8fafc" font-size="9">2 Workloads (VM)</text>
           </g>
 
-          <!-- Node: Planned 3rd Mini PC (NEXUS Host) -->
+          <!-- Node: Dedicated 3rd Mini PC (NEXUS Host pve-03) -->
           <g transform="translate(660, 220)">
-            <rect width="140" height="80" rx="8" fill="#161e2e" stroke="#ffaa00" stroke-width="1.5" stroke-dasharray="4,4" />
-            <text x="70" y="26" fill="#ffaa00" font-size="12" font-weight="bold" text-anchor="middle">pve-03 (NEXUS)</text>
-            <text x="70" y="44" fill="#94a3b8" font-size="10" text-anchor="middle">Dedicated Host</text>
-            <circle cx="20" cy="65" r="4" fill="#ffaa00" />
-            <text x="32" y="68" fill="#ffaa00" font-size="9">AWAITING POWER</text>
+            <rect width="140" height="80" rx="8" fill="#161e2e" stroke="#38bdf8" stroke-width="1.5" />
+            <text x="70" y="26" fill="#38bdf8" font-size="12" font-weight="bold" text-anchor="middle">pve-03 (NEXUS)</text>
+            <text x="70" y="44" fill="#94a3b8" font-size="10" text-anchor="middle">PVE 9.3.1 • i5-10500T</text>
+            <circle cx="20" cy="65" r="4" fill="#00ff88" />
+            <text x="32" y="68" fill="#f8fafc" font-size="9">HOST DEDICADO</text>
           </g>
         </svg>
       </div>

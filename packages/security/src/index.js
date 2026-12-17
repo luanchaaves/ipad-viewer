@@ -3,11 +3,27 @@ import { ROLES } from '../../contracts/src/index.js';
 
 const ALGORITHM = 'aes-256-gcm';
 
+function resolveEncryptionKey(keyHex) {
+  const isStrictProd = process.env.NODE_ENV === 'production';
+  const raw = keyHex || process.env.NEXUS_ENCRYPTION_KEY;
+  if (!raw) {
+    if (isStrictProd) {
+      throw new Error('FATAL: NEXUS_ENCRYPTION_KEY must be explicitly configured in PRODUCTION mode.');
+    }
+    return Buffer.from('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'hex');
+  }
+  if (/^[0-9a-fA-F]{64}$/.test(raw)) {
+    return Buffer.from(raw, 'hex');
+  }
+  // Derive deterministic 32-byte key via SHA-256 when passphrase-style secret is provided
+  return crypto.createHash('sha256').update(raw).digest();
+}
+
 /**
  * Encrypt sensitive integration credentials using AES-256-GCM
  */
 export function encryptSecret(plaintext, keyHex) {
-  const key = Buffer.from(keyHex || process.env.NEXUS_ENCRYPTION_KEY || '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'hex');
+  const key = resolveEncryptionKey(keyHex);
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv(ALGORITHM, key, iv);
   
@@ -27,7 +43,7 @@ export function encryptSecret(plaintext, keyHex) {
  * Decrypt sensitive credentials using AES-256-GCM
  */
 export function decryptSecret(encryptedData, ivHex, authTagHex, keyHex) {
-  const key = Buffer.from(keyHex || process.env.NEXUS_ENCRYPTION_KEY || '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'hex');
+  const key = resolveEncryptionKey(keyHex);
   const iv = Buffer.from(ivHex, 'hex');
   const authTag = Buffer.from(authTagHex, 'hex');
   
@@ -37,6 +53,65 @@ export function decryptSecret(encryptedData, ivHex, authTagHex, keyHex) {
   let decrypted = decipher.update(encryptedData, 'hex', 'utf8');
   decrypted += decipher.final('utf8');
   return decrypted;
+}
+
+/**
+ * Mask secret values so credentials are never returned verbatim to the frontend
+ */
+export function maskSecret(value) {
+  if (!value || typeof value !== 'string') return null;
+  if (value.length <= 6) return '••••••';
+  return `${value.slice(0, 2)}••••••${value.slice(-2)}`;
+}
+
+/**
+ * Validate outbound integration/healthcheck URLs against SSRF and insecure protocols
+ */
+export function validateSafeEndpointUrl(urlStr, { requireHttps = true, allowPrivateLan = false, allowLoopback = false } = {}) {
+  if (!urlStr || typeof urlStr !== 'string') {
+    return { valid: false, error: 'URL is required' };
+  }
+  let parsed;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    return { valid: false, error: 'Malformed URL' };
+  }
+
+  const allowedProtocols = requireHttps ? ['https:'] : ['https:', 'http:'];
+  if (!allowedProtocols.includes(parsed.protocol)) {
+    return { valid: false, error: requireHttps ? 'HTTPS protocol is required for authenticated endpoints' : `Unsupported protocol: ${parsed.protocol}` };
+  }
+
+  const host = (parsed.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return { valid: false, error: 'Missing hostname' };
+
+  // Block cloud metadata & link-local ranges unconditionally
+  if (
+    host === '169.254.169.254' ||
+    host.startsWith('169.254.') ||
+    host === 'metadata.google.internal' ||
+    host === '0.0.0.0' ||
+    host.startsWith('fe80:')
+  ) {
+    return { valid: false, error: 'SSRF protection blocked metadata or link-local address' };
+  }
+
+  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host.startsWith('127.');
+  if (isLoopback && !allowLoopback) {
+    return { valid: false, error: 'SSRF protection blocked loopback destination' };
+  }
+
+  const isPrivateIpv4 =
+    host.startsWith('10.') ||
+    host.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+
+  if (isPrivateIpv4 && !allowPrivateLan) {
+    return { valid: false, error: 'SSRF protection blocked private network address for this integration type' };
+  }
+
+  return { valid: true, url: parsed.toString(), hostname: host, protocol: parsed.protocol };
 }
 
 /**
@@ -61,11 +136,20 @@ export function verifyPassword(password, stored) {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+function resolveJwtSecret(secret) {
+  const s = secret || process.env.JWT_SECRET;
+  if (s) return s;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('FATAL: JWT_SECRET must be explicitly configured in production.');
+  }
+  return 'nexus-default-secret-change-in-prod';
+}
+
 /**
  * Create a signed HMAC-SHA256 token (self-contained JWT-like)
  */
 export function signToken(payload, secret, expiresInSeconds = 86400) {
-  const s = secret || process.env.JWT_SECRET || 'nexus-default-secret-change-in-prod';
+  const s = resolveJwtSecret(secret);
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
   const exp = Math.floor(Date.now() / 1000) + expiresInSeconds;
   const jti = crypto.randomUUID();
@@ -89,14 +173,16 @@ export function verifyToken(token, secret) {
     if (parts.length !== 3) return null;
     
     const [header, body, signature] = parts;
-    const s = secret || process.env.JWT_SECRET || 'nexus-default-secret-change-in-prod';
+    const s = resolveJwtSecret(secret);
     
     const expectedSig = crypto
       .createHmac('sha256', s)
       .update(`${header}.${body}`)
       .digest('base64url');
       
-    if (signature !== expectedSig) return null;
+    const bufA = Buffer.from(signature, 'utf8');
+    const bufB = Buffer.from(expectedSig, 'utf8');
+    if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) return null;
     
     const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
     if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) {

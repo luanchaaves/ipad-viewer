@@ -439,53 +439,71 @@ test('PostgreSQL 16 — Driver Connectivity, Schema Migrations, Authentic SQL Pe
   assert.ok(sqlDump.includes('INSERT INTO nexus_users'));
   assert.ok(sqlDump.includes('COMMIT;'));
 
-  // 3. If real PostgreSQL container is available (as configured in CI), execute live queries, migrations, tables, and container recreation
+  // 3. In CI, PostgreSQL 16 verification is MANDATORY (zero silent skips allowed)
+  if (process.env.CI === 'true') {
+    assert.ok(pgUrl, 'DATABASE_URL must be configured when running in CI');
+  }
   if (pgUrl) {
     const probeLive = await db.checkPostgresConnection(pgUrl);
-    if (probeLive.connected) {
-      assert.equal(probeLive.status, 'CONNECTED');
-      assert.equal(probeLive.connected, true);
+    assert.equal(probeLive.connected, true, `Live PostgreSQL connection failed: ${probeLive.error || 'unknown'}`);
+    assert.equal(probeLive.status, 'CONNECTED');
 
-      // Execute live schema migrations on real PostgreSQL
-      const migrationRes = await db.runPostgresMigrations(pgUrl);
-      assert.equal(migrationRes.success, true);
-      assert.ok(migrationRes.tables.includes('nexus_dashboards'));
+    // Execute live schema migrations on real PostgreSQL (all 12 tables)
+    const migrationRes = await db.runPostgresMigrations(pgUrl);
+    assert.equal(migrationRes.success, true);
+    assert.ok(migrationRes.tables.includes('nexus_dashboards'));
+    assert.ok(migrationRes.tables.includes('nexus_agents'));
+    assert.ok(migrationRes.tables.includes('nexus_integrations'));
 
-      // Real SQL Persistence via pg driver
-      const testDashSlug = `pg-live-dash-${Date.now()}`;
-      await db.queryPostgres(
-        'INSERT INTO nexus_dashboards (slug, name, icon, updated_at) VALUES ($1, $2, $3, NOW()) ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name',
-        [testDashSlug, 'PostgreSQL Production Dashboard', 'Database'],
-        pgUrl
-      );
+    // Real SQL Persistence via pg driver
+    const testDashSlug = `pg-live-dash-${Date.now()}`;
+    await db.queryPostgres(
+      'INSERT INTO nexus_dashboards (slug, name, icon, updated_at) VALUES ($1, $2, $3, NOW()) ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name',
+      [testDashSlug, 'PostgreSQL Production Dashboard', 'Database'],
+      pgUrl
+    );
 
-      // Query from database
-      const selectRes = await db.queryPostgres(
-        'SELECT * FROM nexus_dashboards WHERE slug = $1',
-        [testDashSlug],
-        pgUrl
-      );
-      assert.equal(selectRes.rows.length, 1);
-      assert.equal(selectRes.rows[0].name, 'PostgreSQL Production Dashboard');
+    // Query from database
+    const selectRes = await db.queryPostgres(
+      'SELECT * FROM nexus_dashboards WHERE slug = $1',
+      [testDashSlug],
+      pgUrl
+    );
+    assert.equal(selectRes.rows.length, 1);
+    assert.equal(selectRes.rows[0].name, 'PostgreSQL Production Dashboard');
 
-      // Test real restore against PostgreSQL
-      await db.restorePostgres(pgBackupPath, pgUrl);
+    // Test real restore against PostgreSQL
+    await db.restorePostgres(pgBackupPath, pgUrl);
 
-      // Test Container Recreation / Destruction Simulation against real database:
-      // A new container/instance connects to the persistent DB and verifies persisted data
-      const { NexusDatabase } = await import('../../packages/database/src/index.js');
-      const recreatedInstance = new NexusDatabase();
-      const verifyRes = await recreatedInstance.queryPostgres(
-        'SELECT * FROM nexus_dashboards WHERE slug = $1',
-        [testDashSlug],
-        pgUrl
-      );
-      assert.equal(verifyRes.rows.length, 1);
-      assert.equal(verifyRes.rows[0].slug, testDashSlug);
+    // Test Container Recreation / Destruction Simulation against real database:
+    const { NexusDatabase } = await import('../../packages/database/src/index.js');
+    const recreatedInstance = new NexusDatabase();
+    const verifyRes = await recreatedInstance.queryPostgres(
+      'SELECT * FROM nexus_dashboards WHERE slug = $1',
+      [testDashSlug],
+      pgUrl
+    );
+    assert.equal(verifyRes.rows.length, 1);
+    assert.equal(verifyRes.rows[0].slug, testDashSlug);
 
-      // Cleanup live test row
-      await db.queryPostgres('DELETE FROM nexus_dashboards WHERE slug = $1', [testDashSlug], pgUrl);
+    // Test isolated restore in a separate temporary PostgreSQL database without touching main DB
+    const parsedUrl = new URL(pgUrl);
+    const adminUrl = new URL(pgUrl);
+    adminUrl.pathname = '/postgres';
+    const isoDbName = `nexus_iso_verify_${Date.now()}`;
+    const isoUrl = new URL(pgUrl);
+    isoUrl.pathname = `/${isoDbName}`;
+    await db.queryPostgres(`CREATE DATABASE ${isoDbName};`, [], adminUrl.toString());
+    try {
+      await db.restorePostgres(pgBackupPath, isoUrl.toString());
+      const isoUsers = await db.queryPostgres('SELECT COUNT(*)::int AS cnt FROM nexus_users;', [], isoUrl.toString());
+      assert.ok(isoUsers.rows[0].cnt >= 1, 'Isolated restored database must contain persisted users');
+    } finally {
+      await db.queryPostgres(`DROP DATABASE IF EXISTS ${isoDbName};`, [], adminUrl.toString());
     }
+
+    // Cleanup live test row
+    await db.queryPostgres('DELETE FROM nexus_dashboards WHERE slug = $1', [testDashSlug], pgUrl);
   }
 
   // 4. Persistence Volume File Storage Container Recreation (Local Volume Verification)
@@ -890,7 +908,7 @@ test('Windows Agent Security & Actions — Fail-Closed Rejection, Allowlist Enfo
   await securedAgent.stopServer();
 });
 
-test('Production Mode — Enterprise Applications Lifecycle Categorization (5 Published vs 3 Development)', async () => {
+test('Production Mode — Enterprise Applications Lifecycle Categorization (6 Published vs 2 Development)', async () => {
   const loginRes = await fetch(`${baseUrl}/api/v1/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -907,7 +925,9 @@ test('Production Mode — Enterprise Applications Lifecycle Categorization (5 Pu
   assert.ok(Array.isArray(data.applications));
   assert.ok(data.applications.length >= 8, 'Must contain at least the 8 enterprise applications');
 
+  // Empirically verified against live public endpoints (roboledpartner.com.br responds HTTP 200)
   const publishedExpected = [
+    'RoboLed Partner',
     'RoboLed Cotação',
     'RoboLed Contrato',
     'RoboLed Marketing',
@@ -917,8 +937,7 @@ test('Production Mode — Enterprise Applications Lifecycle Categorization (5 Pu
 
   const developmentExpected = [
     'GrowthOS',
-    'RoboLed Gestão',
-    'RoboLed Partner'
+    'RoboLed Gestão'
   ];
 
   for (const app of data.applications) {
@@ -944,7 +963,7 @@ test('Production Mode — Enterprise Applications Lifecycle Categorization (5 Pu
   }
 });
 
-test('Production Mode — Security & SOC Endpoints Dynamic Findings Calculation & Historical Tag', async () => {
+test('Production Mode — Security & SOC Endpoints Dynamic Posture, Runtime Controls & Historical Tag', async () => {
   const loginRes = await fetch(`${baseUrl}/api/v1/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -960,6 +979,10 @@ test('Production Mode — Security & SOC Endpoints Dynamic Findings Calculation 
   const data = await res.json();
 
   assert.equal(data.source, 'HISTORICAL');
+  assert.notEqual(data.posture, 'HARDENED', 'Posture must be computed dynamically, never blindly hardcoded as HARDENED');
+  assert.ok(['MONITORED', 'ATTENTION_REQUIRED'].includes(data.posture));
+  assert.ok(data.runtimeSecurity);
+  assert.equal(data.runtimeSecurity.rbacEnforced, true);
   assert.ok(data.auditDate);
 
   // Dynamic findings summary
@@ -980,16 +1003,91 @@ test('Production Mode — Security & SOC Endpoints Dynamic Findings Calculation 
   assert.ok(Array.isArray(data.recentAuditLogs));
 });
 
-test('Production Mode — PostgreSQL Operational Source of Truth & Container Recreation Proof', async () => {
+test('Production Mode — Telemetry Integrity (Business, Personal, Soak) & Config Studio SSRF + Encryption', async () => {
+  const loginRes = await fetch(`${baseUrl}/api/v1/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'nexus-admin', password: 'AuditSecureAdminPassword2026!' })
+  });
+  const auth = await loginRes.json();
+  const token = auth.token;
+
+  // 1. Business metrics must NOT fabricate financial figures in production without live ERP connectors
+  const bizRes = await fetch(`${baseUrl}/api/v1/business`, { headers: { 'Authorization': `Bearer ${token}` } });
+  assert.equal(bizRes.status, 200);
+  const biz = await bizRes.json();
+  assert.equal(biz.roboled.status, 'UNAVAILABLE');
+  assert.equal(biz.roboled.monthlyRevenue, null);
+  assert.equal(biz.autodetail.dailyRevenue, null);
+
+  // 2. Personal center must NOT return synthetic São Paulo weather or fake cameras in production
+  const persRes = await fetch(`${baseUrl}/api/v1/personal`, { headers: { 'Authorization': `Bearer ${token}` } });
+  assert.equal(persRes.status, 200);
+  const pers = await persRes.json();
+  assert.equal(pers.weather, null);
+  assert.deepEqual(pers.cameras, []);
+
+  // 3. 168h soak endpoint must honestly report PENDING_PHYSICAL_IPAD_DEPLOYMENT
+  const soakRes = await fetch(`${baseUrl}/api/v1/observability/soak`, { headers: { 'Authorization': `Bearer ${token}` } });
+  assert.equal(soakRes.status, 200);
+  const soak = await soakRes.json();
+  assert.equal(soak.status, 'PENDING_PHYSICAL_IPAD_DEPLOYMENT');
+  assert.equal(soak.targetHours, 168);
+
+  // 4. Config Studio SSRF Protection: reject cloud metadata & insecure HTTP endpoints
+  const ssrfRes = await fetch(`${baseUrl}/api/v1/integrations`, {
+    method: 'POST',
+    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Malicious Metadata', type: 'CUSTOM', endpoint: 'https://169.254.169.254/latest/meta-data/' })
+  });
+  assert.equal(ssrfRes.status, 400);
+
+  const httpRejectRes = await fetch(`${baseUrl}/api/v1/integrations`, {
+    method: 'POST',
+    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Insecure Proxmox', type: 'PROXMOX', endpoint: 'http://pve-03.home.arpa:8006' })
+  });
+  assert.equal(httpRejectRes.status, 400);
+
+  // 5. Config Studio Valid Encrypted Integration: secret must NEVER be echoed verbatim
+  const validIntRes = await fetch(`${baseUrl}/api/v1/integrations`, {
+    method: 'POST',
+    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      id: 'int-pve03-test',
+      name: 'Proxmox pve-03',
+      type: 'PROXMOX',
+      endpoint: 'https://pve-03.home.arpa:8006',
+      secret: 'super-secret-readonly-token-value'
+    })
+  });
+  assert.equal(validIntRes.status, 201);
+  const validInt = await validIntRes.json();
+  assert.equal(validInt.integration.hasSecret, true);
+  assert.equal(validInt.integration.secret, undefined);
+  assert.ok(!JSON.stringify(validInt).includes('super-secret-readonly-token-value'));
+
+  // Cleanup integration
+  const delIntRes = await fetch(`${baseUrl}/api/v1/integrations/int-pve03-test`, {
+    method: 'DELETE',
+    headers: { 'Authorization': `Bearer ${token}` }
+  });
+  assert.equal(delIntRes.status, 200);
+});
+
+test('Production Mode — PostgreSQL Transactional Source of Truth, Zero JSON Resurrection & Container Recreation Proof', async () => {
   const { NexusDatabase } = await import('../../packages/database/src/index.js');
 
   const databaseUrl = process.env.DATABASE_URL;
+  if (process.env.CI === 'true') {
+    assert.ok(databaseUrl, 'DATABASE_URL must be configured in CI for PostgreSQL container recreation proof');
+  }
   if (!databaseUrl) {
-    // If no live PostgreSQL running locally, verify schema and loadFromPostgres mapping integrity
     const isolatedPath = path.join(os.tmpdir(), `nexus-recreation-dry-${Date.now()}.json`);
     const dryDb = new NexusDatabase({ storagePath: isolatedPath });
     assert.ok(typeof dryDb.initPostgres === 'function');
     assert.ok(typeof dryDb.loadFromPostgres === 'function');
+    assert.ok(typeof dryDb.storage.commitMutation === 'function');
     try { fs.unlinkSync(isolatedPath); } catch {}
     return;
   }
@@ -1008,8 +1106,8 @@ test('Production Mode — PostgreSQL Operational Source of Truth & Container Rec
     const testUserId = `usr-persisted-${testUnique}`;
     const testUsername = `user_${testUnique}`;
 
-    // 2. Create entities in Container Instance 1
-    dbInstance1.users.create({
+    // 2. Create entities transactionally (SQL commit awaited BEFORE memory update)
+    await dbInstance1.users.createAsync({
       id: testUserId,
       username: testUsername,
       email: `${testUsername}@nexus.internal`,
@@ -1017,33 +1115,56 @@ test('Production Mode — PostgreSQL Operational Source of Truth & Container Rec
       role: 'OPERATOR'
     });
 
-    dbInstance1.incidents.create({
+    await dbInstance1.incidents.createAsync({
       id: `inc-${testUnique}`,
       title: `Postgres Persistence Test ${testUnique}`,
       severity: 'MEDIUM',
-      status: 'TRIGGERED',
       source: 'TEST_SUITE'
     });
 
-    dbInstance1.auditLogs.append({
+    await dbInstance1.auditLogs.appendAsync({
       action: 'TEST_PERSISTENCE',
       actor: testUsername,
       details: { unique: testUnique }
     });
 
-    // 3. Simulate Container Destruction: completely wipe local storage and memory
+    await dbInstance1.settings.setAsync(`setting_${testUnique}`, { enabled: true });
+
+    // Confirm directly in PostgreSQL BEFORE recreating container
+    const directUser = await dbInstance1.queryPostgres('SELECT username FROM nexus_users WHERE id = $1;', [testUserId], databaseUrl);
+    assert.equal(directUser.rows.length, 1);
+    assert.equal(directUser.rows[0].username, testUsername);
+
+    // 3. Verify rollback consistency: simulate DB pool failure and assert memory cache is NOT mutated
+    const realPool = dbInstance1.storage.pgPool;
+    dbInstance1.storage.pgPool = {
+      connect: async () => { throw new Error('Simulated PostgreSQL outage'); }
+    };
+    await assert.rejects(
+      async () => dbInstance1.settings.setAsync(`ghost_${testUnique}`, 'should-never-commit'),
+      /Simulated PostgreSQL outage/
+    );
+    assert.equal(dbInstance1.settings.get(`ghost_${testUnique}`), null, 'Failed SQL transaction must never leave phantom memory mutations');
+    dbInstance1.storage.pgPool = realPool;
+
+    // 4. Simulate Container Destruction & Zero JSON Resurrection:
+    // Plant a stale zombie record in instance2Path JSON — PostgreSQL hydration MUST override it cleanly!
     try { fs.unlinkSync(instance1Path); } catch {}
+    fs.writeFileSync(instance2Path, JSON.stringify({
+      users: [{ id: 'usr-zombie-json', username: 'zombie', passwordHash: 'x', role: 'ADMIN' }],
+      incidents: [],
+      settings: { zombieKey: 'stale-json-value' }
+    }), 'utf8');
 
-    // 4. Simulate Container Recreation: instantiate brand new NexusDatabase with fresh local path
+    // 5. Simulate Container Recreation: instantiate brand new NexusDatabase and hydrate from PostgreSQL
     dbInstance2 = new NexusDatabase({ storagePath: instance2Path });
-
-    // Before connecting to Postgres, the local fresh file knows nothing of testUserId
-    assert.equal(dbInstance2.users.findById(testUserId), null);
-
-    // Initialize and hydrate from PostgreSQL
     await dbInstance2.initPostgres(databaseUrl);
 
-    // 5. Verify 100% data restored from PostgreSQL tables into the recreated container
+    // Zombie JSON records MUST NOT survive PostgreSQL hydration
+    assert.equal(dbInstance2.users.findById('usr-zombie-json'), null, 'PostgreSQL hydration must never resurrect stale JSON users');
+    assert.equal(dbInstance2.settings.get('zombieKey'), null, 'PostgreSQL hydration must never resurrect stale JSON settings');
+
+    // 6. Verify 100% real data restored from PostgreSQL tables into recreated container
     const restoredUser = dbInstance2.users.findById(testUserId);
     assert.ok(restoredUser, 'User must be restored from PostgreSQL tables on container recreation');
     assert.equal(restoredUser.username, testUsername);
@@ -1054,6 +1175,11 @@ test('Production Mode — PostgreSQL Operational Source of Truth & Container Rec
 
     const restoredAudit = dbInstance2.auditLogs.query({ limit: 100 });
     assert.ok(restoredAudit.some(l => l.action === 'TEST_PERSISTENCE' && l.actor === testUsername));
+    assert.deepEqual(dbInstance2.settings.get(`setting_${testUnique}`), { enabled: true });
+
+    // Cleanup test rows from PostgreSQL
+    await dbInstance2.users.deleteAsync(testUserId);
+    await dbInstance2.settings.deleteAsync(`setting_${testUnique}`);
   } finally {
     if (dbInstance1?.close) await dbInstance1.close();
     if (dbInstance2?.close) await dbInstance2.close();

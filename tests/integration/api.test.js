@@ -108,7 +108,8 @@ test('Core API — Module 08: Security Operations Center', async () => {
   const res = await fetch(`${baseUrl}/api/v1/security`);
   assert.equal(res.status, 200);
   const data = await res.json();
-  assert.equal(data.posture, 'HARDENED');
+  assert.ok(['MONITORED', 'ATTENTION_REQUIRED'].includes(data.posture));
+  assert.ok(data.runtimeSecurity);
   assert.ok(data.findings.length > 0);
 });
 

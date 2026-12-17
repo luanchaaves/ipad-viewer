@@ -234,3 +234,43 @@ test('Database & Repository Layer — Production Mode Fail-Fast (Zero Silent Fal
   process.env.NODE_ENV = prevEnv;
   try { fs.unlinkSync(isolatedPath); } catch {}
 });
+
+test('Database & Repository Layer — Transactional Rollback Consistency & Encrypted Integrations', async () => {
+  const isolatedPath = path.join(os.tmpdir(), `nexus-tx-rollback-${Date.now()}.json`);
+  const db = new NexusDatabase({ storagePath: isolatedPath });
+
+  // Verify encrypted integration secret is stored encrypted and masked on list
+  const created = await db.integrations.upsertAsync({
+    id: 'int-unit-01',
+    type: 'PROXMOX',
+    name: 'pve-03',
+    endpoint: 'https://pve-03.example.internal:8006',
+    secret: 'unit-test-secret-xyz'
+  });
+  assert.equal(created.hasSecret, true);
+  assert.equal(created.secret, undefined);
+  const withSecret = db.integrations.findById('int-unit-01', { includeSecrets: true });
+  assert.equal(withSecret.secret, 'unit-test-secret-xyz');
+
+  // Simulate SQL failure mid-transaction -> verify rollback & zero phantom memory mutation
+  let rolledBack = false;
+  db.storage.pgPool = {
+    connect: async () => ({
+      query: async (sql) => {
+        if (sql === 'ROLLBACK;') rolledBack = true;
+        if (sql.startsWith('INSERT INTO nexus_settings')) throw new Error('Simulated constraint violation');
+      },
+      release: () => {}
+    })
+  };
+
+  await assert.rejects(
+    async () => db.settings.setAsync('tx.atomic.key', { ok: true }),
+    /Simulated constraint violation/
+  );
+  assert.equal(rolledBack, true, 'Failed transaction must issue explicit SQL ROLLBACK');
+  assert.equal(db.settings.get('tx.atomic.key'), null, 'Cache must remain untouched after SQL ROLLBACK');
+
+  db.storage.pgPool = null;
+  try { fs.unlinkSync(isolatedPath); } catch {}
+});

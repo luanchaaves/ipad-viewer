@@ -1,5 +1,7 @@
 services:
-  # NEXUS Core API Engine
+  # ============================================================================
+  # 1. NEXUS Core API Engine (Internal Bridge Only — Published via HTTPS Proxy)
+  # ============================================================================
   core-api:
     build:
       context: .
@@ -9,14 +11,49 @@ services:
     environment:
       - NODE_ENV=production
       - NEXUS_MODE=PRODUCTION
+      - NEXUS_READ_ONLY_MODE=${NEXUS_READ_ONLY_MODE:-true}
       - HOST=0.0.0.0
       - PORT=3000
       - JWT_SECRET=${JWT_SECRET:?JWT_SECRET must be explicitly set in .env}
+      - NEXUS_ENCRYPTION_KEY=${NEXUS_ENCRYPTION_KEY:?NEXUS_ENCRYPTION_KEY must be explicitly set in .env}
       - DATABASE_URL=postgresql://${POSTGRES_USER:-nexus}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be explicitly set in .env}@postgres:5432/${POSTGRES_DB:-nexus_db}
-      - KIOSK_PIN=${KIOSK_PIN:-1337}
+      - NEXUS_ADMIN_USERNAME=${NEXUS_ADMIN_USERNAME:-nexus-admin}
       - NEXUS_ADMIN_PASSWORD=${NEXUS_ADMIN_PASSWORD:?NEXUS_ADMIN_PASSWORD must be set in .env}
-    ports:
-      - "3000:3000"
+      - NEXUS_KIOSK_PIN=${NEXUS_KIOSK_PIN:?NEXUS_KIOSK_PIN must be set in .env}
+      - NEXUS_PAIRING_CODE=${NEXUS_PAIRING_CODE:?NEXUS_PAIRING_CODE must be set in .env}
+      - METRICS_RETENTION_DAYS=${METRICS_RETENTION_DAYS:-30}
+      # Proxmox VE Multi-Node Read-Only (v1, pve01, pve-03)
+      - PROXMOX_NODES=${PROXMOX_NODES:-}
+      - PROXMOX_NODE_V1_URL=${PROXMOX_NODE_V1_URL:-}
+      - PROXMOX_NODE_V1_TOKEN_ID=${PROXMOX_NODE_V1_TOKEN_ID:-}
+      - PROXMOX_NODE_V1_TOKEN_SECRET=${PROXMOX_NODE_V1_TOKEN_SECRET:-}
+      - PROXMOX_NODE_V1_FINGERPRINT=${PROXMOX_NODE_V1_FINGERPRINT:-}
+      - PROXMOX_NODE_01_URL=${PROXMOX_NODE_01_URL:-}
+      - PROXMOX_NODE_01_TOKEN_ID=${PROXMOX_NODE_01_TOKEN_ID:-}
+      - PROXMOX_NODE_01_TOKEN_SECRET=${PROXMOX_NODE_01_TOKEN_SECRET:-}
+      - PROXMOX_NODE_01_FINGERPRINT=${PROXMOX_NODE_01_FINGERPRINT:-}
+      - PROXMOX_NODE_03_URL=${PROXMOX_NODE_03_URL:-}
+      - PROXMOX_NODE_03_TOKEN_ID=${PROXMOX_NODE_03_TOKEN_ID:-}
+      - PROXMOX_NODE_03_TOKEN_SECRET=${PROXMOX_NODE_03_TOKEN_SECRET:-}
+      - PROXMOX_NODE_03_FINGERPRINT=${PROXMOX_NODE_03_FINGERPRINT:-}
+      - PROXMOX_USER=${PROXMOX_USER:-nexus-monitor@pve}
+      - PROXMOX_TOKEN_ID=${PROXMOX_TOKEN_ID:-}
+      - PROXMOX_TOKEN_SECRET=${PROXMOX_TOKEN_SECRET:-}
+      # UniFi SDN Controller (View-Only)
+      - UNIFI_CONTROLLER_URL=${UNIFI_CONTROLLER_URL:-}
+      - UNIFI_USER=${UNIFI_USER:-}
+      - UNIFI_PASSWORD=${UNIFI_PASSWORD:-}
+      - UNIFI_SITE=${UNIFI_SITE:-default}
+      - UNIFI_FINGERPRINT=${UNIFI_FINGERPRINT:-}
+      # DevOps GitHub Supervision (Read-Only Token)
+      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
+      - GITHUB_OWNER=${GITHUB_OWNER:-luanchaaves}
+      - GITHUB_REPOS=${GITHUB_REPOS:-}
+      # OBS WebSocket (Optional Read-Only Telemetry)
+      - OBS_WEBSOCKET_URL=${OBS_WEBSOCKET_URL:-}
+      - OBS_WEBSOCKET_PASSWORD=${OBS_WEBSOCKET_PASSWORD:-}
+    expose:
+      - "3000"
     volumes:
       - nexus-data:/app/data
     depends_on:
@@ -24,14 +61,23 @@ services:
         condition: service_healthy
     networks:
       - nexus-net
+    mem_limit: 512m
+    cpus: 1.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:3000/api/v1/health"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:3000/api/v1/ready"]
       interval: 15s
       timeout: 5s
       retries: 3
-      start_period: 5s
+      start_period: 10s
 
-  # NEXUS Web PWA / Reverse Proxy (iPad Kiosk Target)
+  # ============================================================================
+  # 2. NEXUS Web PWA & HTTPS Reverse Proxy (Sole Host Entrypoint: 80/443)
+  # ============================================================================
   web-pwa:
     build:
       context: .
@@ -39,19 +85,31 @@ services:
     container_name: nexus-web-pwa
     restart: unless-stopped
     ports:
-      - "8080:80"
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ${NEXUS_CERTS_DIR:-./data/certs}:/etc/nginx/certs:ro
     depends_on:
       core-api:
         condition: service_healthy
     networks:
       - nexus-net
+    mem_limit: 128m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:80/"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:80/healthz"]
       interval: 15s
       timeout: 5s
       retries: 3
 
-  # Persistent Relational Storage (PostgreSQL 16)
+  # ============================================================================
+  # 3. PostgreSQL 16 Operational Source of Truth (Internal Network Only)
+  # ============================================================================
   postgres:
     image: postgres:16-alpine
     container_name: nexus-postgres
@@ -64,11 +122,70 @@ services:
       - pgdata:/var/lib/postgresql/data
     networks:
       - nexus-net
+    mem_limit: 1g
+    cpus: 1.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-nexus} -d ${POSTGRES_DB:-nexus_db}"]
       interval: 10s
       timeout: 5s
       retries: 5
+
+  # ============================================================================
+  # 4. Automated PostgreSQL 16 Backup & Retention Worker (Consistent pg_dump)
+  # ============================================================================
+  pg-backup:
+    image: postgres:16-alpine
+    container_name: nexus-pg-backup
+    restart: unless-stopped
+    environment:
+      - PGHOST=postgres
+      - PGUSER=${POSTGRES_USER:-nexus}
+      - PGPASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be explicitly set in .env}
+      - PGDATABASE=${POSTGRES_DB:-nexus_db}
+      - BACKUP_INTERVAL_SECONDS=${BACKUP_INTERVAL_SECONDS:-21600}
+      - BACKUP_RETENTION_DAYS=${BACKUP_RETENTION_DAYS:-7}
+    volumes:
+      - ${NEXUS_BACKUPS_DIR:-./backups}:/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - nexus-net
+    mem_limit: 256m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        echo "[NEXUS Backup] Starting consistent pg_dump worker (interval=$${BACKUP_INTERVAL_SECONDS}s, retention=$${BACKUP_RETENTION_DAYS}d)"
+        while true; do
+          AVAIL_PCT=$$(df -P /backups | awk 'NR==2 {gsub("%",""); print 100 - $$5}')
+          if [ "$${AVAIL_PCT}" -lt 15 ]; then
+            echo "[NEXUS Backup] WARNING: Less than 15% free space on /backups ($${AVAIL_PCT}% free). Skipping dump to protect SSD."
+          else
+            TS=$$(date -u +"%Y%m%dT%H%M%SZ")
+            OUT="/backups/nexus_pg_$${TS}.dump"
+            if pg_dump --format=custom --compress=6 --no-owner --file="$${OUT}" && pg_restore --list "$${OUT}" > /dev/null 2>&1; then
+              ln -sf "nexus_pg_$${TS}.dump" /backups/latest.dump
+              echo "[NEXUS Backup] Verified backup created: $${OUT}"
+              find /backups -name "nexus_pg_*.dump" -type f -mtime +$${BACKUP_RETENTION_DAYS} -delete
+            else
+              echo "[NEXUS Backup] ERROR: pg_dump or integrity verification failed!"
+              rm -f "$${OUT}"
+            fi
+          fi
+          sleep "$${BACKUP_INTERVAL_SECONDS}"
+        done
 
 networks:
   nexus-net:

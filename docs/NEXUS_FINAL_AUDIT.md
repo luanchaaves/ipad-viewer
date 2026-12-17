@@ -1,47 +1,35 @@
-# NEXUS COMMAND CENTER — RELATÓRIO DE AUDITORIA FINAL (FINAL AUDIT)
+# NEXUS COMMAND CENTER — AUDITORIA FINAL (OPERAÇÃO NEXUS INFINITY)
 
-**Data da Auditoria:** 2026-12-16T21:45:00-03:00  
-**Avaliador Independente:** Google DeepMind Multi-Agent Autonomous Command  
-**Branch Auditada:** `feature/nexus-foundation`  
-**Commit de Auditoria:** `0c10e3e`  
-**Resultado Geral:** APROVADO COM RESSALVAS DE HARDWARE EXTERNO  
+**Data:** 2026-12-16T23:45:00-03:00  
+**Branch:** `feature/nexus-foundation`  
+**Classificação Geral:** `READY_FOR_DEPLOYMENT`
 
----
+## 1. Correções Críticas Aplicadas no Quality Gate (Fase 01)
 
-## 1. Sumário Executivo
+1. **Consistência Transacional PostgreSQL 16:**
+   - Implementado `StorageEngine.commitMutation()` com transação explícita `BEGIN -> SQL parametrizado -> COMMIT` (com `ROLLBACK` em erro) **antes** da atualização do cache em memória e da resposta HTTP.
+   - Eliminada leitura e gravação residual de `nexus-store.json` em `PRODUCTION`; `loadFromPostgres()` sobrescreve todas as 12 coleções mesmo quando vazias (zero ressurreição de registros JSON legados).
+   - Adicionadas tabelas `nexus_agents` e `nexus_integrations` (com segredos criptografados em AES-256-GCM) e 7 índices B-tree operacionais.
+   - Adicionado `migrateLegacyJsonToPostgres()` explícito, com backup prévio e idempotência via `nexus_meta`.
+2. **Correção Definitiva de `FATAL: role "root" does not exist` na CI:**
+   - Causa raiz identificada em `.github/workflows/ci.yml`: `--health-cmd pg_isready` executava como `root` no container `postgres:16-alpine`. Corrigido para `--health-cmd "pg_isready -U nexus -d nexus_db"`.
+   - Testes PostgreSQL tornados obrigatórios quando `CI=true` (proibidos skips silenciosos).
+3. **Segurança, TLS e SSRF:**
+   - Removidos fingerprints SHA-256 hardcoded de `apps/core-api/src/index.js`.
+   - Rejeição explícita de HTTP inseguro em `ProxmoxAdapter` e `UniFiAdapter`.
+   - Adicionado `validateSafeEndpointUrl()` contra SSRF (bloqueio de metadados `169.254.169.254`, `file://`, loopback e HTTP).
+   - Comparação `crypto.timingSafeEqual` na validação de assinatura JWT e exigência estrita de `JWT_SECRET` / `NEXUS_ENCRYPTION_KEY` em produção.
+4. **Integridade Global de Telemetria:**
+   - `BusinessSystemsAdapter` e `/api/v1/personal` não retornam mais valores financeiros, clima ou câmeras sintéticas em `PRODUCTION`.
+   - `GitHubAdapter` supervisiona os 8 repositórios reais com TTL cache 60s, rate-limit guard e DORA calculado apenas com amostra real (>=5 runs).
+   - `/api/v1/security` calcula postura dinamicamente (eliminado `HARDENED` estático) e expõe estado real de sessões, dispositivos, RBAC, TLS e achados `HISTORICAL`.
+   - Corrigidos dados reais de infraestrutura: AP UniFi `AC LR` (removida presunção `U7-LR`), 3º host `pve-03` operacional e 6 aplicações `PUBLISHED` (incluindo `roboledpartner.com.br` validado ao vivo com HTTP 200) vs 2 `DEVELOPMENT`.
+5. **Deployment Endurecido:**
+   - `docker-compose.yml` publica exclusivamente o reverse proxy Nginx HTTPS (`80`/`443`); `core-api` e `postgres` permanecem isolados em rede interna; adicionado worker `pg-backup` com checagem de disco, verificação `pg_restore --list` e retenção de 7 dias; scripts completos em `infrastructure/proxmox/`.
 
-A auditoria do código, infraestrutura e suítes de teste do NEXUS Command Center atesta que o projeto atingiu a maturidade arquitetural e os requisitos de segurança e telemetria exigidos para operação em produção.
+## 2. Bloqueios Externos Restantes (Apenas Intervenções Humanas Estritamente Necessárias)
 
-- **Integridade da Telemetria:** Todos os fallbacks fictícios anteriores foram eliminados. Métricas sem sensor real retornam estritamente `null` e renderizam `N/D`.
-- **Pre-Flight TLS Pinning:** Implementado e aprovado com teste unitário comprovando zero bytes de requisição transmitidos em caso de certificado divergente.
-- **Privilege Separation:** Credenciais Proxmox e UniFi utilizam estrito mínimo privilégio (`PVEAuditor` e `View Only`).
-- **Segurança de Segredos:** Scanner de segurança aprovado com 0 violações em todos os arquivos rastreados.
-- **Qualidade de Testes:** Suíte unificada com 9 suítes verdes executadas em 40.8s.
-
----
-
-## 2. Matriz de Conformidade por Módulo
-
-| Subsistema / Módulo | Estado da Implementação | Validação Automatizada | Homologação Física |
-|---|---|---|---|
-| **Core API & Event Stream** | Completo | `tests/integration/api.test.js` | Concluída localmente |
-| **Gaming Center & PresentMon**| Completo | `tests/unit/agents.test.js` | Concluída (CS2 / PC-LUAN) |
-| **Proxmox Connector (v1 / 01)**| Completo | `tests/unit/infra_reborn.test.js` | Pendente de rede direta |
-| **UniFi Controller Connector** | Completo | `tests/unit/infra_reborn.test.js` | Pendente de rede direta |
-| **DevOps Command (GitHub)** | Completo | `tests/integration/api.test.js` | Concluída via token |
-| **Applications & Business Systems**| Completo | `tests/integration/api.test.js` | Pendente de rede direta |
-| **Observability & Incident Engine**| Completo | `tests/unit/engines.test.js` | Concluída |
-| **Security Operations Center** | Completo | `tests/unit/security.test.js` | Concluída |
-| **AI & Automation Supervision** | Completo | `tests/unit/engines.test.js` | Concluída |
-| **Streaming & Stream Deck** | Completo | `tests/integration/production_regression.test.js` | Concluída |
-| **BI & Personal Command** | Completo | `tests/integration/api.test.js` | Concluída |
-| **Dashboard Studio & Settings** | Completo | `tests/integration/api.test.js` | Concluída |
-| **Persistência PostgreSQL 16** | Completo | `tests/unit/persistence.test.js` | Concluída |
-| **PWA iPadOS 16 WebKit** | Completo | `tests/soak/memory-soak.test.js` | Concluída |
-| **Deployment Docker Stack** | Completo | `infrastructure/deployment/*` | Bloqueado na PSU do Host 3 |
-
----
-
-## 3. Conclusão da Auditoria
-
-A plataforma NEXUS encontra-se no estado **`READY FOR PHYSICAL DEPLOYMENT`**, aguardando exclusivamente a entrega física da fonte de alimentação do terceiro mini PC para comissionamento permanente no rack.
+1. **Acesso SSH ao `pve-03`:** Autenticação `root` recusada (`Permission denied (publickey,password)`) sem chave pública autorizada no host; bloqueia a execução remota das Fases 02, 03, 04, 05, 06 e 17.
+2. **Credenciais Read-Only Proxmox & UniFi:** `.env.production.local` possui `PROXMOX_TOKEN_SECRET=""` e `UNIFI_PASSWORD=""`; ademais, `pve01` não respondeu em ICMP/8006 no momento do probe.
+3. **Instalação Física do iPad & Teste de 168h:** Dependente do deploy da VM e configuração física do perfil CA + Guided Access no iPad (`PENDING_PHYSICAL_IPAD_DEPLOYMENT`).
+4. **Destino Off-Host de Backups:** O servidor possui um único SSD de 240 GB; recomenda-se definir destino externo criptografado (NAS/S3/Restic) após o deploy.

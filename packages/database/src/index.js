@@ -9,6 +9,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import net from 'node:net';
 import pg from 'pg';
+import { encryptSecret, decryptSecret, maskSecret } from '../../security/src/index.js';
 
 const { Pool, Client } = pg;
 
@@ -58,15 +59,28 @@ export class StorageEngine {
     );
     this.pgPool = null;
     this.databaseUrl = null;
+    this.postgresPrimary = false;
+    this._pendingWrites = new Set();
     this.isProduction = process.env.NODE_ENV === 'production' || process.env.NEXUS_MODE === 'PRODUCTION';
     this.data = this._initSchema();
-    this.ensureDirectory();
-    this.load();
+
+    // In PRODUCTION with DATABASE_URL configured, PostgreSQL is the sole operational source of truth;
+    // do not load residual operational JSON state at boot.
+    const skipJsonBoot = this.isProduction && Boolean(process.env.DATABASE_URL) && process.env.NODE_ENV !== 'test';
+    if (!skipJsonBoot) {
+      this.ensureDirectory();
+      this.load();
+    }
   }
 
   executeSql(sql, params = []) {
-    if (!this.pgPool) return Promise.resolve(null);
-    return this.pgPool.query(sql, params).catch(err => {
+    if (!this.pgPool) {
+      if (this.isProduction && this.postgresPrimary) {
+        return Promise.reject(new Error('[NexusDatabase] FATAL: PostgreSQL pool unavailable in PRODUCTION — mutation rejected'));
+      }
+      return Promise.resolve(null);
+    }
+    const p = this.pgPool.query(sql, params).catch(err => {
       if (this.isProduction) {
         console.error(`[NexusDatabase] FATAL: PostgreSQL mutation failed in PRODUCTION: ${err.message}`);
         throw new Error(`[NexusDatabase] Production PostgreSQL mutation failed: ${err.message}`);
@@ -74,6 +88,64 @@ export class StorageEngine {
       console.warn(`[NexusDatabase] Asynchronous SQL warning: ${err.message}`);
       return null;
     });
+    this._pendingWrites.add(p);
+    p.then(() => this._pendingWrites.delete(p), () => this._pendingWrites.delete(p));
+    return p;
+  }
+
+  async runTransaction(fn) {
+    if (!this.pgPool) {
+      throw new Error('[NexusDatabase] FATAL: Cannot start PostgreSQL transaction — database pool not connected');
+    }
+    const client = await this.pgPool.connect();
+    try {
+      await client.query('BEGIN;');
+      const result = await fn(client);
+      await client.query('COMMIT;');
+      return result;
+    } catch (err) {
+      try { await client.query('ROLLBACK;'); } catch {}
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Transactional write-through primitive:
+   * Commits SQL to PostgreSQL BEFORE updating the in-memory read cache.
+   * On SQL error, rolls back transaction and leaves cache untouched.
+   */
+  async commitMutation({ sql, params = [], queries = null, applyMemory }) {
+    if (this.pgPool) {
+      await this.runTransaction(async (client) => {
+        if (Array.isArray(queries) && queries.length > 0) {
+          for (const q of queries) {
+            await client.query(q.sql, q.params || []);
+          }
+        } else if (sql) {
+          await client.query(sql, params);
+        }
+      });
+      const result = applyMemory ? applyMemory() : null;
+      if (!this.isProduction) {
+        this.save();
+      }
+      return result;
+    }
+
+    if (this.isProduction && this.postgresPrimary) {
+      throw new Error('[NexusDatabase] FATAL: PostgreSQL unavailable in PRODUCTION — mutation rejected without memory update');
+    }
+
+    const result = applyMemory ? applyMemory() : null;
+    this.save();
+    return result;
+  }
+
+  async waitForPendingWrites() {
+    if (this._pendingWrites.size === 0) return;
+    await Promise.allSettled(Array.from(this._pendingWrites));
   }
 
   ensureDirectory() {
@@ -123,6 +195,11 @@ export class StorageEngine {
   }
 
   save() {
+    // In PRODUCTION with PostgreSQL active, never write residual operational JSON files
+    if (this.isProduction && this.postgresPrimary) {
+      this.data._meta.updatedAt = new Date().toISOString();
+      return;
+    }
     this.ensureDirectory();
     this.data._meta.updatedAt = new Date().toISOString();
     const tempPath = `${this.storagePath}.tmp.${Date.now()}`;
@@ -281,6 +358,67 @@ export class UserRepository {
     this.storage.executeSql('DELETE FROM nexus_users WHERE id = $1;', [id]);
     return true;
   }
+
+  async createAsync(user) {
+    const existing = this.findByUsername(user.username);
+    const now = new Date().toISOString();
+    if (existing) {
+      const merged = {
+        ...existing,
+        email: user.email !== undefined ? user.email : existing.email,
+        passwordHash: user.passwordHash !== undefined ? user.passwordHash : existing.passwordHash,
+        role: user.role !== undefined ? user.role : existing.role,
+        kioskPin: user.kioskPin !== undefined ? user.kioskPin : existing.kioskPin,
+        isActive: user.isActive !== undefined ? user.isActive : existing.isActive,
+        updatedAt: now
+      };
+      return this.storage.commitMutation({
+        sql: 'INSERT INTO nexus_users (id, username, email, password_hash, role, kiosk_pin, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (username) DO UPDATE SET email = EXCLUDED.email, password_hash = EXCLUDED.password_hash, role = EXCLUDED.role, kiosk_pin = EXCLUDED.kiosk_pin;',
+        params: [merged.id, merged.username, merged.email, merged.passwordHash, merged.role, merged.kioskPin, merged.createdAt || now],
+        applyMemory: () => {
+          const idx = this.storage.data.users.findIndex(u => u.id === existing.id);
+          if (idx !== -1) this.storage.data.users[idx] = merged;
+          const { passwordHash, ...safe } = merged;
+          return safe;
+        }
+      });
+    }
+
+    const record = {
+      id: user.id || `usr-${crypto.randomUUID().substring(0, 8)}`,
+      username: user.username,
+      email: user.email || null,
+      passwordHash: user.passwordHash,
+      role: user.role || 'VIEWER',
+      isActive: user.isActive !== undefined ? user.isActive : true,
+      kioskPin: user.kioskPin || null,
+      createdAt: now,
+      updatedAt: now
+    };
+    return this.storage.commitMutation({
+      sql: 'INSERT INTO nexus_users (id, username, email, password_hash, role, kiosk_pin, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (username) DO UPDATE SET id = EXCLUDED.id, email = EXCLUDED.email, password_hash = EXCLUDED.password_hash, role = EXCLUDED.role, kiosk_pin = EXCLUDED.kiosk_pin;',
+      params: [record.id, record.username, record.email, record.passwordHash, record.role, record.kioskPin, record.createdAt],
+      applyMemory: () => {
+        this.storage.data.users.push(record);
+        const { passwordHash, ...safe } = record;
+        return safe;
+      }
+    });
+  }
+
+  async deleteAsync(id) {
+    const idx = this.storage.data.users.findIndex(u => u.id === id);
+    if (idx === -1) return false;
+    return this.storage.commitMutation({
+      sql: 'DELETE FROM nexus_users WHERE id = $1;',
+      params: [id],
+      applyMemory: () => {
+        const curIdx = this.storage.data.users.findIndex(u => u.id === id);
+        if (curIdx !== -1) this.storage.data.users.splice(curIdx, 1);
+        return true;
+      }
+    });
+  }
 }
 
 export class SessionRepository {
@@ -365,6 +503,56 @@ export class SessionRepository {
     const now = Date.now();
     this.storage.data.sessions = this.storage.data.sessions.filter(s => !s.revokedAt && new Date(s.expiresAt).getTime() >= now);
     this.storage.save();
+  }
+
+  async createAsync({ userId, token = null, tokenHash = null, deviceInfo, ipAddress, ttlHours = 24, username = null, role = null }) {
+    const computedHash = tokenHash || (token ? crypto.createHash('sha256').update(token).digest('hex') : null);
+    const expiresAt = new Date(Date.now() + ttlHours * 3600 * 1000).toISOString();
+    let resolvedUsername = username;
+    let resolvedRole = role;
+    if ((!resolvedUsername || !resolvedRole) && userId && this.storage.data.users) {
+      const u = this.storage.data.users.find(user => user.id === userId);
+      if (u) {
+        resolvedUsername = resolvedUsername || u.username;
+        resolvedRole = resolvedRole || u.role;
+      }
+    }
+    const session = {
+      id: `ses-${crypto.randomUUID().substring(0, 8)}`,
+      userId,
+      username: resolvedUsername || 'anonymous',
+      role: resolvedRole || 'VIEWER',
+      tokenHash: computedHash,
+      deviceInfo: deviceInfo || 'unknown',
+      ipAddress: ipAddress || '127.0.0.1',
+      expiresAt,
+      createdAt: new Date().toISOString(),
+      revokedAt: null
+    };
+    return this.storage.commitMutation({
+      sql: 'INSERT INTO nexus_sessions (id, token_hash, user_id, username, role, device_info, ip_address, expires_at, created_at, revoked_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (id) DO UPDATE SET revoked_at = EXCLUDED.revoked_at;',
+      params: [session.id, session.tokenHash, session.userId, session.username, session.role, session.deviceInfo, session.ipAddress, session.expiresAt, session.createdAt, session.revokedAt],
+      applyMemory: () => {
+        this.storage.data.sessions.push(session);
+        return session;
+      }
+    });
+  }
+
+  async revokeAsync(identifier) {
+    const session = this.storage.data.sessions.find(s => s.tokenHash === identifier || s.id === identifier);
+    const revokedAt = new Date().toISOString();
+    return this.storage.commitMutation({
+      sql: 'UPDATE nexus_sessions SET revoked_at = $1 WHERE token_hash = $2 OR id = $2;',
+      params: [revokedAt, identifier],
+      applyMemory: () => {
+        if (session && !session.revokedAt) {
+          session.revokedAt = revokedAt;
+          return true;
+        }
+        return Boolean(session);
+      }
+    });
   }
 }
 
@@ -538,6 +726,119 @@ export class DeviceRepository {
     }
     return false;
   }
+
+  async registerAsync({ id = null, name, fingerprint = null, deviceType, ipAddress, macAddress, apiKey = null, platform = null, arch = null, status = 'PENDING', ...rest }) {
+    const fp = fingerprint || id || `dev-${crypto.randomUUID().substring(0, 8)}`;
+    const existing = this.findByFingerprint(fp);
+    const nowIso = new Date().toISOString();
+    const record = existing
+      ? {
+          ...existing,
+          ...rest,
+          name: name || existing.name,
+          ipAddress: ipAddress || existing.ipAddress,
+          apiKey: apiKey || existing.apiKey,
+          platform: platform || existing.platform,
+          arch: arch || existing.arch,
+          status: status || existing.status,
+          isPaired: Boolean(apiKey || existing.isPaired),
+          lastSeenAt: nowIso,
+          updatedAt: nowIso
+        }
+      : {
+          id: id || `dev-${crypto.randomUUID().substring(0, 8)}`,
+          name: name || fp,
+          fingerprint: fp,
+          deviceType: deviceType || 'DESKTOP',
+          platform: platform || 'unknown',
+          arch: arch || 'unknown',
+          apiKey: apiKey || null,
+          ipAddress: ipAddress || null,
+          macAddress: macAddress || null,
+          status: status || 'PENDING',
+          isPaired: Boolean(apiKey),
+          pairingCode: crypto.randomInt(100000, 999999).toString(),
+          lastSeenAt: nowIso,
+          lastHeartbeatAt: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          ...rest
+        };
+
+    return this.storage.commitMutation({
+      sql: 'INSERT INTO nexus_devices (id, fingerprint, device_name, platform, status, api_key, last_metrics, last_heartbeat_at, is_paired, ip_address, arch, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT (id) DO UPDATE SET device_name = EXCLUDED.device_name, platform = EXCLUDED.platform, status = EXCLUDED.status, api_key = EXCLUDED.api_key, last_metrics = EXCLUDED.last_metrics, last_heartbeat_at = EXCLUDED.last_heartbeat_at, is_paired = EXCLUDED.is_paired, ip_address = EXCLUDED.ip_address, arch = EXCLUDED.arch;',
+      params: [
+        record.id,
+        record.fingerprint,
+        record.name,
+        record.platform,
+        record.status,
+        record.apiKey,
+        JSON.stringify(record.lastMetrics || {}),
+        record.lastHeartbeatAt || record.lastSeenAt,
+        Boolean(record.isPaired),
+        record.ipAddress || null,
+        record.arch || null,
+        record.createdAt
+      ],
+      applyMemory: () => {
+        const idx = this.storage.data.devices.findIndex(d => d.id === record.id || d.fingerprint === record.fingerprint);
+        if (idx !== -1) this.storage.data.devices[idx] = record;
+        else this.storage.data.devices.push(record);
+        return record;
+      }
+    });
+  }
+
+  async heartbeatAsync(idOrFingerprint, metrics = null) {
+    let device = this.storage.data.devices.find(d => d.id === idOrFingerprint || d.fingerprint === idOrFingerprint);
+    if (!device) {
+      device = await this.registerAsync({ id: idOrFingerprint, name: idOrFingerprint, fingerprint: idOrFingerprint, deviceType: 'DESKTOP' });
+    }
+    const nowIso = new Date().toISOString();
+    const updated = {
+      ...device,
+      status: 'ONLINE',
+      lastSeenAt: nowIso,
+      lastHeartbeatAt: nowIso,
+      lastMetrics: metrics ? metrics : device.lastMetrics
+    };
+    return this.storage.commitMutation({
+      sql: 'INSERT INTO nexus_devices (id, fingerprint, device_name, platform, status, api_key, last_metrics, last_heartbeat_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, last_metrics = EXCLUDED.last_metrics, last_heartbeat_at = EXCLUDED.last_heartbeat_at;',
+      params: [
+        updated.id,
+        updated.fingerprint || updated.id,
+        updated.name || updated.deviceName || 'Device',
+        updated.platform || 'unknown',
+        updated.status,
+        updated.apiKey || null,
+        JSON.stringify(updated.lastMetrics || {}),
+        updated.lastHeartbeatAt,
+        updated.createdAt || nowIso
+      ],
+      applyMemory: () => {
+        const idx = this.storage.data.devices.findIndex(d => d.id === updated.id);
+        if (idx !== -1) this.storage.data.devices[idx] = updated;
+        else this.storage.data.devices.push(updated);
+        return this.sanitize(updated);
+      }
+    });
+  }
+
+  async revokeAsync(id) {
+    return this.storage.commitMutation({
+      sql: 'DELETE FROM nexus_devices WHERE id = $1;',
+      params: [id],
+      applyMemory: () => {
+        const idx = this.storage.data.devices.findIndex(d => d.id === id);
+        if (idx !== -1) {
+          this.storage.data.devices.splice(idx, 1);
+          return true;
+        }
+        return false;
+      }
+    });
+  }
 }
 
 export class AgentRepository {
@@ -596,9 +897,171 @@ export class AgentRepository {
     if (idx !== -1) {
       this.storage.data.agents.splice(idx, 1);
       this.storage.save();
+      this.storage.executeSql('DELETE FROM nexus_agents WHERE id = $1;', [id]);
       return true;
     }
     return false;
+  }
+
+  async registerAsync({ id, name, platform, version, capabilities, deviceId }) {
+    const now = new Date().toISOString();
+    const existing = id ? this.findById(id) : null;
+    const agent = existing
+      ? {
+          ...existing,
+          name: name || existing.name,
+          version: version || existing.version,
+          capabilities: capabilities || existing.capabilities,
+          status: 'ONLINE',
+          lastPingAt: now,
+          updatedAt: now
+        }
+      : {
+          id: id || `agent-${crypto.randomUUID().substring(0, 8)}`,
+          name,
+          platform: platform || 'unknown',
+          version: version || '1.0.0',
+          status: 'ONLINE',
+          capabilities: capabilities || [],
+          deviceId: deviceId || null,
+          apiKey: crypto.randomBytes(24).toString('hex'),
+          lastPingAt: now,
+          lastTelemetry: null,
+          createdAt: now,
+          updatedAt: now
+        };
+
+    return this.storage.commitMutation({
+      sql: 'INSERT INTO nexus_agents (id, name, platform, version, status, capabilities, device_id, api_key, last_ping_at, last_telemetry, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, version = EXCLUDED.version, status = EXCLUDED.status, capabilities = EXCLUDED.capabilities, last_ping_at = EXCLUDED.last_ping_at, updated_at = EXCLUDED.updated_at;',
+      params: [agent.id, agent.name, agent.platform, agent.version, agent.status, JSON.stringify(agent.capabilities), agent.deviceId, agent.apiKey, agent.lastPingAt, JSON.stringify(agent.lastTelemetry || {}), agent.createdAt, agent.updatedAt],
+      applyMemory: () => {
+        const idx = this.storage.data.agents.findIndex(a => a.id === agent.id);
+        if (idx !== -1) this.storage.data.agents[idx] = agent;
+        else this.storage.data.agents.push(agent);
+        return agent;
+      }
+    });
+  }
+}
+
+export class IntegrationRepository {
+  constructor(storage) { this.storage = storage; }
+
+  _sanitize(rec) {
+    if (!rec) return null;
+    const { encryptedSecret, ...rest } = rec;
+    return {
+      ...rest,
+      hasSecret: Boolean(encryptedSecret),
+      secretPreview: encryptedSecret ? '•••••••• (AES-256-GCM)' : null
+    };
+  }
+
+  list({ includeSecrets = false } = {}) {
+    const items = this.storage.data.integrations || [];
+    if (!includeSecrets) return items.map(r => this._sanitize(r));
+    return items.map(r => this._decryptRecord(r));
+  }
+
+  findById(id, { includeSecrets = false } = {}) {
+    const rec = (this.storage.data.integrations || []).find(i => i.id === id) || null;
+    if (!rec) return null;
+    return includeSecrets ? this._decryptRecord(rec) : this._sanitize(rec);
+  }
+
+  _decryptRecord(rec) {
+    if (!rec) return null;
+    let decryptedSecret = null;
+    if (rec.encryptedSecret && rec.encryptedSecret.encryptedData) {
+      try {
+        decryptedSecret = decryptSecret(
+          rec.encryptedSecret.encryptedData,
+          rec.encryptedSecret.iv,
+          rec.encryptedSecret.authTag
+        );
+      } catch {
+        decryptedSecret = null;
+      }
+    }
+    return {
+      ...this._sanitize(rec),
+      secret: decryptedSecret
+    };
+  }
+
+  async upsertAsync({ id, type, name, enabled = true, endpoint = null, config = {}, secret = undefined, pollIntervalSec = 30 }) {
+    const now = new Date().toISOString();
+    const existing = (this.storage.data.integrations || []).find(i => i.id === id);
+    let encryptedSecret = existing?.encryptedSecret || null;
+    if (typeof secret === 'string' && secret.length > 0) {
+      encryptedSecret = encryptSecret(secret);
+    } else if (secret === null) {
+      encryptedSecret = null;
+    }
+
+    const record = {
+      id: id || `int-${crypto.randomUUID().substring(0, 8)}`,
+      type: type || existing?.type || 'CUSTOM',
+      name: name || existing?.name || 'Integration',
+      enabled: enabled !== undefined ? Boolean(enabled) : (existing?.enabled ?? true),
+      endpoint: endpoint !== undefined ? endpoint : (existing?.endpoint || null),
+      config: { ...(existing?.config || {}), ...(config || {}) },
+      encryptedSecret,
+      pollIntervalSec: Number(pollIntervalSec || existing?.pollIntervalSec || 30),
+      lastTestedAt: existing?.lastTestedAt || null,
+      lastStatus: existing?.lastStatus || 'UNCONFIGURED',
+      createdAt: existing?.createdAt || now,
+      updatedAt: now
+    };
+
+    return this.storage.commitMutation({
+      sql: 'INSERT INTO nexus_integrations (id, type, name, enabled, endpoint, config, encrypted_secret, poll_interval_sec, last_tested_at, last_status, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT (id) DO UPDATE SET type = EXCLUDED.type, name = EXCLUDED.name, enabled = EXCLUDED.enabled, endpoint = EXCLUDED.endpoint, config = EXCLUDED.config, encrypted_secret = EXCLUDED.encrypted_secret, poll_interval_sec = EXCLUDED.poll_interval_sec, updated_at = EXCLUDED.updated_at;',
+      params: [
+        record.id, record.type, record.name, record.enabled, record.endpoint,
+        JSON.stringify(record.config), record.encryptedSecret ? JSON.stringify(record.encryptedSecret) : null,
+        record.pollIntervalSec, record.lastTestedAt, record.lastStatus, record.createdAt, record.updatedAt
+      ],
+      applyMemory: () => {
+        if (!Array.isArray(this.storage.data.integrations)) this.storage.data.integrations = [];
+        const idx = this.storage.data.integrations.findIndex(i => i.id === record.id);
+        if (idx !== -1) this.storage.data.integrations[idx] = record;
+        else this.storage.data.integrations.push(record);
+        return this._sanitize(record);
+      }
+    });
+  }
+
+  async deleteAsync(id) {
+    return this.storage.commitMutation({
+      sql: 'DELETE FROM nexus_integrations WHERE id = $1;',
+      params: [id],
+      applyMemory: () => {
+        const idx = (this.storage.data.integrations || []).findIndex(i => i.id === id);
+        if (idx !== -1) {
+          this.storage.data.integrations.splice(idx, 1);
+          return true;
+        }
+        return false;
+      }
+    });
+  }
+
+  async recordTestResultAsync(id, status) {
+    const now = new Date().toISOString();
+    return this.storage.commitMutation({
+      sql: 'UPDATE nexus_integrations SET last_tested_at = $1, last_status = $2, updated_at = $1 WHERE id = $3;',
+      params: [now, status, id],
+      applyMemory: () => {
+        const rec = (this.storage.data.integrations || []).find(i => i.id === id);
+        if (rec) {
+          rec.lastTestedAt = now;
+          rec.lastStatus = status;
+          rec.updatedAt = now;
+          return this._sanitize(rec);
+        }
+        return null;
+      }
+    });
   }
 }
 
@@ -669,6 +1132,68 @@ export class IncidentRepository {
       [inc.status, inc.resolvedBy, inc.resolvedAt, inc.resolutionNotes, inc.updatedAt, id]
     );
     return inc;
+  }
+
+  async createAsync({ id, title, description, severity, source }) {
+    const now = new Date().toISOString();
+    const inc = {
+      id: id || `inc-${Date.now()}-${crypto.randomUUID().substring(0, 4)}`,
+      title,
+      description: description || '',
+      severity: severity || 'P3_MEDIUM',
+      source: source || 'system',
+      status: 'OPEN',
+      acknowledgedBy: null,
+      acknowledgedAt: null,
+      resolvedBy: null,
+      resolvedAt: null,
+      resolutionNotes: null,
+      createdAt: now,
+      updatedAt: now
+    };
+    return this.storage.commitMutation({
+      sql: 'INSERT INTO nexus_incidents (id, title, description, severity, source, status, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title, description = EXCLUDED.description, severity = EXCLUDED.severity, source = EXCLUDED.source, status = EXCLUDED.status, updated_at = EXCLUDED.updated_at;',
+      params: [inc.id, inc.title, inc.description, inc.severity, inc.source, inc.status, inc.createdAt, inc.updatedAt],
+      applyMemory: () => {
+        this.storage.data.incidents.unshift(inc);
+        return inc;
+      }
+    });
+  }
+
+  async acknowledgeAsync(id, actor) {
+    const inc = this.storage.data.incidents.find(i => i.id === id);
+    if (!inc) return null;
+    const now = new Date().toISOString();
+    return this.storage.commitMutation({
+      sql: 'UPDATE nexus_incidents SET status = $1, acknowledged_by = $2, acknowledged_at = $3, updated_at = $4 WHERE id = $5;',
+      params: ['ACKNOWLEDGED', actor, now, now, id],
+      applyMemory: () => {
+        inc.status = 'ACKNOWLEDGED';
+        inc.acknowledgedBy = actor;
+        inc.acknowledgedAt = now;
+        inc.updatedAt = now;
+        return inc;
+      }
+    });
+  }
+
+  async resolveAsync(id, actor, notes = null) {
+    const inc = this.storage.data.incidents.find(i => i.id === id);
+    if (!inc) return null;
+    const now = new Date().toISOString();
+    return this.storage.commitMutation({
+      sql: 'UPDATE nexus_incidents SET status = $1, resolved_by = $2, resolved_at = $3, resolution_notes = $4, updated_at = $5 WHERE id = $6;',
+      params: ['RESOLVED', actor, now, notes, now, id],
+      applyMemory: () => {
+        inc.status = 'RESOLVED';
+        inc.resolvedBy = actor;
+        inc.resolvedAt = now;
+        inc.resolutionNotes = notes;
+        inc.updatedAt = now;
+        return inc;
+      }
+    });
   }
 }
 
@@ -777,6 +1302,48 @@ export class DashboardRepository {
     }
     return false;
   }
+
+  async saveDashboardAsync(slug, data) {
+    const now = new Date().toISOString();
+    const existing = this.findBySlug(slug);
+    const record = existing
+      ? { ...existing, ...data, slug, updatedAt: now }
+      : {
+          id: `dash-${crypto.randomUUID().substring(0, 8)}`,
+          slug,
+          name: data.name || slug,
+          icon: data.icon || 'LayoutDashboard',
+          layout: data.layout || {},
+          widgets: data.widgets || [],
+          createdAt: now,
+          updatedAt: now
+        };
+    return this.storage.commitMutation({
+      sql: 'INSERT INTO nexus_dashboards (slug, name, icon, layout, widgets, updated_at) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name, icon = EXCLUDED.icon, layout = EXCLUDED.layout, widgets = EXCLUDED.widgets, updated_at = EXCLUDED.updated_at;',
+      params: [record.slug, record.name, record.icon || 'LayoutDashboard', JSON.stringify(record.layout || {}), JSON.stringify(record.widgets || []), record.updatedAt],
+      applyMemory: () => {
+        const idx = this.storage.data.dashboards.findIndex(d => d.slug === slug);
+        if (idx !== -1) this.storage.data.dashboards[idx] = record;
+        else this.storage.data.dashboards.push(record);
+        return record;
+      }
+    });
+  }
+
+  async deleteDashboardAsync(slug) {
+    return this.storage.commitMutation({
+      sql: 'DELETE FROM nexus_dashboards WHERE slug = $1;',
+      params: [slug],
+      applyMemory: () => {
+        const idx = this.storage.data.dashboards.findIndex(d => d.slug === slug);
+        if (idx !== -1) {
+          this.storage.data.dashboards.splice(idx, 1);
+          return true;
+        }
+        return false;
+      }
+    });
+  }
 }
 
 export class AuditLogRepository {
@@ -815,6 +1382,32 @@ export class AuditLogRepository {
     if (action) list = list.filter(l => l.action === action);
     if (resource) list = list.filter(l => l.resource === resource);
     return list.slice(0, limit);
+  }
+
+  async createAsync(entry) {
+    return this.appendAsync(entry);
+  }
+
+  async appendAsync(entry) {
+    const record = {
+      id: `aud-${crypto.randomUUID()}`,
+      timestamp: new Date().toISOString(),
+      actor: entry.actor || 'system',
+      action: entry.action,
+      resource: entry.resource,
+      result: entry.result || 'SUCCESS',
+      correlationId: entry.correlationId || crypto.randomUUID(),
+      details: entry.details || null
+    };
+    return this.storage.commitMutation({
+      sql: 'INSERT INTO nexus_audit_logs (id, timestamp, actor, action, resource, result, correlation_id, details) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (id) DO NOTHING;',
+      params: [record.id, record.timestamp, record.actor, record.action, record.resource, record.result, record.correlationId, JSON.stringify(record.details || {})],
+      applyMemory: () => {
+        this.storage.data.auditLogs.unshift(record);
+        if (this.storage.data.auditLogs.length > 2000) this.storage.data.auditLogs.length = 2000;
+        return record;
+      }
+    });
   }
 }
 
@@ -864,6 +1457,41 @@ export class TimeSeriesRepository {
     if (removed > 0) this.storage.save();
     return removed;
   }
+
+  async recordAsync(metricNameOrObj, value = 0, tags = {}) {
+    const record = (typeof metricNameOrObj === 'object' && metricNameOrObj !== null)
+      ? {
+          timestamp: Date.now(),
+          metric: metricNameOrObj.metric || 'system_metric',
+          value: Number(metricNameOrObj.value || 0),
+          tags: metricNameOrObj.tags || metricNameOrObj
+        }
+      : {
+          timestamp: Date.now(),
+          metric: metricNameOrObj,
+          value: Number(value),
+          tags
+        };
+    const tsIso = new Date(record.timestamp).toISOString();
+    return this.storage.commitMutation({
+      sql: 'INSERT INTO nexus_time_series (timestamp, metric, value, tags) VALUES ($1,$2,$3,$4);',
+      params: [tsIso, record.metric, record.value, JSON.stringify(record.tags || {})],
+      applyMemory: () => {
+        this.storage.data.timeSeries.push(record);
+        if (this.storage.data.timeSeries.length > 10000) this.storage.data.timeSeries.splice(0, 1000);
+        return record;
+      }
+    });
+  }
+
+  async purgeOlderThanAsync(days = 30) {
+    const cutoffIso = new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
+    return this.storage.commitMutation({
+      sql: 'DELETE FROM nexus_time_series WHERE timestamp < $1;',
+      params: [cutoffIso],
+      applyMemory: () => this.purgeOlderThan(days)
+    });
+  }
 }
 
 export class SettingsRepository {
@@ -883,6 +1511,28 @@ export class SettingsRepository {
     return value;
   }
 
+  async setAsync(key, value) {
+    return this.storage.commitMutation({
+      sql: 'INSERT INTO nexus_settings (key, value, updated_at) VALUES ($1, $2, $3) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at;',
+      params: [key, JSON.stringify(value), new Date().toISOString()],
+      applyMemory: () => {
+        this.storage.data.settings[key] = value;
+        return value;
+      }
+    });
+  }
+
+  async deleteAsync(key) {
+    return this.storage.commitMutation({
+      sql: 'DELETE FROM nexus_settings WHERE key = $1;',
+      params: [key],
+      applyMemory: () => {
+        delete this.storage.data.settings[key];
+        return true;
+      }
+    });
+  }
+
   all() { return { ...this.storage.data.settings }; }
 }
 
@@ -899,6 +1549,7 @@ export class NexusDatabase {
     this.sessions = new SessionRepository(this.storage);
     this.devices = new DeviceRepository(this.storage);
     this.agents = new AgentRepository(this.storage);
+    this.integrations = new IntegrationRepository(this.storage);
     this.incidents = new IncidentRepository(this.storage);
     this.automations = new AutomationRepository(this.storage);
     this.dashboards = new DashboardRepository(this.storage);
@@ -907,11 +1558,30 @@ export class NexusDatabase {
     this.settings = new SettingsRepository(this.storage);
     this.pgPool = null;
 
-    this._seedDefaults();
+    // Only seed local JSON defaults when NOT awaiting PostgreSQL operational boot in production
+    const deferSeedToPostgres = this.storage.isProduction && Boolean(process.env.DATABASE_URL) && process.env.NODE_ENV !== 'test';
+    if (!deferSeedToPostgres) {
+      this._seedDefaults();
+    }
+  }
+
+  async waitForPendingWrites() {
+    return this.storage.waitForPendingWrites();
+  }
+
+  async isPostgresReady() {
+    if (!this.pgPool || this._isClosed) return false;
+    try {
+      await this.pgPool.query('SELECT 1;');
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async initPostgres(databaseUrl = process.env.DATABASE_URL) {
     const isProd = process.env.NODE_ENV === 'production' || process.env.NEXUS_MODE === 'PRODUCTION';
+    this.storage.isProduction = isProd;
     if (!databaseUrl) {
       if (isProd) {
         throw new Error('[NexusDatabase] FATAL: DATABASE_URL is required in PRODUCTION mode. Zero silent fallbacks allowed.');
@@ -923,6 +1593,7 @@ export class NexusDatabase {
       this.pgPool = new Pool(config);
       this.storage.pgPool = this.pgPool;
       this.storage.databaseUrl = databaseUrl;
+      this.storage.postgresPrimary = true;
       if (this._isClosed) {
         await this.pgPool.end();
         this.pgPool = null;
@@ -943,6 +1614,36 @@ export class NexusDatabase {
         this.storage.pgPool = null;
         return false;
       }
+      // Seed required admin user & default dashboards into PostgreSQL if tables are brand new
+      if (this.users.list().length === 0 && isProd && process.env.NEXUS_ADMIN_PASSWORD) {
+        const adminUsername = process.env.NEXUS_ADMIN_USERNAME || 'nexus-admin';
+        const salt = crypto.randomBytes(16).toString('hex');
+        const hash = crypto.pbkdf2Sync(process.env.NEXUS_ADMIN_PASSWORD, salt, 100000, 64, 'sha512').toString('hex');
+        await this.users.createAsync({
+          id: 'usr-admin-01',
+          username: adminUsername,
+          email: 'admin@nexus.internal',
+          passwordHash: `${salt}:${hash}`,
+          role: 'ADMIN'
+        });
+      }
+      if (this.dashboards.getDashboards().length === 0) {
+        const defaultDashboards = [
+          { slug: 'executive', name: 'Executive Overview', icon: 'LayoutDashboard' },
+          { slug: 'infrastructure', name: 'Infrastructure Center', icon: 'Server' },
+          { slug: 'network', name: 'Network NOC & Twin', icon: 'Network' },
+          { slug: 'devops', name: 'DevOps Supervision', icon: 'GitBranch' },
+          { slug: 'ai', name: 'AI Command Center', icon: 'Bot' },
+          { slug: 'gaming', name: 'Gaming Cockpit', icon: 'Gamepad2' },
+          { slug: 'streamdeck', name: 'Stream Deck', icon: 'Grid' },
+          { slug: 'incidents', name: 'Incident Center', icon: 'AlertTriangle' },
+          { slug: 'personal', name: 'Personal Productivity', icon: 'User' },
+          { slug: 'studio', name: 'Dashboard Studio', icon: 'Palette' }
+        ];
+        for (const d of defaultDashboards) {
+          await this.dashboards.saveDashboardAsync(d.slug, d);
+        }
+      }
       console.log(`[NexusDatabase] PostgreSQL 16 operational persistence initialized: ${config.database}@${config.host}`);
       return true;
     } catch (err) {
@@ -962,141 +1663,168 @@ export class NexusDatabase {
   async loadFromPostgres() {
     if (!this.pgPool) return;
     try {
+      // Strictly replace every in-memory collection from PostgreSQL (even when 0 rows)
+      // so stale/deleted records from legacy JSON files are NEVER resurrected.
+
       // 1. Users
       const usersRes = await this.pgPool.query('SELECT * FROM nexus_users ORDER BY created_at ASC;');
-      if (usersRes.rows.length > 0) {
-        this.storage.data.users = usersRes.rows.map(r => ({
-          id: r.id,
-          username: r.username,
-          email: r.email,
-          passwordHash: r.password_hash,
-          role: r.role,
-          kioskPin: r.kiosk_pin,
-          createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString()
-        }));
-      }
+      this.storage.data.users = usersRes.rows.map(r => ({
+        id: r.id,
+        username: r.username,
+        email: r.email,
+        passwordHash: r.password_hash,
+        role: r.role,
+        kioskPin: r.kiosk_pin,
+        createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString()
+      }));
 
-      // 2. Sessions (active only)
-      const sessionsRes = await this.pgPool.query('SELECT * FROM nexus_sessions WHERE revoked_at IS NULL;');
-      if (sessionsRes.rows.length > 0) {
-        this.storage.data.sessions = sessionsRes.rows.map(r => ({
-          id: r.id,
-          tokenHash: r.token_hash,
-          userId: r.user_id,
-          username: r.username || 'anonymous',
-          role: r.role || 'VIEWER',
-          deviceInfo: 'restored',
-          ipAddress: '127.0.0.1',
-          expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
-          createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
-          revokedAt: null
-        }));
-      }
+      // 2. Sessions (load both active and recently revoked so revocation enforcement survives restarts)
+      const sessionsRes = await this.pgPool.query('SELECT * FROM nexus_sessions ORDER BY created_at DESC LIMIT 2000;');
+      this.storage.data.sessions = sessionsRes.rows.map(r => ({
+        id: r.id,
+        tokenHash: r.token_hash,
+        userId: r.user_id,
+        username: r.username || 'anonymous',
+        role: r.role || 'VIEWER',
+        deviceInfo: r.device_info || 'restored',
+        ipAddress: r.ip_address || '127.0.0.1',
+        expiresAt: r.expires_at ? new Date(r.expires_at).toISOString() : new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+        createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+        revokedAt: r.revoked_at ? new Date(r.revoked_at).toISOString() : null
+      }));
 
       // 3. Devices
       const devicesRes = await this.pgPool.query('SELECT * FROM nexus_devices ORDER BY created_at ASC;');
-      if (devicesRes.rows.length > 0) {
-        this.storage.data.devices = devicesRes.rows.map(r => ({
-          id: r.id,
-          fingerprint: r.fingerprint,
-          name: r.device_name,
-          platform: r.platform,
-          status: r.status,
-          apiKey: r.api_key,
-          lastMetrics: r.last_metrics || {},
-          lastHeartbeatAt: r.last_heartbeat_at ? new Date(r.last_heartbeat_at).toISOString() : null,
-          lastSeenAt: r.last_heartbeat_at ? new Date(r.last_heartbeat_at).toISOString() : null,
-          createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString()
-        }));
-      }
+      this.storage.data.devices = devicesRes.rows.map(r => ({
+        id: r.id,
+        fingerprint: r.fingerprint,
+        name: r.device_name,
+        platform: r.platform,
+        arch: r.arch || 'unknown',
+        status: r.status,
+        apiKey: r.api_key,
+        isPaired: r.is_paired ?? Boolean(r.api_key),
+        ipAddress: r.ip_address || null,
+        agentUrl: r.agent_url || null,
+        agentPort: r.agent_port || null,
+        lastMetrics: r.last_metrics || {},
+        lastHeartbeatAt: r.last_heartbeat_at ? new Date(r.last_heartbeat_at).toISOString() : null,
+        lastSeenAt: r.last_heartbeat_at ? new Date(r.last_heartbeat_at).toISOString() : null,
+        createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString()
+      }));
 
-      // 4. Dashboards
+      // 4. Agents
+      const agentsRes = await this.pgPool.query('SELECT * FROM nexus_agents ORDER BY created_at ASC;');
+      this.storage.data.agents = agentsRes.rows.map(r => ({
+        id: r.id,
+        name: r.name,
+        platform: r.platform,
+        version: r.version,
+        status: r.status,
+        capabilities: r.capabilities || [],
+        deviceId: r.device_id,
+        apiKey: r.api_key,
+        lastPingAt: r.last_ping_at ? new Date(r.last_ping_at).toISOString() : null,
+        lastTelemetry: r.last_telemetry || null,
+        createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+        updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : new Date().toISOString()
+      }));
+
+      // 5. Integrations
+      const intRes = await this.pgPool.query('SELECT * FROM nexus_integrations ORDER BY created_at ASC;');
+      this.storage.data.integrations = intRes.rows.map(r => ({
+        id: r.id,
+        type: r.type,
+        name: r.name,
+        enabled: r.enabled,
+        endpoint: r.endpoint,
+        config: r.config || {},
+        encryptedSecret: r.encrypted_secret || null,
+        pollIntervalSec: r.poll_interval_sec || 30,
+        lastTestedAt: r.last_tested_at ? new Date(r.last_tested_at).toISOString() : null,
+        lastStatus: r.last_status || 'UNCONFIGURED',
+        createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+        updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : new Date().toISOString()
+      }));
+
+      // 6. Dashboards
       const dashboardsRes = await this.pgPool.query('SELECT * FROM nexus_dashboards;');
-      if (dashboardsRes.rows.length > 0) {
-        this.storage.data.dashboards = dashboardsRes.rows.map(r => ({
-          id: `dash-${r.slug}`,
-          slug: r.slug,
-          name: r.name,
-          icon: r.icon,
-          layout: r.layout || {},
-          widgets: r.widgets || [],
-          updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : new Date().toISOString()
-        }));
-      }
+      this.storage.data.dashboards = dashboardsRes.rows.map(r => ({
+        id: `dash-${r.slug}`,
+        slug: r.slug,
+        name: r.name,
+        icon: r.icon,
+        layout: r.layout || {},
+        widgets: r.widgets || [],
+        updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : new Date().toISOString()
+      }));
 
-      // 5. Settings
+      // 7. Settings
       const settingsRes = await this.pgPool.query('SELECT * FROM nexus_settings;');
-      if (settingsRes.rows.length > 0) {
-        this.storage.data.settings = {};
-        for (const r of settingsRes.rows) {
-          this.storage.data.settings[r.key] = typeof r.value === 'string' ? JSON.parse(r.value) : r.value;
-        }
+      this.storage.data.settings = {};
+      for (const r of settingsRes.rows) {
+        this.storage.data.settings[r.key] = typeof r.value === 'string' ? JSON.parse(r.value) : r.value;
       }
 
-      // 6. Incidents
+      // 8. Incidents
       const incidentsRes = await this.pgPool.query('SELECT * FROM nexus_incidents ORDER BY created_at DESC;');
-      if (incidentsRes.rows.length > 0) {
-        this.storage.data.incidents = incidentsRes.rows.map(r => ({
-          id: r.id,
-          title: r.title,
-          description: r.description,
-          severity: r.severity,
-          source: r.source,
-          status: r.status,
-          acknowledgedBy: r.acknowledged_by,
-          acknowledgedAt: r.acknowledged_at ? new Date(r.acknowledged_at).toISOString() : null,
-          resolvedBy: r.resolved_by,
-          resolvedAt: r.resolved_at ? new Date(r.resolved_at).toISOString() : null,
-          resolutionNotes: r.resolution_notes,
-          createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
-          updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : new Date().toISOString()
-        }));
-      }
+      this.storage.data.incidents = incidentsRes.rows.map(r => ({
+        id: r.id,
+        title: r.title,
+        description: r.description,
+        severity: r.severity,
+        source: r.source,
+        status: r.status,
+        acknowledgedBy: r.acknowledged_by,
+        acknowledgedAt: r.acknowledged_at ? new Date(r.acknowledged_at).toISOString() : null,
+        resolvedBy: r.resolved_by,
+        resolvedAt: r.resolved_at ? new Date(r.resolved_at).toISOString() : null,
+        resolutionNotes: r.resolution_notes,
+        createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+        updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : new Date().toISOString()
+      }));
 
-      // 7. Automations
+      // 9. Automations
       const autoRes = await this.pgPool.query('SELECT * FROM nexus_automations;');
-      if (autoRes.rows.length > 0) {
-        this.storage.data.automations = autoRes.rows.map(r => ({
-          id: r.id,
-          name: r.name,
-          isEnabled: r.is_enabled,
-          trigger: r.trigger || {},
-          condition: r.condition || null,
-          actionKey: r.action_key,
-          actionParams: r.action_params || {},
-          executionCount: r.execution_count || 0,
-          lastExecutedAt: r.last_executed_at ? new Date(r.last_executed_at).toISOString() : null,
-          createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString()
-        }));
-      }
+      this.storage.data.automations = autoRes.rows.map(r => ({
+        id: r.id,
+        name: r.name,
+        isEnabled: r.is_enabled,
+        trigger: r.trigger || {},
+        condition: r.condition || null,
+        actionKey: r.action_key,
+        actionParams: r.action_params || {},
+        executionCount: r.execution_count || 0,
+        lastExecutedAt: r.last_executed_at ? new Date(r.last_executed_at).toISOString() : null,
+        createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString()
+      }));
 
-      // 8. Audit Logs
+      // 10. Audit Logs
       const auditRes = await this.pgPool.query('SELECT * FROM nexus_audit_logs ORDER BY timestamp DESC LIMIT 2000;');
-      if (auditRes.rows.length > 0) {
-        this.storage.data.auditLogs = auditRes.rows.map(r => ({
-          id: r.id,
-          timestamp: r.timestamp ? new Date(r.timestamp).toISOString() : new Date().toISOString(),
-          actor: r.actor,
-          action: r.action,
-          resource: r.resource,
-          result: r.result,
-          correlationId: r.correlation_id,
-          details: r.details || null
-        }));
-      }
+      this.storage.data.auditLogs = auditRes.rows.map(r => ({
+        id: r.id,
+        timestamp: r.timestamp ? new Date(r.timestamp).toISOString() : new Date().toISOString(),
+        actor: r.actor,
+        action: r.action,
+        resource: r.resource,
+        result: r.result,
+        correlationId: r.correlation_id,
+        details: r.details || null
+      }));
 
-      // 9. Time Series
+      // 11. Time Series
       const tsRes = await this.pgPool.query('SELECT * FROM nexus_time_series ORDER BY timestamp DESC LIMIT 2000;');
-      if (tsRes.rows.length > 0) {
-        this.storage.data.timeSeries = tsRes.rows.map(r => ({
-          timestamp: r.timestamp ? new Date(r.timestamp).getTime() : Date.now(),
-          metric: r.metric,
-          value: Number(r.value),
-          tags: r.tags || {}
-        }));
-      }
+      this.storage.data.timeSeries = tsRes.rows.map(r => ({
+        timestamp: r.timestamp ? new Date(r.timestamp).getTime() : Date.now(),
+        metric: r.metric,
+        value: Number(r.value),
+        tags: r.tags || {}
+      }));
 
-      this.storage.save();
+      // Never overwrite local JSON when PostgreSQL is operational source of truth in production
+      if (!this.storage.isProduction) {
+        this.storage.save();
+      }
     } catch (err) {
       console.warn(`[NexusDatabase] Warning loading from PostgreSQL: ${err.message}`);
       if (process.env.NODE_ENV === 'production' || process.env.NEXUS_MODE === 'PRODUCTION') {
@@ -1268,12 +1996,18 @@ export class NexusDatabase {
           user_id VARCHAR(64),
           username VARCHAR(64) DEFAULT 'anonymous',
           role VARCHAR(32) NOT NULL DEFAULT 'VIEWER',
+          device_info VARCHAR(256),
+          ip_address VARCHAR(64),
+          expires_at TIMESTAMPTZ,
           created_at TIMESTAMPTZ NOT NULL,
           revoked_at TIMESTAMPTZ
         );
         DO $$ BEGIN
           ALTER TABLE nexus_sessions ALTER COLUMN username DROP NOT NULL;
           ALTER TABLE nexus_sessions ALTER COLUMN username SET DEFAULT 'anonymous';
+          ALTER TABLE nexus_sessions ADD COLUMN IF NOT EXISTS device_info VARCHAR(256);
+          ALTER TABLE nexus_sessions ADD COLUMN IF NOT EXISTS ip_address VARCHAR(64);
+          ALTER TABLE nexus_sessions ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
         EXCEPTION WHEN OTHERS THEN NULL;
         END $$;
         CREATE TABLE IF NOT EXISTS nexus_devices (
@@ -1281,11 +2015,52 @@ export class NexusDatabase {
           fingerprint VARCHAR(128) UNIQUE NOT NULL,
           device_name VARCHAR(128) NOT NULL,
           platform VARCHAR(32),
+          arch VARCHAR(32),
           status VARCHAR(32) NOT NULL,
           api_key VARCHAR(128),
+          is_paired BOOLEAN DEFAULT FALSE,
+          ip_address VARCHAR(64),
+          agent_url VARCHAR(256),
+          agent_port INT,
           last_metrics JSONB,
           last_heartbeat_at TIMESTAMPTZ,
           created_at TIMESTAMPTZ NOT NULL
+        );
+        DO $$ BEGIN
+          ALTER TABLE nexus_devices ADD COLUMN IF NOT EXISTS arch VARCHAR(32);
+          ALTER TABLE nexus_devices ADD COLUMN IF NOT EXISTS is_paired BOOLEAN DEFAULT FALSE;
+          ALTER TABLE nexus_devices ADD COLUMN IF NOT EXISTS ip_address VARCHAR(64);
+          ALTER TABLE nexus_devices ADD COLUMN IF NOT EXISTS agent_url VARCHAR(256);
+          ALTER TABLE nexus_devices ADD COLUMN IF NOT EXISTS agent_port INT;
+        EXCEPTION WHEN OTHERS THEN NULL;
+        END $$;
+        CREATE TABLE IF NOT EXISTS nexus_agents (
+          id VARCHAR(64) PRIMARY KEY,
+          name VARCHAR(128) NOT NULL,
+          platform VARCHAR(32),
+          version VARCHAR(32),
+          status VARCHAR(32) NOT NULL,
+          capabilities JSONB,
+          device_id VARCHAR(64),
+          api_key VARCHAR(128),
+          last_ping_at TIMESTAMPTZ,
+          last_telemetry JSONB,
+          created_at TIMESTAMPTZ NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS nexus_integrations (
+          id VARCHAR(64) PRIMARY KEY,
+          type VARCHAR(64) NOT NULL,
+          name VARCHAR(128) NOT NULL,
+          enabled BOOLEAN NOT NULL DEFAULT TRUE,
+          endpoint VARCHAR(512),
+          config JSONB,
+          encrypted_secret JSONB,
+          poll_interval_sec INT DEFAULT 30,
+          last_tested_at TIMESTAMPTZ,
+          last_status VARCHAR(32),
+          created_at TIMESTAMPTZ NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL
         );
         CREATE TABLE IF NOT EXISTS nexus_dashboards (
           slug VARCHAR(64) PRIMARY KEY,
@@ -1344,16 +2119,25 @@ export class NexusDatabase {
           value NUMERIC NOT NULL,
           tags JSONB
         );
+        CREATE INDEX IF NOT EXISTS idx_nexus_sessions_token_hash ON nexus_sessions (token_hash);
+        CREATE INDEX IF NOT EXISTS idx_nexus_sessions_user_id ON nexus_sessions (user_id);
+        CREATE INDEX IF NOT EXISTS idx_nexus_devices_status ON nexus_devices (status);
+        CREATE INDEX IF NOT EXISTS idx_nexus_incidents_status ON nexus_incidents (status, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_nexus_audit_logs_ts ON nexus_audit_logs (timestamp DESC);
+        CREATE INDEX IF NOT EXISTS idx_nexus_time_series_metric_ts ON nexus_time_series (metric, timestamp DESC);
+        CREATE INDEX IF NOT EXISTS idx_nexus_integrations_type ON nexus_integrations (type);
       `);
       await client.query('COMMIT;');
       return {
         success: true,
-        version: '1.2.0',
+        version: '1.3.0',
         tables: [
           'nexus_meta',
           'nexus_users',
           'nexus_sessions',
           'nexus_devices',
+          'nexus_agents',
+          'nexus_integrations',
           'nexus_dashboards',
           'nexus_settings',
           'nexus_incidents',
@@ -1526,6 +2310,16 @@ export class NexusDatabase {
       lines.push(`INSERT INTO nexus_devices (id, fingerprint, device_name, platform, status, api_key, last_metrics, last_heartbeat_at, created_at) VALUES (${escapeSql(d.id)}, ${escapeSql(fp)}, ${escapeSql(devName)}, ${escapeSql(d.platform)}, ${escapeSql(d.status || 'PENDING')}, ${escapeSql(d.apiKey)}, ${jsonSql(d.lastMetrics || {})}, ${escapeSql(d.lastHeartbeatAt || d.lastSeenAt)}, ${escapeSql(d.createdAt || timestamp)}) ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, last_metrics = EXCLUDED.last_metrics, last_heartbeat_at = EXCLUDED.last_heartbeat_at;`);
     }
 
+    lines.push('CREATE TABLE IF NOT EXISTS nexus_agents (id VARCHAR(64) PRIMARY KEY, name VARCHAR(128) NOT NULL, platform VARCHAR(32), version VARCHAR(32), status VARCHAR(32) NOT NULL, capabilities JSONB, device_id VARCHAR(64), api_key VARCHAR(128), last_ping_at TIMESTAMPTZ, last_telemetry JSONB, created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL);');
+    for (const ag of this.storage.data.agents || []) {
+      lines.push(`INSERT INTO nexus_agents (id, name, platform, version, status, capabilities, device_id, api_key, last_ping_at, last_telemetry, created_at, updated_at) VALUES (${escapeSql(ag.id)}, ${escapeSql(ag.name)}, ${escapeSql(ag.platform)}, ${escapeSql(ag.version)}, ${escapeSql(ag.status || 'OFFLINE')}, ${jsonSql(ag.capabilities || [])}, ${escapeSql(ag.deviceId)}, ${escapeSql(ag.apiKey)}, ${escapeSql(ag.lastPingAt)}, ${jsonSql(ag.lastTelemetry || {})}, ${escapeSql(ag.createdAt || timestamp)}, ${escapeSql(ag.updatedAt || timestamp)}) ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, last_ping_at = EXCLUDED.last_ping_at;`);
+    }
+
+    lines.push('CREATE TABLE IF NOT EXISTS nexus_integrations (id VARCHAR(64) PRIMARY KEY, type VARCHAR(64) NOT NULL, name VARCHAR(128) NOT NULL, enabled BOOLEAN NOT NULL DEFAULT TRUE, endpoint VARCHAR(512), config JSONB, encrypted_secret JSONB, poll_interval_sec INT DEFAULT 30, last_tested_at TIMESTAMPTZ, last_status VARCHAR(32), created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL);');
+    for (const itg of this.storage.data.integrations || []) {
+      lines.push(`INSERT INTO nexus_integrations (id, type, name, enabled, endpoint, config, encrypted_secret, poll_interval_sec, last_tested_at, last_status, created_at, updated_at) VALUES (${escapeSql(itg.id)}, ${escapeSql(itg.type)}, ${escapeSql(itg.name)}, ${itg.enabled ? 'TRUE' : 'FALSE'}, ${escapeSql(itg.endpoint)}, ${jsonSql(itg.config || {})}, ${itg.encryptedSecret ? jsonSql(itg.encryptedSecret) : 'NULL'}, ${Number(itg.pollIntervalSec || 30)}, ${escapeSql(itg.lastTestedAt)}, ${escapeSql(itg.lastStatus || 'UNCONFIGURED')}, ${escapeSql(itg.createdAt || timestamp)}, ${escapeSql(itg.updatedAt || timestamp)}) ON CONFLICT (id) DO UPDATE SET enabled = EXCLUDED.enabled, endpoint = EXCLUDED.endpoint, config = EXCLUDED.config, updated_at = EXCLUDED.updated_at;`);
+    }
+
     for (const dash of this.storage.data.dashboards || []) {
       lines.push(`INSERT INTO nexus_dashboards (slug, name, icon, layout, widgets, updated_at) VALUES (${escapeSql(dash.slug)}, ${escapeSql(dash.name)}, ${escapeSql(dash.icon)}, ${jsonSql(dash.layout || {})}, ${jsonSql(dash.widgets || [])}, ${escapeSql(dash.updatedAt || timestamp)}) ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name, widgets = EXCLUDED.widgets, updated_at = EXCLUDED.updated_at;`);
     }
@@ -1648,5 +2442,87 @@ export class NexusDatabase {
 
     this.storage.save();
     return { success: true, restoredAt: new Date().toISOString() };
+  }
+
+  /**
+   * Explicit, one-time, idempotent migration of legacy JSON store into PostgreSQL 16.
+   * Always creates a timestamped backup of the JSON source before migrating.
+   */
+  async migrateLegacyJsonToPostgres(legacyJsonPath, databaseUrl = process.env.DATABASE_URL) {
+    if (!databaseUrl) throw new Error('DATABASE_URL is required to migrate legacy JSON');
+    if (!legacyJsonPath || !fs.existsSync(legacyJsonPath)) {
+      return { migrated: false, reason: 'LEGACY_JSON_NOT_FOUND' };
+    }
+    const backupFile = `${legacyJsonPath}.pre-pg-migration.${Date.now()}.bak`;
+    fs.copyFileSync(legacyJsonPath, backupFile);
+
+    const parsed = JSON.parse(fs.readFileSync(legacyJsonPath, 'utf8'));
+    await this.runPostgresMigrations(databaseUrl);
+
+    const client = new Client(getPgConfig(databaseUrl));
+    await client.connect();
+    try {
+      const check = await client.query("SELECT id FROM nexus_meta WHERE id = 'legacy_json_migrated';");
+      if (check.rows.length > 0) {
+        return { migrated: false, alreadyMigrated: true, backupFile };
+      }
+
+      const now = new Date().toISOString();
+      await client.query('BEGIN;');
+      let counts = { users: 0, devices: 0, dashboards: 0, settings: 0, incidents: 0 };
+
+      for (const u of parsed.users || []) {
+        if (!u.username || !u.passwordHash) continue;
+        await client.query(
+          'INSERT INTO nexus_users (id, username, email, password_hash, role, kiosk_pin, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (username) DO NOTHING;',
+          [u.id || `usr-${crypto.randomUUID().slice(0, 8)}`, u.username, u.email || null, u.passwordHash, u.role || 'VIEWER', u.kioskPin || null, u.createdAt || now]
+        );
+        counts.users++;
+      }
+      for (const d of parsed.devices || []) {
+        const fp = d.fingerprint || d.id;
+        if (!fp) continue;
+        await client.query(
+          'INSERT INTO nexus_devices (id, fingerprint, device_name, platform, status, api_key, last_metrics, last_heartbeat_at, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (fingerprint) DO NOTHING;',
+          [d.id || fp, fp, d.name || d.deviceName || fp, d.platform || 'unknown', d.status || 'OFFLINE', d.apiKey || null, JSON.stringify(d.lastMetrics || {}), d.lastHeartbeatAt || d.lastSeenAt || null, d.createdAt || now]
+        );
+        counts.devices++;
+      }
+      for (const dash of parsed.dashboards || []) {
+        if (!dash.slug) continue;
+        await client.query(
+          'INSERT INTO nexus_dashboards (slug, name, icon, layout, widgets, updated_at) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (slug) DO NOTHING;',
+          [dash.slug, dash.name || dash.slug, dash.icon || 'LayoutDashboard', JSON.stringify(dash.layout || {}), JSON.stringify(dash.widgets || []), dash.updatedAt || now]
+        );
+        counts.dashboards++;
+      }
+      for (const [k, v] of Object.entries(parsed.settings || {})) {
+        await client.query(
+          'INSERT INTO nexus_settings (key, value, updated_at) VALUES ($1,$2,$3) ON CONFLICT (key) DO NOTHING;',
+          [k, JSON.stringify(v), now]
+        );
+        counts.settings++;
+      }
+      for (const inc of parsed.incidents || []) {
+        if (!inc.id || !inc.title) continue;
+        await client.query(
+          'INSERT INTO nexus_incidents (id, title, description, severity, source, status, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (id) DO NOTHING;',
+          [inc.id, inc.title, inc.description || '', inc.severity || 'P3_MEDIUM', inc.source || 'legacy', inc.status || 'OPEN', inc.createdAt || now, inc.updatedAt || now]
+        );
+        counts.incidents++;
+      }
+
+      await client.query(
+        "INSERT INTO nexus_meta (id, version, last_backup_at, updated_at) VALUES ('legacy_json_migrated', '1.3.0', $1, $1) ON CONFLICT (id) DO NOTHING;",
+        [now]
+      );
+      await client.query('COMMIT;');
+      return { migrated: true, backupFile, counts };
+    } catch (err) {
+      try { await client.query('ROLLBACK;'); } catch {}
+      throw err;
+    } finally {
+      await client.end();
+    }
   }
 }

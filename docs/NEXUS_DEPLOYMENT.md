@@ -1,130 +1,63 @@
-# NEXUS COMMAND CENTER — GUIA DEFINITIVO DE DEPLOYMENT (DEPLOYMENT RUNBOOK)
+# NEXUS COMMAND CENTER — GUIA DEFINITIVO DE DEPLOYMENT (PVE-03 -> VM NEXUS-CORE)
 
-**Plataforma:** NEXUS Personal Command Center  
-**Destino de Produção:** Mini PC Proxmox Dedicado (Host 3 / `nexus-core`) / Docker Compose  
-**Versão:** 1.0.0-foundation  
-
----
-
-## 1. Arquitetura de Implantação
-
-O NEXUS opera em containerização Docker com orquestração via Docker Compose, utilizando PostgreSQL 16 como banco relacional permanente e armazenamento persistente isolado para logs e backups.
-
-```
-+-------------------------------------------------------------+
-|              HOST DEDICADO: pve-03 / nexus-core             |
-|                                                             |
-|  +-------------------------------------------------------+  |
-|  |             Docker Compose Stack                      |  |
-|  |                                                       |  |
-|  |  +-----------------------+   +---------------------+  |  |
-|  |  |   nexus-core-api      |   |   nexus-postgres    |  |  |
-|  |  |   Node.js 20 ESM      |-->|   PostgreSQL 16     |  |  |
-|  |  |   Ports: 3000 / 443   |   |   Volume: pgdata    |  |  |
-|  |  |   Healthcheck: 10s    |   |   Port: 5432        |  |  |
-|  |  +-----------------------+   +---------------------+  |  |
-|  |              |                          |             |  |
-|  |              v                          v             |  |
-|  |  +-----------------------+   +---------------------+  |  |
-|  |  | Volume: nexus-storage |   | Backup Cron Daily   |  |  |
-|  |  +-----------------------+   +---------------------+  |  |
-|  +-------------------------------------------------------+  |
-+-------------------------------------------------------------+
-```
+**Alvo:** Servidor dedicado Proxmox VE 9.3.1 (`pve-03`, Debian Trixie, i5-10500T, 16 GB RAM, SSD 240 GB)  
+**VM Dedicada:** VMID `100` (`nexus-core`, Ubuntu Server 24.04 LTS, OVMF/q35, 4 vCPU host, 8192 MB RAM sem ballooning, 80 GiB `local-lvm` SSD+Discard)  
+**Branch / Stack:** `feature/nexus-foundation` — Docker Compose (`core-api`, `web-pwa` HTTPS Nginx, `postgres:16-alpine`, `pg-backup`)
 
 ---
 
-## 2. Requisitos de Hardware e Dimensionamento (Host 3)
+## 1. Sequência Automatizada de Provisionamento
 
-- **CPU:** 4 núcleos (Intel Core i5 SFF ou equivalente).
-- **RAM:** 8 GB DDR4 (Mínimo recomendado: 4 GB para Docker + Postgres).
-- **Armazenamento:** 256 GB NVMe SSD em ZFS/ext4.
-- **Rede:** Interface Gigabit Ethernet cabeada na VLAN dedicada de gerenciamento.
-- **Consumo de Recursos Estimado:**
-  - Core API + PWA: ~180 MB RAM, 1-3% CPU em repouso.
-  - PostgreSQL 16: ~120 MB RAM, < 1% CPU em repouso.
+Todos os scripts em `infrastructure/proxmox/` são idempotentes, parametrizados por variáveis de ambiente e livres de credenciais/IPs fixos no Git.
+
+### Etapa A — Preparação do Host `pve-03` (Fase 02)
+Executar como `root` no `pve-03`:
+```bash
+bash infrastructure/proxmox/01-prepare-pve03.sh
+```
+Executa: baseline completo de hardware/SMART/LVM-Thin, configuração de repositórios deb822 Proxmox 9 No-Subscription (desabilitando Enterprise/Ceph), atualização de pacotes + `intel-microcode`, NTP (`chrony`), provisionamento do usuário/token read-only `nexus-monitor@pve!nexus-token` (`privsep=1` + `PVEAuditor` em `/` para usuário e token) e extração do fingerprint TLS SHA-256 autoritativo.
+
+### Etapa B — Criação da VM `nexus-core` (Fase 03)
+Executar como `root` no `pve-03`:
+```bash
+VM_IP="<IP_ESTATICO_V_LAB>" \
+VM_GW="<GATEWAY_V_LAB>" \
+VM_DNS="<DNS_FUNCIONAL>" \
+SSH_PUBKEY_FILE="/root/.ssh/id_ed25519.pub" \
+bash infrastructure/proxmox/02-create-vm-nexus-core.sh
+```
+Verifica disponibilidade do IP via `arping` + ICMP, baixa e valida o checksum `SHA256SUMS` oficial da Ubuntu 24.04 Cloud Image, cria a VMID 100 com OVMF/q35/VirtIO-SCSI-Single/SSD/Discard/QEMU Guest Agent/`onboot=1` e inicia via cloud-init.
+
+### Etapa C — Preparação do Ubuntu 24.04 & Deploy da Stack (Fases 04 e 05)
+Executar na VM `nexus-core`:
+```bash
+NEXUS_IP="<IP_ESTATICO_V_LAB>" \
+NEXUS_DNS="nexus.home.arpa" \
+REPO_BRANCH="feature/nexus-foundation" \
+sudo -E bash infrastructure/proxmox/03-prepare-ubuntu-nexus.sh
+```
+Instala Docker Engine oficial, configura UFW (somente SSH 22 e reverse proxy 80/443), cria `/opt/nexus/{app,config/certs,data,backups,logs}`, gera Private Root CA + certificado TLS (SAN IP + DNS, 365 dias <= 397d Apple Safari), gera segredos de alta entropia em `/opt/nexus/config/.env` (`chmod 600`) e sobe os 4 containers.
 
 ---
 
-## 3. Variáveis de Ambiente de Produção (`.env.production.local`)
+## 2. Homologação de Backup/Restore Isolado e Soak 168h (Fases 06, 16 e 24)
 
-As variáveis devem ser configuradas localmente no host e **nunca commitadas no Git**:
-
-```bash
-# Modo Operacional
-NODE_ENV=production
-NEXUS_MODE=PRODUCTION
-PORT=3000
-
-# Autenticação Administrativa
-NEXUS_ADMIN_USERNAME=nexus-admin
-NEXUS_ADMIN_PASSWORD=<SENHA_ADMIN_ALTA_ENTROPIA>
-NEXUS_KIOSK_PIN=<PIN_QUIOSQUE_4_DIGITOS>
-NEXUS_PAIRING_CODE=<CODIGO_PAREAMENTO_SEGURO>
-
-# Persistência PostgreSQL
-DATABASE_URL=postgresql://nexus_user:<SENHA_POSTGRES>@localhost:5432/nexus_db?sslmode=disable
-
-# Proxmox Hypervisors
-PROXMOX_NODE_V1_URL=https://<PROXMOX_V1_HOST>:8006
-PROXMOX_NODE_V1_TOKEN=nexus-monitor@pve!nexus-token=<TOKEN_SECRET>
-PROXMOX_NODE_V1_FINGERPRINT=<SHA256_FINGERPRINT_DO_CERTIFICADO>
-
-PROXMOX_NODE_01_URL=https://<PROXMOX_01_HOST>:8006
-PROXMOX_NODE_01_TOKEN=nexus-monitor@pve!nexus-token=<TOKEN_SECRET>
-PROXMOX_NODE_01_FINGERPRINT=<SHA256_FINGERPRINT_DO_CERTIFICADO>
-
-# UniFi Controller
-UNIFI_URL=https://<UNIFI_CONTROLLER_HOST>:8443
-UNIFI_USERNAME=nexus-monitor
-UNIFI_PASSWORD=<SENHA_VIEW_ONLY>
-UNIFI_FINGERPRINT=<SHA256_FINGERPRINT_DO_CERTIFICADO>
-```
+1. **Testar restauração isolada sem tocar no banco de produção:**
+   ```bash
+   sudo bash /opt/nexus/app/infrastructure/proxmox/verify-pg-restore.sh /opt/nexus/backups/latest.dump
+   ```
+2. **Ativar coleta independente do teste de estabilidade 168h (cron a cada 5 min):**
+   ```bash
+   echo "*/5 * * * * root /opt/nexus/app/infrastructure/proxmox/soak-168h-monitor.sh" | sudo tee /etc/cron.d/nexus-soak-168h
+   ```
 
 ---
 
-## 4. Inicialização e Comandos Operacionais
+## 3. Instalação no iPad (iPadOS 16 — Guided Access 24/7)
 
-### 4.1 Iniciar a Stack de Produção
-```bash
-docker compose up -d --build
-```
-
-### 4.2 Verificar Saúde dos Containers
-```bash
-docker compose ps
-curl -fsS http://127.0.0.1:3000/api/v1/health
-```
-
-### 4.3 Backup Automatizado do Banco de Dados
-O script executa um dump SQL consistente com transações:
-```bash
-node scripts/backup-database.js
-```
-
-### 4.4 Restauração de Backup
-```bash
-node scripts/restore-database.js backups/nexus-backup-YYYYMMDD.sql
-```
-
----
-
-## 5. Instruções de Pareamento do iPad 5ª Geração
-
-1. No iPad, abra o Safari e navegue até `https://<NEXUS_HOST>:3000`.
-2. Toque no ícone de compartilhamento e selecione **"Adicionar à Tela de Início"** (PWA).
-3. Abra o app NEXUS pela Tela de Início.
-4. Digite o PIN do quiosque para autenticar a sessão local.
-5. Em **Ajustes > Acessibilidade > Acesso Guiado**, ative o modo Kiosk para fixar a tela 24/7 sem descanso de tela ou saídas acidentais.
-
----
-
-## 6. Procedimento de Rollback
-
-Caso uma atualização introduza regressão:
-```bash
-git checkout <COMMIT_ANTERIOR_ESTAVEL>
-docker compose down
-docker compose up -d --build
-```
-Os dados em volumes montados (`pgdata` e `data/`) são preservados intactos durante o processo.
+1. No Safari do iPad (VLAN `V_WIFI`), acesse `http://<IP_NEXUS>/ca/nexus-root-ca.crt` e permita o download do perfil da CA Privada NEXUS.
+2. Em **Ajustes > Perfil Baixado**, instale o perfil **NEXUS Private Root CA**.
+3. Em **Ajustes > Geral > Sobre > Ajustes de Confiança de Certificados**, ative a confiança total para **NEXUS Private Root CA**.
+4. Abra `https://<IP_NEXUS>` no Safari, confirme o cadeado HTTPS válido e toque em **Compartilhar > Adicionar à Tela de Início**.
+5. Abra a PWA pela Tela de Início, autentique com o `NEXUS_KIOSK_PIN` configurado em `/opt/nexus/config/.env` e ative o **Acesso Guiado (Guided Access)** em **Ajustes > Acessibilidade**.
+6. Se houver bloqueio de rede entre `V_WIFI` e `V_LAB`, autorize exclusivamente o fluxo TCP da sub-rede `V_WIFI` para `<IP_NEXUS>:443` (e `:80` apenas para download inicial do perfil CA).

@@ -1136,8 +1136,8 @@ export const ProposalD = {
                 `;
               }).join('')}
               <div class="d-metric-row">
-                <span style="color:#64748b;">${futureNode?.name || 'nexus-core (pve-03)'}</span>
-                <span style="font-family:var(--font-mono); font-weight:600; color:#38bdf8;">${futureNode?.status === 'PENDING_HARDWARE_PSU' ? 'Pendente PSU' : (futureNode?.status || 'Planejado')}</span>
+                <span style="color:#64748b;">${futureNode?.name || 'pve-03 (nexus-core)'}</span>
+                <span style="font-family:var(--font-mono); font-weight:600; color:#38bdf8;">${futureNode?.status || 'PVE 9.3.1'}</span>
               </div>
             </div>
           </div>
@@ -1175,7 +1175,7 @@ export const ProposalD = {
               </div>
               <div class="d-metric-row">
                 <span style="color:#94a3b8;">Switches & APs</span>
-                <span style="font-family:var(--font-mono); font-weight:700; color:#fff;">US-16 (${networkInfo.poeWatts || 'N/D'}) • U7-LR</span>
+                <span style="font-family:var(--font-mono); font-weight:700; color:#fff;">US-16 (${networkInfo.poeWatts || 'N/D'}) • ${networkInfo.apModel || 'AC LR'}</span>
               </div>
               <div class="d-metric-row">
                 <span style="color:#94a3b8;">VLANs Isoladas</span>
