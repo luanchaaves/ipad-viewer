@@ -129,7 +129,9 @@ export class StreamClient {
     if (this.stopped) return;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
 
-    const delay = Math.min(1000 * Math.pow(1.5, this.reconnectAttempts), this.maxReconnectDelay);
+    const baseDelay = Math.min(1000 * Math.pow(1.5, this.reconnectAttempts), this.maxReconnectDelay);
+    const jitter = Math.floor(Math.random() * 600);
+    const delay = baseDelay + jitter;
     this.reconnectAttempts++;
 
     this.reconnectTimer = setTimeout(() => {

@@ -47,19 +47,34 @@ function appLogoSvg(appKey) {
     chatgpt: { bg: '#10A37F', glyph: '<circle cx="12" cy="12" r="5.5" stroke="#fff" stroke-width="1.7" fill="none"/><path d="M12 6.5v11M7.2 9.2l9.6 5.6M16.8 9.2l-9.6 5.6" stroke="#fff" stroke-width="1.4"/>' },
     chrome: { bg: '#4285F4', glyph: '<circle cx="12" cy="12" r="3.4" fill="#fff"/><circle cx="12" cy="12" r="6.8" stroke="#F4B86A" stroke-width="1.9" fill="none"/>' },
     edge: { bg: '#0EA5E9', glyph: '<path d="M17.5 14.5A6 6 0 1 1 12 6a5.2 5.2 0 0 1 5.2 5.2H11" stroke="#fff" stroke-width="2" stroke-linecap="round" fill="none"/>' },
-    terminal: { bg: '#334155', glyph: '<polyline points="7 9 10.5 12 7 15" stroke="#45D4A4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><line x1="12.5" y1="15" x2="17" y2="15" stroke="#fff" stroke-width="2" stroke-linecap="round"/>' }
+    terminal: { bg: '#334155', glyph: '<polyline points="7 9 10.5 12 7 15" stroke="#45D4A4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><line x1="12.5" y1="15" x2="17" y2="15" stroke="#fff" stroke-width="2" stroke-linecap="round"/>' },
+    explorer: { bg: '#F59E0B', glyph: '<path d="M4 7.5A1.5 1.5 0 0 1 5.5 6H10l1.6 1.8H18.5A1.5 1.5 0 0 1 20 9.3v7.2A1.5 1.5 0 0 1 18.5 18h-13A1.5 1.5 0 0 1 4 16.5z" fill="#fff"/>' },
+    calculator: { bg: '#64748B', glyph: '<rect x="6" y="4.5" width="12" height="15" rx="2" stroke="#fff" stroke-width="1.7" fill="none"/><rect x="8.5" y="7" width="7" height="2.6" rx="0.8" fill="#43C9EF"/><circle cx="9.5" cy="13" r="1" fill="#fff"/><circle cx="12" cy="13" r="1" fill="#fff"/><circle cx="14.5" cy="13" r="1" fill="#fff"/><circle cx="9.5" cy="16" r="1" fill="#fff"/><circle cx="12" cy="16" r="1" fill="#fff"/><circle cx="14.5" cy="16" r="1" fill="#45D4A4"/>' }
   };
   const b = badges[appKey] || { bg: '#475569', glyph: '<rect x="7" y="7" width="10" height="10" rx="2" fill="#fff"/>' };
   return `<span style="width:40px; height:40px; border-radius:12px; background:${b.bg}; display:inline-flex; align-items:center; justify-content:center; box-shadow:0 4px 12px ${b.bg}44; flex-shrink:0;"><svg width="24" height="24" viewBox="0 0 24 24">${b.glyph}</svg></span>`;
 }
 
+// Authentic 8-state command lifecycle (differentiates delivery from real OS confirmation)
 const CMD_STATUS_META = {
-  PENDING:    { label: 'PENDENTE (NA FILA)', tone: 'amber' },
-  DISPATCHED: { label: 'ENVIADO AO AGENTE', tone: 'glacier' },
-  EXECUTED:   { label: 'EXECUTADO E CONFIRMADO', tone: 'jade' },
-  FAILED:     { label: 'FALHOU', tone: 'crimson' },
-  EXPIRED:    { label: 'EXPIRADO (TTL)', tone: 'amber' },
-  REJECTED:   { label: 'REJEITADO', tone: 'crimson' }
+  PENDING:     { label: 'ENFILEIRADO (PENDING)', tone: 'amber' },
+  DELIVERED:   { label: 'ENTREGUE AO AGENTE (DELIVERED)', tone: 'glacier' },
+  DISPATCHED:  { label: 'ENVIANDO...', tone: 'glacier' },
+  EXECUTING:   { label: 'EXECUTANDO NO WINDOWS', tone: 'iris' },
+  CONFIRMED:   { label: 'CONFIRMADO NO WINDOWS', tone: 'jade' },
+  EXECUTED:    { label: 'CONFIRMADO NO WINDOWS', tone: 'jade' },
+  FAILED:      { label: 'FALHOU', tone: 'crimson' },
+  REJECTED:    { label: 'NEGADO', tone: 'crimson' },
+  DENIED:      { label: 'NEGADO', tone: 'crimson' },
+  EXPIRED:     { label: 'EXPIRADO (TTL)', tone: 'amber' },
+  UNSUPPORTED: { label: 'INDISPONÍVEL', tone: 'muted' }
+};
+
+const DECK_PROFILES = {
+  work:   { label: 'Trabalho',        apps: ['chrome', 'vscode', 'explorer', 'calculator', 'antigravity', 'claude', 'chatgpt', 'spotify'] },
+  gaming: { label: 'Gaming',          apps: ['steam', 'discord', 'spotify', 'nvidia_app', 'chrome', 'explorer'] },
+  dev:    { label: 'Desenvolvimento', apps: ['vscode', 'antigravity', 'claude', 'chatgpt', 'terminal', 'chrome', 'explorer'] },
+  custom: { label: 'Personalizado',   apps: null }
 };
 
 export function renderUltimateControlDeck(stage, { deckData, controlState, discordData, userRole, api, app, onNavigate }) {
@@ -70,8 +85,9 @@ export function renderUltimateControlDeck(stage, { deckData, controlState, disco
 
   const persisted = app?.viewState || {};
   let activeSection = persisted.ctrlSec || stage._ctrlSec || 'deck';
+  let activeProfile = persisted.ctrlProfile || stage._ctrlProfile || 'custom';
   let selectedSessionId = persisted.ctrlMediaSess || stage._ctrlMediaSess || cs.media?.activeSession?.sessionId || null;
-  let lastCmd = null; // { status, label, message, commandId, at }
+  let lastCmd = null; // { status, label, message, commandId, responseMs, at }
 
   const refreshStateInBackground = async () => {
     try {
@@ -84,27 +100,29 @@ export function renderUltimateControlDeck(stage, { deckData, controlState, disco
   };
 
   const dispatchControl = async (actionKey, params = {}, label = actionKey) => {
-    lastCmd = { status: 'DISPATCHED', label, message: `Enviando '${label}' ao PC-LUAN via HTTPS...`, commandId: null, at: new Date().toLocaleTimeString('pt-BR') };
+    lastCmd = { status: 'DISPATCHED', label, message: `Enviando '${label}' ao PC-LUAN via HTTPS...`, commandId: null, responseMs: null, at: new Date().toLocaleTimeString('pt-BR') };
     paint();
     try {
       const r = await api.post('/control/dispatch', { actionKey, params });
-      const rawSt = String(r?.status || (r?.success ? 'EXECUTED' : 'REJECTED')).toUpperCase();
-      let finalStatus = CMD_STATUS_META[rawSt] ? rawSt : (r?.success ? 'EXECUTED' : 'FAILED');
+      const rawSt = String(r?.status || (r?.confirmed ? 'CONFIRMED' : 'FAILED')).toUpperCase();
+      let finalStatus = CMD_STATUS_META[rawSt] ? rawSt : (r?.confirmed ? 'CONFIRMED' : 'FAILED');
       let finalMsg = r?.message || r?.error || '';
       const cmdId = r?.commandId || null;
+      let respMs = r?.responseMs ?? null;
 
-      // If still PENDING in queue, poll control/state up to 4 times (1s apart) to observe real agent ACK
-      if (finalStatus === 'PENDING' && cmdId) {
-        lastCmd = { status: 'PENDING', label, message: `Comando na fila (${cmdId}) — aguardando ACK do agente...`, commandId: cmdId, at: new Date().toLocaleTimeString('pt-BR') };
+      // If still in-flight (PENDING/DELIVERED/EXECUTING), poll control/state up to 5 times to observe real OS confirmation
+      if (['PENDING', 'DELIVERED', 'EXECUTING'].includes(finalStatus) && cmdId) {
+        lastCmd = { status: finalStatus, label, message: `${finalMsg || 'Aguardando confirmação real do Windows Agent...'}`, commandId: cmdId, responseMs: respMs, at: new Date().toLocaleTimeString('pt-BR') };
         paint();
-        for (let attempt = 0; attempt < 4; attempt++) {
-          await new Promise(res => setTimeout(res, 950));
+        for (let attempt = 0; attempt < 5; attempt++) {
+          await new Promise(res => setTimeout(res, 900));
           if (!stage.isConnected) return;
           await refreshStateInBackground();
           const rec = (cs.recentCommands || []).find(c => c.commandId === cmdId);
-          if (rec && rec.status && rec.status !== 'PENDING') {
-            finalStatus = CMD_STATUS_META[rec.status] ? rec.status : 'EXECUTED';
-            finalMsg = rec.result?.message || rec.result?.error || `Confirmado (${rec.status})`;
+          if (rec && rec.status && !['PENDING', 'DELIVERED', 'EXECUTING'].includes(rec.status)) {
+            finalStatus = CMD_STATUS_META[rec.status] ? rec.status : 'CONFIRMED';
+            finalMsg = rec.result?.message || rec.result?.error || `Estado: ${rec.status}`;
+            respMs = rec.responseMs ?? rec.result?.responseMs ?? respMs;
             break;
           }
         }
@@ -115,21 +133,24 @@ export function renderUltimateControlDeck(stage, { deckData, controlState, disco
       lastCmd = {
         status: finalStatus,
         label,
-        message: finalMsg || (finalStatus === 'EXECUTED' ? `Confirmado pelo PC-LUAN: ${label}` : `Estado: ${finalStatus}`),
+        message: finalMsg || (finalStatus === 'CONFIRMED' ? `Confirmado pelo Windows: ${label}` : `Estado: ${finalStatus}`),
         commandId: cmdId,
+        responseMs: respMs,
         at: new Date().toLocaleTimeString('pt-BR')
       };
     } catch (err) {
-      lastCmd = { status: 'FAILED', label, message: err.message || 'Falha de comunicação com Core API', commandId: null, at: new Date().toLocaleTimeString('pt-BR') };
+      lastCmd = { status: 'FAILED', label, message: err.message || 'Falha de comunicação com Core API', commandId: null, responseMs: null, at: new Date().toLocaleTimeString('pt-BR') };
     }
     if (stage.isConnected) paint();
   };
 
   const paint = () => {
     stage._ctrlSec = activeSection;
+    stage._ctrlProfile = activeProfile;
     stage._ctrlMediaSess = selectedSessionId;
     if (app?.viewState) {
       app.viewState.ctrlSec = activeSection;
+      app.viewState.ctrlProfile = activeProfile;
       app.viewState.ctrlMediaSess = selectedSessionId;
     }
 
@@ -138,14 +159,24 @@ export function renderUltimateControlDeck(stage, { deckData, controlState, disco
     const capture = cs.capture || {};
     const online = Boolean(cs.online);
     const killOn = Boolean(cs.killSwitch);
-    const canExec = online && !killOn;
+    const agentCtrlOn = Boolean(cs.agentControlEnabled);
+    const canExec = online && !killOn && agentCtrlOn;
     const sessions = Array.isArray(media.sessions) ? media.sessions : [];
     const curMedia = sessions.find(s => s.sessionId === selectedSessionId) || media.activeSession || sessions[0] || null;
     const caps = curMedia?.capabilities || {};
     const mediaPct = curMedia && curMedia.durationSec > 0 ? Math.min(100, Math.round((curMedia.positionSec / curMedia.durationSec) * 100)) : 0;
     const hks = capture.hotkeys || {};
     const appsPage = pages[0] || { name: 'Favoritos', buttons: [] };
-    const favApps = (appsPage.buttons || []).filter(b => b.actionKey === 'action.app.launch');
+    const defaultFavApps = (appsPage.buttons || []).filter(b => b.actionKey === 'action.app.launch');
+    const allKnownApps = [
+      ...defaultFavApps,
+      { label: 'Explorador', actionKey: 'action.app.launch', params: { app: 'explorer' } },
+      { label: 'Calculadora', actionKey: 'action.app.launch', params: { app: 'calculator' } }
+    ].filter((b, idx, arr) => arr.findIndex(x => x.params?.app === b.params?.app) === idx);
+    const profSpec = DECK_PROFILES[activeProfile] || DECK_PROFILES.custom;
+    const favApps = profSpec.apps
+      ? profSpec.apps.map(k => allKnownApps.find(a => a.params?.app === k) || { label: k, actionKey: 'action.app.launch', params: { app: k } })
+      : allKnownApps;
 
     const cmdBarHtml = lastCmd ? (() => {
       const sm = CMD_STATUS_META[lastCmd.status] || CMD_STATUS_META.PENDING;
@@ -223,25 +254,34 @@ export function renderUltimateControlDeck(stage, { deckData, controlState, disco
             </div>
           </div>
 
-          <!-- VOLUME DO SISTEMA — COMPACT PROFESSIONAL AUDIO WIDGET -->
+          <!-- AUDIO CENTER — COMPACT PROFESSIONAL VOLUME + TOUCH STEP CONTROLS -->
           <div class="aura-card" style="padding:14px 18px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:8px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:8px; flex-wrap:wrap;">
               <div style="display:flex; align-items:center; gap:8px; font-weight:600; font-size:14px;">
                 <span style="color:var(--aura-glacier); display:inline-flex;">${DECK_ICONS.audio}</span>
-                <span>Volume do sistema</span>
+                <span>Audio Center · Volume do sistema</span>
               </div>
-              <span id="ctrl-vol-val" class="aura-mono" style="font-weight:700; color:var(--aura-glacier); font-size:15px;">${audio.volumePct != null ? `${audio.volumePct}%` : 'N/D'}</span>
+              <div style="display:flex; align-items:center; gap:8px;">
+                <button type="button" data-quick-action="action.audio.step_volume" data-quick-params='{"delta":-5}' data-quick-label="Volume -5%" class="aura-btn" style="min-width:44px; min-height:38px; padding:0 10px; font-weight:700;" ${(!canExec || !audio.available) ? 'disabled' : ''}>-5%</button>
+                <span id="ctrl-vol-val" class="aura-mono" style="font-weight:700; color:var(--aura-glacier); font-size:15px; min-width:44px; text-align:center;">${audio.volumePct != null ? `${audio.volumePct}%` : 'N/D'}</span>
+                <button type="button" data-quick-action="action.audio.step_volume" data-quick-params='{"delta":5}' data-quick-label="Volume +5%" class="aura-btn" style="min-width:44px; min-height:38px; padding:0 10px; font-weight:700;" ${(!canExec || !audio.available) ? 'disabled' : ''}>+5%</button>
+              </div>
             </div>
             <input id="ctrl-vol-slider" type="range" min="0" max="100" value="${audio.volumePct ?? 50}" ${(!canExec || !audio.available) ? 'disabled' : ''} style="width:100%; accent-color:#43C9EF; height:28px; cursor:pointer;">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-top:4px; flex-wrap:wrap; gap:6px;">
-              <span class="aura-sub" style="font-size:12px;">${esc(audio.outputDevice || 'Saída padrão indisponível')}</span>
-              <span class="aura-sub" style="font-size:12px;">Microfone: ${esc(audio.inputDevice || 'N/D')} (${audio.micMuted ? 'Mutado' : 'Ativo'})</span>
+              <span class="aura-sub" style="font-size:12px;">Saída: ${esc(audio.outputDevice || 'Indisponível')}</span>
+              <span class="aura-sub" style="font-size:12px;">Entrada: ${esc(audio.inputDevice || 'N/D')} (${audio.micMuted ? 'Mutado' : 'Ativo'})</span>
             </div>
           </div>
 
-          <!-- APLICATIVOS FAVORITOS — BALANCED LOGO GRID -->
+          <!-- PROFILES + APLICATIVOS FAVORITOS — TOUCH-FIRST LOGO GRID -->
           <div>
-            <div class="aura-sub" style="font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; margin-bottom:8px;">APLICATIVOS FAVORITOS</div>
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+              <div class="aura-sub" style="font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase;">APLICATIVOS & PERFIL ATIVO</div>
+              <div class="aura-segmented" id="ctrl-profiles">
+                ${Object.entries(DECK_PROFILES).map(([pk, pv]) => `<button type="button" data-ctrl-prof="${pk}" class="aura-seg-btn ${activeProfile === pk ? 'active' : ''}" style="min-height:34px; font-size:11.5px; padding:0 10px;">${esc(pv.label)}</button>`).join('')}
+              </div>
+            </div>
             <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(156px, 1fr)); gap:10px;">
               ${favApps.map(btn => {
                 const appKey = btn.params?.app || '';
@@ -405,6 +445,13 @@ export function renderUltimateControlDeck(stage, { deckData, controlState, disco
         </div>
       </div>
 
+      ${(online && !agentCtrlOn) ? `
+        <div class="aura-card" style="padding:12px 16px; margin-bottom:12px; border-color:rgba(244,184,106,0.5); background:rgba(244,184,106,0.08);">
+          <div style="font-weight:700; font-size:13px; color:var(--aura-amber);">Windows Agent conectado em modo somente leitura (NEXUS_CONTROL_ENABLED=false)</div>
+          <div class="aura-sub" style="margin-top:3px;">Os comandos estão bloqueados pelo próprio agente local. Ative <span class="aura-mono">NEXUS_CONTROL_ENABLED=true</span> no launcher do PC-LUAN e reinicie o agente.</div>
+        </div>
+      ` : ''}
+
       ${cmdBarHtml}
 
       <div class="aura-segmented" style="margin-bottom:14px; flex-wrap:wrap;">
@@ -421,6 +468,7 @@ export function renderUltimateControlDeck(stage, { deckData, controlState, disco
     `;
 
     stage.querySelectorAll('[data-ctrl-sec]').forEach(b => b.addEventListener('click', () => { activeSection = b.dataset.ctrlSec; paint(); }));
+    stage.querySelectorAll('[data-ctrl-prof]').forEach(b => b.addEventListener('click', () => { activeProfile = b.dataset.ctrlProf; paint(); }));
     stage.querySelectorAll('[data-media-sess]').forEach(b => b.addEventListener('click', () => { selectedSessionId = b.dataset.mediaSess; paint(); }));
     stage.querySelector('#disc-studio-btn')?.addEventListener('click', () => onNavigate && onNavigate('settings'));
 

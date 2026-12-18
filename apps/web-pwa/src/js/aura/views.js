@@ -705,6 +705,9 @@ export const AuraViews = {
       const gameMeta = g.activeGameMeta || null;
       const sessions = Array.isArray(g.sessions) ? g.sessions : [];
       const catalog = Array.isArray(g.gameCatalog) ? g.gameCatalog : [];
+      const pm = g.presentMon || {};
+      const telState = g.telemetryState || (isPlaying ? (g.fpsCurrent != null ? 'LIVE' : 'UNAVAILABLE') : 'NO_GAME');
+      const telTone = telState === 'LIVE' ? 'jade' : (telState === 'NO_GAME' ? 'muted' : (telState === 'STALE' ? 'amber' : 'crimson'));
       const dynAccent = isPlaying && gameMeta?.accent ? gameMeta.accent : '#43C9EF';
       const dynSec = isPlaying && gameMeta?.secondary ? gameMeta.secondary : '#8075F5';
       const sessElapsedSec = isPlaying && gameMeta?.sessionStartedAt
@@ -717,32 +720,39 @@ export const AuraViews = {
           <div class="aura-card hero-accent span-12 ${isPlaying ? 'gaming-active-hero' : ''}" id="gam-hero-card" style="${isPlaying ? `border-color:${esc(dynAccent)}66; background:linear-gradient(135deg, ${esc(dynAccent)}22, ${esc(dynSec)}18, rgba(15,23,42,0.86));` : ''}">
             <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:14px;">
               <div style="display:flex; align-items:center; gap:14px; min-width:0;">
-                ${gameLogoBadge(isPlaying ? activeGame : 'PC-LUAN', dynAccent, dynSec, 56)}
+                ${gameLogoBadge(isPlaying ? activeGame : 'PC-LUAN', dynAccent, dynSec, 54)}
                 <div style="min-width:0;">
-                  <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                  <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                     <span class="aura-pill ${connected ? 'jade' : 'crimson'}" id="gam-conn-pill">${connected ? 'LIVE_AGENT · ONLINE' : 'OFFLINE'}</span>
                     <span class="aura-pill ${isPlaying ? 'jade' : 'muted'}" id="gam-state-pill" style="${isPlaying ? `border-color:${esc(dynAccent)}; color:${esc(dynAccent)};` : ''}">${isPlaying ? `EM JOGO · ${esc(activeGame)}` : 'Sessão Ociosa · Monitoramento de Hardware'}</span>
+                    <span class="aura-pill ${telTone}" id="gam-tel-state-pill">PresentMon: ${esc(telState)}</span>
                     ${isPlaying && gameMeta?.steamAppId ? `<span class="aura-pill muted aura-mono">Steam #${gameMeta.steamAppId}</span>` : ''}
                     ${sessElapsedSec != null ? `<span class="aura-pill iris aura-mono" id="gam-stopwatch">⏱ ${fmtUptime(sessElapsedSec)}</span>` : ''}
                   </div>
-                  <div style="font-size:20px; font-weight:700; margin-top:8px;">${isPlaying ? `${esc(activeGame)} · ` : ''}${esc(gpu.model || 'Workstation PC-LUAN')}</div>
-                  <div class="aura-sub">${esc((cpu.model || 'CPU N/D').trim())} · ${cpu.cores ?? 'N/D'}C / ${cpu.threads ?? 'N/D'}T · ${ram.totalGb != null ? `${ram.totalGb} GB RAM` : 'RAM N/D'}</div>
+                  <div style="font-size:19px; font-weight:700; margin-top:6px;">${isPlaying ? `${esc(activeGame)} · ` : ''}${esc(gpu.model || 'Workstation PC-LUAN')}</div>
+                  <div class="aura-sub">${esc((cpu.model || 'CPU N/D').trim())} · ${cpu.cores ?? 'N/D'}N/${cpu.threads ?? 'N/D'}T · ${ram.totalGb != null ? `${ram.totalGb} GB RAM` : 'RAM N/D'}${gpu.clockMhz != null ? ` · GPU ${gpu.clockMhz} MHz` : ''}${gpu.fanPct != null ? ` · Fan ${gpu.fanPct}%` : ''}${gpu.powerW != null ? ` · ${gpu.powerW}W` : ''}</div>
                 </div>
               </div>
 
               <div style="display:flex; gap:18px; align-items:baseline;">
                 <div style="text-align:right;">
-                  <div class="aura-sub">FPS Instantâneo</div>
-                  <div class="aura-hero-clock" id="gam-fps-now" style="font-size:${isPlaying ? '56px' : '44px'}; transition:font-size 320ms var(--ease-out-expo), color 320ms ease; color:${isPlaying ? esc(dynAccent) : 'var(--aura-muted)'};">${isPlaying && g.fpsCurrent != null ? g.fpsCurrent : 'N/D'}</div>
+                  <div class="aura-sub">FPS Atual</div>
+                  <div class="aura-hero-clock" id="gam-fps-now" style="font-size:${isPlaying && g.fpsCurrent != null ? '54px' : '42px'}; transition:font-size 220ms var(--ease-out-expo), color 220ms ease; color:${isPlaying && g.fpsCurrent != null ? esc(dynAccent) : 'var(--aura-muted)'};">${isPlaying && g.fpsCurrent != null ? g.fpsCurrent : 'N/D'}</div>
                 </div>
                 <div style="display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--aura-muted);" class="aura-mono">
-                  <span>Média: <strong id="gam-fps-avg" style="color:var(--aura-pearl);">${isPlaying && g.fpsAvg ? `${g.fpsAvg} FPS` : 'N/D'}</strong></span>
-                  <span>1% Low: <strong id="gam-fps-1p" style="color:var(--aura-glacier);">${isPlaying && g.fps1PctLow ? `${g.fps1PctLow} FPS` : 'N/D'}</strong></span>
-                  <span>0.1% Low: <strong id="gam-fps-01p" style="color:var(--aura-iris);">${isPlaying && g.fps01PctLow ? `${g.fps01PctLow} FPS` : 'N/D'}</strong></span>
-                  <span>Stutters: <strong id="gam-stutters" style="color:var(--aura-pearl);">${isPlaying ? (g.stutterCount ?? 0) : '0'}</strong></span>
+                  <span>Média: <strong id="gam-fps-avg" style="color:var(--aura-pearl);">${isPlaying && g.fpsAvg != null ? `${g.fpsAvg} FPS` : 'N/D'}</strong></span>
+                  <span>1% Low: <strong id="gam-fps-1p" style="color:var(--aura-glacier);">${isPlaying && g.fps1PctLow != null ? `${g.fps1PctLow} FPS` : 'N/D'}</strong></span>
+                  <span>0.1% Low: <strong id="gam-fps-01p" style="color:var(--aura-iris);">${isPlaying && g.fps01PctLow != null ? `${g.fps01PctLow} FPS` : 'N/D'}</strong></span>
+                  <span>Frametime: <strong id="gam-ft-avg" style="color:var(--aura-pearl);">${isPlaying && g.frametimeAvgMs != null ? `${g.frametimeAvgMs} ms` : 'N/D'}</strong></span>
+                  <span>Stutters: <strong id="gam-stutters" style="color:var(--aura-pearl);">${isPlaying && g.stutterCount != null ? g.stutterCount : 'N/D'}</strong></span>
                 </div>
               </div>
             </div>
+            ${(telState === 'CAPTURE_ERROR' && (pm.lastError || pm.remediation)) ? `
+              <div id="gam-pm-alert" style="margin-top:10px; padding:9px 12px; border-radius:10px; background:rgba(244,184,106,0.1); border:1px solid rgba(244,184,106,0.38); font-size:12px; color:var(--aura-pearl);">
+                <strong style="color:var(--aura-amber);">PresentMon ETW (${esc(telState)}):</strong> ${esc(pm.remediation || pm.lastError)}
+              </div>
+            ` : ''}
           </div>
 
           <!-- 4 Apple-Fitness Luminous Radial Instrument Rings (Threshold-Colored) -->
@@ -870,18 +880,27 @@ export const AuraViews = {
         statePill.className = `aura-pill ${isPlaying ? 'jade' : 'muted'}`;
         statePill.textContent = isPlaying ? `EM JOGO · ${g.activeGame}` : 'Sessão Ociosa · Monitoramento de Hardware';
       }
+      const telState = g.telemetryState || (isPlaying ? (g.fpsCurrent != null ? 'LIVE' : 'UNAVAILABLE') : 'NO_GAME');
+      const telTone = telState === 'LIVE' ? 'jade' : (telState === 'NO_GAME' ? 'muted' : (telState === 'STALE' ? 'amber' : 'crimson'));
+      const telPill = stage.querySelector('#gam-tel-state-pill');
+      if (telPill) {
+        telPill.className = `aura-pill ${telTone}`;
+        telPill.textContent = `PresentMon: ${telState}`;
+      }
       const fpsNow = stage.querySelector('#gam-fps-now');
       if (fpsNow) {
-        fpsNow.style.fontSize = isPlaying ? '56px' : '44px';
-        fpsNow.style.color = isPlaying ? 'var(--aura-jade)' : 'var(--aura-muted)';
-        if (living) living.animateNumber(fpsNow, isPlaying ? g.fpsCurrent : null);
-        else fpsNow.textContent = isPlaying && g.fpsCurrent != null ? String(g.fpsCurrent) : 'N/D';
+        const hasFps = isPlaying && g.fpsCurrent != null;
+        fpsNow.style.fontSize = hasFps ? '54px' : '42px';
+        fpsNow.style.color = hasFps ? 'var(--aura-jade)' : 'var(--aura-muted)';
+        if (living) living.animateNumber(fpsNow, hasFps ? g.fpsCurrent : null);
+        else fpsNow.textContent = hasFps ? String(g.fpsCurrent) : 'N/D';
       }
       const setTxt = (sel, txt) => { const el = stage.querySelector(sel); if (el) el.textContent = txt; };
-      setTxt('#gam-fps-avg', isPlaying && g.fpsAvg ? `${g.fpsAvg} FPS` : 'N/D');
-      setTxt('#gam-fps-1p', isPlaying && g.fps1PctLow ? `${g.fps1PctLow} FPS` : 'N/D');
-      setTxt('#gam-fps-01p', isPlaying && g.fps01PctLow ? `${g.fps01PctLow} FPS` : 'N/D');
-      setTxt('#gam-stutters', String(isPlaying ? (g.stutterCount ?? 0) : 0));
+      setTxt('#gam-fps-avg', isPlaying && g.fpsAvg != null ? `${g.fpsAvg} FPS` : 'N/D');
+      setTxt('#gam-fps-1p', isPlaying && g.fps1PctLow != null ? `${g.fps1PctLow} FPS` : 'N/D');
+      setTxt('#gam-fps-01p', isPlaying && g.fps01PctLow != null ? `${g.fps01PctLow} FPS` : 'N/D');
+      setTxt('#gam-ft-avg', isPlaying && g.frametimeAvgMs != null ? `${g.frametimeAvgMs} ms` : 'N/D');
+      setTxt('#gam-stutters', isPlaying && g.stutterCount != null ? String(g.stutterCount) : 'N/D');
       setTxt('#gam-gpu-pct-sub', gpu.usagePct != null ? `${gpu.usagePct}%` : 'N/D');
       setTxt('#gam-hotspot-sub', `Hotspot: ${gpu.hotspotC != null ? `${gpu.hotspotC}°C` : 'N/D'}`);
       setTxt('#gam-vram-sub', `VRAM ${gpu.vramUsedGb != null ? `${gpu.vramUsedGb}/${gpu.vramTotalGb} GB` : 'N/D'}`);
@@ -1694,18 +1713,31 @@ export const AuraViews = {
               </div>
 
               <div class="aura-card span-6">
-                <div class="aura-card-head"><span class="aura-card-title">${icon('shield', 16)} Sessão, PKI & Controles</span></div>
+                <div class="aura-card-head"><span class="aura-card-title">${icon('shield', 16)} Sessão, PKI & iPad A9 Performance</span></div>
                 <div class="aura-list" style="margin-bottom:14px;">
                   <div class="aura-list-row"><span>Certificado Root CA</span><a href="/ca/nexus-root-ca.crt" style="color:var(--aura-glacier); font-weight:600; text-decoration:none;">Baixar .crt</a></div>
                   <div class="aura-list-row"><span>Lista de Revogação (DER)</span><a href="/ca/nexus-root-ca.crl" style="color:var(--aura-glacier); font-weight:600; text-decoration:none;">Baixar .crl</a></div>
+                  <div class="aura-list-row">
+                    <span>Modo iPad A9 Turbo (WebKit 16)</span>
+                    <button type="button" class="aura-btn ${app.ipadTurbo ? 'primary' : ''}" id="set-ipad-turbo-btn" style="min-height:34px; padding:0 12px; font-size:12px;">${app.ipadTurbo ? 'ATIVO' : 'DESLIGADO'}</button>
+                  </div>
                 </div>
                 <div style="display:flex; gap:8px; flex-wrap:wrap;">
                   <button type="button" class="aura-btn primary" id="set-ready-btn">Testar /ready</button>
+                  <button type="button" class="aura-btn" id="set-ping-ctrl-btn">Testar Controle PC</button>
+                  <button type="button" class="aura-btn" id="set-export-diag-btn">Exportar Self-Health</button>
                   <button type="button" class="aura-btn" id="set-rotate-btn">Renovar Sessão</button>
-                  <button type="button" class="aura-btn" id="set-night-btn">Modo Noturno</button>
                   <button type="button" class="aura-btn danger" id="set-logout-btn">Encerrar Sessão</button>
                 </div>
                 <div id="set-fb" class="aura-sub" style="margin-top:10px; color:var(--aura-jade);"></div>
+              </div>
+
+              <div class="aura-card span-12" id="set-self-health-card">
+                <div class="aura-card-head">
+                  <span class="aura-card-title">${icon('activity', 16)} NEXUS Self-Health & Diagnóstico Operacional (Sanitizado)</span>
+                  <span class="aura-pill glacier">SW nexus-aura-v12</span>
+                </div>
+                <div id="set-self-health-body" class="aura-sub">Carregando diagnóstico sanitizado...</div>
               </div>
             `}
           </div>
@@ -1725,9 +1757,65 @@ export const AuraViews = {
           }
         } else {
           const fb = (msg) => { const el = stage.querySelector('#set-fb'); if (el) el.textContent = msg; };
+          let latestDiag = null;
+          const loadSelfHealth = async () => {
+            const box = stage.querySelector('#set-self-health-body');
+            if (!box) return;
+            try {
+              const t0 = performance.now();
+              const d = await api.get('/diagnostics/self-health');
+              const apiMs = Math.round(performance.now() - t0);
+              latestDiag = { ...d, frontend: { swCache: 'nexus-aura-v12', ipadTurbo: app.ipadTurbo, perfProfile: app.perfProfile, sseConnected: app.stream.isConnected, apiLatencyMs: apiMs } };
+              const ws = d.workstation || {};
+              box.innerHTML = `
+                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px;">
+                  <div class="aura-list-row"><span>Backend / DB</span><span class="aura-mono">v${esc(d.backend?.version)} · ${esc(d.backend?.dbEngine)}</span></div>
+                  <div class="aura-list-row"><span>SSE / Latência API</span><span class="aura-mono">${app.stream.isConnected ? 'LIVE' : 'OFFLINE'} · ${apiMs} ms</span></div>
+                  <div class="aura-list-row"><span>Windows Agent</span><span class="aura-mono">${ws.connected ? 'ONLINE' : 'OFFLINE'} · v${esc(ws.agentVersion || 'legacy')}</span></div>
+                  <div class="aura-list-row"><span>Canal de Controle</span><span class="aura-pill ${ws.controlChannelReady ? 'jade' : 'amber'}">${ws.controlChannelReady ? 'PRONTO' : 'BLOQUEADO'}</span></div>
+                  <div class="aura-list-row"><span>Comandos Pendentes / RTT</span><span class="aura-mono">${ws.pendingCommands ?? 0} · ${ws.avgResponseMs != null ? `${ws.avgResponseMs} ms` : 'N/D'}</span></div>
+                  <div class="aura-list-row"><span>PresentMon ETW</span><span class="aura-mono">${esc(ws.presentMon?.state || 'UNAVAILABLE')}</span></div>
+                </div>
+                <div class="aura-sub" style="margin-top:8px;">
+                  Sensores disponíveis (${(ws.availableSensors || []).length}): ${esc((ws.availableSensors || []).join(', ') || 'Nenhum')} ·
+                  Indisponíveis (${(ws.unavailableSensors || []).length}): ${esc((ws.unavailableSensors || []).join(', ') || 'Nenhum')}
+                </div>
+                ${ws.presentMon?.remediation ? `<div class="aura-sub" style="margin-top:6px; color:var(--aura-amber);">PresentMon: ${esc(ws.presentMon.remediation)}</div>` : ''}
+              `;
+            } catch (err) {
+              box.textContent = `Falha ao consultar diagnóstico: ${err.message}`;
+            }
+          };
+          loadSelfHealth();
+
+          stage.querySelector('#set-ipad-turbo-btn')?.addEventListener('click', () => {
+            app.setIpadTurbo(!app.ipadTurbo);
+            paintSettings();
+          });
           stage.querySelector('#set-ready-btn')?.addEventListener('click', async () => {
             const r = await api.get('/ready');
             fb(`HTTP 200 — ready:${r.ready}, mode:${r.mode}`);
+          });
+          stage.querySelector('#set-ping-ctrl-btn')?.addEventListener('click', async () => {
+            fb('Enviando ping seguro (action.control.ping) ao Windows Agent...');
+            try {
+              const r = await api.post('/control/dispatch', { actionKey: 'action.control.ping', params: {} });
+              fb(`Canal de Controle: ${r.status} ${r.responseMs != null ? `(${r.responseMs} ms)` : ''} — ${r.message || r.error || ''}`);
+              loadSelfHealth();
+            } catch (err) {
+              fb(`Erro no teste de controle: ${err.message}`);
+            }
+          });
+          stage.querySelector('#set-export-diag-btn')?.addEventListener('click', () => {
+            if (!latestDiag) return fb('Aguarde o carregamento do Self-Health.');
+            const blob = new Blob([JSON.stringify(latestDiag, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `nexus-self-health-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1500);
+            fb('Relatório sanitizado exportado (zero tokens/senhas/IPs).');
           });
           stage.querySelector('#set-rotate-btn')?.addEventListener('click', async () => {
             const r = await api.post('/auth/refresh', {});
@@ -1736,7 +1824,6 @@ export const AuraViews = {
               fb(`Sessão rotacionada com sucesso.`);
             }
           });
-          stage.querySelector('#set-night-btn')?.addEventListener('click', () => kiosk?.toggleNightMode());
           stage.querySelector('#set-logout-btn')?.addEventListener('click', () => app.logoutAndLock());
         }
       };

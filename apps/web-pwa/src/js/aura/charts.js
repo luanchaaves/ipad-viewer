@@ -60,16 +60,19 @@ export class AuraChartManager {
 
     if (existing) this.dispose(id);
 
+    const isIpadTurbo = document.body?.dataset?.ipadTurbo === 'true';
+    const dpr = isIpadTurbo ? 1 : Math.min(window.devicePixelRatio || 1, this.getPerfProfile() === 'high' ? 2 : 1.5);
     const chart = window.echarts.init(el, null, {
       renderer: 'canvas',
-      devicePixelRatio: Math.min(window.devicePixelRatio || 1, this.getPerfProfile() === 'high' ? 2 : 1.5)
+      devicePixelRatio: dpr
     });
 
+    const animDur = !animEnabled ? 0 : (isIpadTurbo ? 180 : 420);
     chart.setOption({
       animation: animEnabled,
-      animationDuration: animEnabled ? 520 : 0,
+      animationDuration: animDur,
       animationEasing: 'cubicOut',
-      animationDurationUpdate: animEnabled ? 420 : 0,
+      animationDurationUpdate: animEnabled ? (isIpadTurbo ? 160 : 360) : 0,
       animationEasingUpdate: 'cubicOut',
       ...option
     });

@@ -222,13 +222,13 @@ export function setWindowsAudio({ op, level, muted }) {
   if (op === 'set_volume') {
     const pct = Math.max(0, Math.min(100, Math.round(Number(level))));
     const scalar = (pct / 100).toFixed(3);
-    cmd = `[void][NexusCoreAudio]::SetMasterVolume(${scalar}f); [NexusCoreAudio]::GetStateJson()`;
+    cmd = `[void][NexusCoreAudio]::SetMasterVolume([float]${scalar}); [NexusCoreAudio]::GetStateJson()`;
   } else if (op === 'step_volume') {
     const delta = Math.max(-25, Math.min(25, Math.round(Number(level || 5))));
     cmd = `
       $st = [NexusCoreAudio]::GetStateJson() | ConvertFrom-Json;
       $next = [Math]::Max(0, [Math]::Min(100, ([int]$st.volumePct) + (${delta})));
-      [void][NexusCoreAudio]::SetMasterVolume(([float]$next) / 100.0);
+      [void][NexusCoreAudio]::SetMasterVolume([float]($next / 100.0));
       [NexusCoreAudio]::GetStateJson()
     `;
   } else if (op === 'toggle_mute') {
@@ -244,12 +244,25 @@ export function setWindowsAudio({ op, level, muted }) {
   }
 
   const res = runPowerShell(`${CORE_AUDIO_CSHARP}\n${cmd}`, 5000);
-  if (!res.ok) return { success: false, error: res.error || 'CORE_AUDIO_EXEC_FAILED' };
+  if (!res.ok) return { success: false, verifiedEffect: false, error: res.error || 'CORE_AUDIO_EXEC_FAILED' };
   try {
     const state = JSON.parse(res.stdout);
-    return { success: true, audio: { ...state, source: 'LIVE_AGENT', collectedAt: new Date().toISOString() } };
+    let verifiedEffect = Boolean(state?.available);
+    if (op === 'set_volume' && state?.volumePct != null) {
+      const targetPct = Math.max(0, Math.min(100, Math.round(Number(level))));
+      verifiedEffect = Math.abs(state.volumePct - targetPct) <= 2;
+    } else if (op === 'set_mute' && state?.muted != null) {
+      verifiedEffect = state.muted === Boolean(muted);
+    } else if (op === 'set_mic_mute' && state?.micMuted != null) {
+      verifiedEffect = state.micMuted === Boolean(muted);
+    }
+    return {
+      success: true,
+      verifiedEffect,
+      audio: { ...state, source: 'LIVE_AGENT', collectedAt: new Date().toISOString() }
+    };
   } catch {
-    return { success: true, audio: null };
+    return { success: true, verifiedEffect: false, audio: null };
   }
 }
 
@@ -435,6 +448,8 @@ export function discoverAllowlistedApps() {
     { key: 'edge', name: 'Microsoft Edge', category: 'BROWSER', exe: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', args: [] },
     { key: 'vscode', name: 'VS Code', category: 'DEV', exe: path.join(localAppData, 'Programs', 'Microsoft VS Code', 'Code.exe'), args: [] },
     { key: 'terminal', name: 'Windows Terminal', category: 'DEV', exe: path.join(localAppData, 'Microsoft', 'WindowsApps', 'wt.exe'), args: [] },
+    { key: 'explorer', name: 'Explorador de Arquivos', category: 'SYSTEM', exe: 'C:\\Windows\\explorer.exe', args: [] },
+    { key: 'calculator', name: 'Calculadora', category: 'SYSTEM', exe: 'C:\\Windows\\System32\\calc.exe', args: [] },
     { key: 'nvidia_app', name: 'NVIDIA App', category: 'CAPTURE', exe: 'C:\\Program Files\\NVIDIA Corporation\\NVIDIA App\\CEF\\NVIDIA App.exe', args: [] },
     { key: 'obs', name: 'OBS Studio', category: 'CAPTURE', exe: 'C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe', args: [] },
     { key: 'antigravity', name: 'Antigravity', category: 'AI', exe: path.join(localAppData, 'Programs', 'Antigravity', 'Antigravity.exe'), args: [], urlFallback: null },

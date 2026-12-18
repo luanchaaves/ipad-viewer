@@ -108,9 +108,41 @@ body.kiosk-night-mode {
 /* Performance Profiles & Motion Intensity Controls */
 body[data-perf="eco"] .aura-backdrop,
 body[data-perf="eco"] .aura-dock,
-body[data-perf="eco"] .aura-sheet {
+body[data-perf="eco"] .aura-sheet,
+body[data-ipad-turbo="true"] .aura-backdrop,
+body[data-ipad-turbo="true"] .aura-dock,
+body[data-ipad-turbo="true"] .aura-topbar,
+body[data-ipad-turbo="true"] .aura-sheet,
+body[data-ipad-turbo="true"] .aura-palette-box,
+body[data-ipad-turbo="true"] .aura-card {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+}
+body[data-ipad-turbo="true"] .aura-dock,
+body[data-ipad-turbo="true"] .aura-sheet,
+body[data-ipad-turbo="true"] .aura-palette-box {
+  background: rgba(14, 19, 34, 0.97) !important;
+}
+body[data-ipad-turbo="true"] .aura-halo,
+body[data-ipad-turbo="true"] .aura-hero-backlight {
+  display: none !important;
+}
+body[data-ipad-turbo="true"] .aura-float-a,
+body[data-ipad-turbo="true"] .aura-float-b,
+body[data-ipad-turbo="true"] .aura-float-c,
+body[data-ipad-turbo="true"] .aura-float-d,
+body[data-ipad-turbo="true"] .aura-logo-mark {
+  animation: none !important;
+  will-change: auto !important;
+}
+body[data-ipad-turbo="true"] {
+  --dur-view: 140ms;
+  --dur-sheet: 180ms;
+  --float-amp: 0px;
+}
+button, a, .aura-card.interactive, .aura-dock-btn, .aura-seg-btn {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 body[data-perf="eco"] {
   --dur-view: 120ms;

@@ -1065,8 +1065,18 @@ const sseClients = new Map(); // res -> { sessionId, tokenHash, expiresAtMs, clo
 const telemetryHistory = {
   maxPoints: 120,
   compute: [], // { ts, cpuPct, ramPct, appAvgLatencyMs }
-  workstation: [] // { ts, gpuUsagePct, gpuTempC, cpuUsagePct, vramPct }
+  workstation: [], // Legacy primary series
+  workstationByDevice: new Map() // Isolated per-device history: deviceId -> [{ ts, gpuUsagePct, gpuTempC, cpuUsagePct, vramPct }]
 };
+const recentRuntimeErrors = []; // Sanitized ring buffer for NEXUS Self-Health
+function recordRuntimeError(scope, message) {
+  recentRuntimeErrors.unshift({
+    ts: new Date().toISOString(),
+    scope: String(scope || 'CORE'),
+    message: String(message || 'Unknown error').replace(/([A-Za-z0-9_-]{24,})/g, '[REDACTED]').slice(0, 220)
+  });
+  if (recentRuntimeErrors.length > 40) recentRuntimeErrors.length = 40;
+}
 
 function pushHistorySample(arr, sample) {
   arr.push(sample);
@@ -2223,35 +2233,63 @@ export const server = http.createServer(async (req, res) => {
       const deviceMetrics = remoteDevice?.lastMetrics;
 
       if (isConnected && deviceMetrics) {
-        const realGameActive = Boolean(deviceMetrics.activeGame || (deviceMetrics.gpuUsagePct && deviceMetrics.gpuUsagePct > 60));
-        let stats = deviceMetrics.gamingTelemetry;
-        if (!stats) {
-          stats = { fpsCurrent: 0, fpsAvg: 0, fps1PctLow: 0, fps01PctLow: 0, frametimeAvgMs: 0, stutterCount: 0 };
-        }
+        // Strictly rely on detected game process — NEVER infer gaming from GPU usage > 60%!
+        const realGameActive = Boolean(deviceMetrics.activeGame);
+        const stats = deviceMetrics.gamingTelemetry || null;
+        const presentMon = deviceMetrics.presentMon || null;
+        const telemetryState = deviceMetrics.telemetryState
+          || (realGameActive
+            ? (stats?.fpsCurrent != null ? 'LIVE' : (presentMon?.lastError ? 'CAPTURE_ERROR' : 'UNAVAILABLE'))
+            : 'NO_GAME');
 
         const vramUsedMb = deviceMetrics.vramUsedMb ?? null;
         const vramTotalMb = deviceMetrics.vramTotalMb ?? null;
         const ramUsedMb = deviceMetrics.ramUsedMb ?? null;
         const ramTotalMb = deviceMetrics.ramTotalMb ?? null;
+        const ramFreeMb = deviceMetrics.ramFreeMb ?? (ramTotalMb != null && ramUsedMb != null ? Math.max(0, ramTotalMb - ramUsedMb) : null);
+        const deviceHist = telemetryHistory.workstationByDevice.get(remoteDevice.id) || telemetryHistory.workstation;
 
         return sendJson(res, 200, {
           connected: true,
           deviceId: remoteDevice.id,
           deviceName: remoteDevice.name,
+          agentVersion: deviceMetrics.agentVersion || null,
           activeGame: deviceMetrics.activeGame || null,
           isGamingActive: realGameActive,
-          fpsCurrent: stats.fpsCurrent ?? 0,
-          fpsAvg: stats.fpsAvg ?? 0,
-          fps1PctLow: stats.fps1PctLow ?? 0,
-          fps01PctLow: stats.fps01PctLow ?? 0,
-          frametimeAvgMs: stats.frametimeAvgMs ?? 0,
-          stutterCount: stats.stutterCount ?? 0,
-          recentFrametimes: stats.recentFrametimes || stats.frametimesMs || [],
+          telemetryState,
+          presentMon: presentMon || {
+            installed: null,
+            running: false,
+            state: telemetryState,
+            accessDenied: false,
+            lastError: null,
+            remediation: null,
+            lastSampleAt: stats?.timestamp || null,
+            bufferSize: stats?.sampleCount || 0
+          },
+          // Authentic null when PresentMon telemetry is unavailable (NEVER fabricate 0 FPS!)
+          fpsCurrent: stats?.fpsCurrent ?? null,
+          fpsAvg: stats?.fpsAvg ?? null,
+          sessionFpsAvg: stats?.sessionFpsAvg ?? null,
+          fps1PctLow: stats?.fps1PctLow ?? null,
+          fps01PctLow: stats?.fps01PctLow ?? null,
+          frametimeCurrentMs: stats?.frametimeCurrentMs ?? null,
+          frametimeAvgMs: stats?.frametimeAvgMs ?? null,
+          frametimeP95Ms: stats?.frametimeP95Ms ?? null,
+          frametimeP99Ms: stats?.frametimeP99Ms ?? null,
+          sampleCount: stats?.sampleCount ?? 0,
+          minSamplesMet: stats?.minSamplesMet || { p1: false, p01: false },
+          stutterCount: stats ? (stats.stutterCount ?? 0) : null,
+          recentFrametimes: stats?.recentFrametimes || stats?.frametimesMs || [],
           gpu: {
             model: deviceMetrics.gpuModel || null,
             usagePct: deviceMetrics.gpuUsagePct ?? null,
             tempC: deviceMetrics.gpuTempC ?? null,
             hotspotC: deviceMetrics.gpuHotspotTempC ?? null,
+            clockMhz: deviceMetrics.gpuClockMhz ?? null,
+            memClockMhz: deviceMetrics.gpuMemClockMhz ?? null,
+            powerW: deviceMetrics.gpuPowerW ?? null,
+            fanPct: deviceMetrics.gpuFanPct ?? null,
             vramUsedMb,
             vramTotalMb,
             vramUsedGb: vramUsedMb != null ? Number((vramUsedMb / 1024).toFixed(1)) : null,
@@ -2260,15 +2298,18 @@ export const server = http.createServer(async (req, res) => {
           cpu: {
             model: deviceMetrics.cpuModel || null,
             usagePct: deviceMetrics.cpuUsagePct ?? null,
-            cores: deviceMetrics.cpuCores ? Math.max(1, Math.floor(deviceMetrics.cpuCores / 2)) : null,
-            threads: deviceMetrics.cpuCores ?? null
+            cores: deviceMetrics.cpuPhysicalCores ?? (deviceMetrics.cpuCores ? Math.max(1, Math.floor(deviceMetrics.cpuCores / 2)) : null),
+            threads: deviceMetrics.cpuCores ?? null,
+            perCorePct: Array.isArray(deviceMetrics.cpuPerCorePct) ? deviceMetrics.cpuPerCorePct : []
           },
           ram: {
             usedMb: ramUsedMb,
             totalMb: ramTotalMb,
+            freeMb: ramFreeMb,
             usagePct: deviceMetrics.ramUsagePct ?? (ramUsedMb && ramTotalMb ? Math.round((ramUsedMb / ramTotalMb) * 100) : null),
             usedGb: ramUsedMb != null ? Number((ramUsedMb / 1024).toFixed(1)) : null,
-            totalGb: ramTotalMb != null ? Number((ramTotalMb / 1024).toFixed(1)) : null
+            totalGb: ramTotalMb != null ? Number((ramTotalMb / 1024).toFixed(1)) : null,
+            freeGb: ramFreeMb != null ? Number((ramFreeMb / 1024).toFixed(1)) : null
           },
           installedGames: Array.isArray(deviceMetrics.installedGames) ? deviceMetrics.installedGames : [],
           activeGameMeta: deviceMetrics.activeGameMeta || GAME_CATALOG.find(g => g.name === deviceMetrics.activeGame) || null,
@@ -2277,9 +2318,10 @@ export const server = http.createServer(async (req, res) => {
           audio: deviceMetrics.audio || null,
           media: deviceMetrics.media || null,
           capture: deviceMetrics.capture || null,
+          discordRunning: Boolean(deviceMetrics.discordRunning),
           installedApps: Array.isArray(deviceMetrics.installedApps) ? deviceMetrics.installedApps : [],
           controlCapabilities: deviceMetrics.controlCapabilities || null,
-          history: telemetryHistory.workstation.slice(-40),
+          history: deviceHist.slice(-40),
           _isDemo: false,
           source: 'remote_windows_agent'
         });
@@ -2291,12 +2333,15 @@ export const server = http.createServer(async (req, res) => {
           deviceId: remoteDevice?.id || reqDeviceId || 'pc-gamer-win11',
           activeGame: null,
           isGamingActive: false,
-          fpsCurrent: 0,
-          fpsAvg: 0,
-          fps1PctLow: 0,
-          fps01PctLow: 0,
-          frametimeAvgMs: 0,
-          stutterCount: 0,
+          telemetryState: 'UNAVAILABLE',
+          presentMon: { installed: null, running: false, state: 'UNAVAILABLE', accessDenied: false, lastError: null, remediation: null, lastSampleAt: null, bufferSize: 0 },
+          fpsCurrent: null,
+          fpsAvg: null,
+          fps1PctLow: null,
+          fps01PctLow: null,
+          frametimeCurrentMs: null,
+          frametimeAvgMs: null,
+          stutterCount: null,
           recentFrametimes: [],
           gpu: {
             model: null,
@@ -2528,6 +2573,7 @@ export const server = http.createServer(async (req, res) => {
     // 13. MODULE 12 — STREAM DECK, AUTHORIZED PC CONTROL, MEDIA, NVIDIA & DISCORD
     // ---------------------------------------------------------
     const TRUSTED_KIOSK_ACTION_PREFIXES = [
+      'action.control.ping',
       'action.audio.',
       'action.media.',
       'action.app.launch',
@@ -2551,6 +2597,7 @@ export const server = http.createServer(async (req, res) => {
       const killSwitch = Boolean(db.settings.get('control.killSwitch', false));
       const trustedKioskEnabled = Boolean(db.settings.get('control.trustedKioskEnabled', true));
       const allowLockAction = Boolean(db.settings.get('control.allowLockAction', false));
+      const cmdDiag = db.controlCommands.getDiagnostics(dev?.id || 'pc-gamer-win11');
 
       return sendJson(res, 200, {
         deviceId: dev?.id || 'pc-gamer-win11',
@@ -2561,11 +2608,23 @@ export const server = http.createServer(async (req, res) => {
         trustedKioskEnabled,
         allowLockAction, // P0 preventive suspension: false by default
         agentControlEnabled: Boolean(m.controlCapabilities?.controlEnabled),
+        agentVersion: m.agentVersion || m.controlCapabilities?.agentVersion || null,
+        discordRunning: Boolean(m.discordRunning),
         audio: m.audio || { available: false, volumePct: null, muted: null, outputDevice: null, micAvailable: false, micMuted: null, source: TELEMETRY_SOURCES.UNAVAILABLE },
         media: m.media || { available: false, sessions: [], activeSession: null, source: TELEMETRY_SOURCES.UNAVAILABLE },
         capture: m.capture || { preferredProvider: 'NVIDIA_APP', nvidiaInstalled: false, overlayRunning: false, obsInstalled: Boolean(activeObsConfig.url), hotkeys: {}, clipsCount: 0, clips: [], source: TELEMETRY_SOURCES.UNAVAILABLE },
         installedApps: Array.isArray(m.installedApps) ? m.installedApps : [],
         recentCommands: db.controlCommands.listRecent(25),
+        diagnostics: {
+          agentVersion: m.agentVersion || m.controlCapabilities?.agentVersion || 'legacy',
+          controlChannelReady: Boolean(online && m.controlCapabilities?.controlEnabled && !killSwitch),
+          interactiveSession: m.controlCapabilities?.interactiveSession ?? null,
+          supportedActions: Array.isArray(m.controlCapabilities?.supportedActions) ? m.controlCapabilities.supportedActions : [],
+          pendingCount: cmdDiag.pendingCount,
+          avgResponseMs: cmdDiag.avgResponseMs,
+          lastCommand: cmdDiag.lastCommand,
+          presentMon: m.presentMon || null
+        },
         collectedAt: new Date().toISOString()
       });
     }
@@ -2641,6 +2700,17 @@ export const server = http.createServer(async (req, res) => {
         return sendJson(res, 503, { success: false, code: 'AGENT_OFFLINE', error: `Windows Agent '${targetDeviceId}' está OFFLINE` });
       }
 
+      // Fail-fast honest check when Windows Agent is running in read-only mode (NEXUS_CONTROL_ENABLED != true)
+      if (dev?.lastMetrics?.controlCapabilities && dev.lastMetrics.controlCapabilities.controlEnabled === false) {
+        return sendJson(res, 409, {
+          success: false,
+          confirmed: false,
+          status: 'DENIED',
+          code: 'AGENT_CONTROL_DISABLED',
+          error: 'Windows Agent está em modo somente leitura (NEXUS_CONTROL_ENABLED=false no launcher do PC).'
+        });
+      }
+
       const cmd = await db.controlCommands.enqueueAsync({
         deviceId: targetDeviceId,
         actionKey,
@@ -2660,22 +2730,106 @@ export const server = http.createServer(async (req, res) => {
       await db.auditLogs.createAsync(audit);
       auditLogs.unshift(audit);
 
-      // Await outbound agent ACK briefly (up to 4.2s) so touch UX receives real execution confirmation
-      const waitUntil = Date.now() + 4200;
+      // Await real outbound agent ACK briefly (up to 4.8s) so touch UX receives real effect confirmation
+      const waitUntil = Date.now() + 4800;
       let latest = cmd;
       while (Date.now() < waitUntil) {
         latest = db.controlCommands.getById(cmd.commandId);
-        if (latest && latest.status !== 'PENDING') break;
-        await new Promise(r => setTimeout(r, 250));
+        if (latest && !['PENDING', 'DELIVERED', 'EXECUTING'].includes(latest.status)) break;
+        await new Promise(r => setTimeout(r, 150));
       }
 
       broadcastUpdate('control_command_update', latest);
-      return sendJson(res, latest?.status === 'REJECTED' ? 400 : 200, {
-        success: latest?.status === 'EXECUTED' || latest?.status === 'PENDING',
-        status: latest?.status || 'PENDING',
+      const st = latest?.status || 'PENDING';
+      const isConfirmed = st === 'CONFIRMED' || st === 'EXECUTED';
+      const isInFlight = ['PENDING', 'DELIVERED', 'EXECUTING'].includes(st);
+      const httpCode = isConfirmed || isInFlight ? 200 : (st === 'DENIED' ? 403 : (st === 'EXPIRED' ? 408 : 400));
+
+      return sendJson(res, httpCode, {
+        success: isConfirmed,
+        confirmed: isConfirmed,
+        queued: isInFlight,
+        status: st,
         commandId: cmd.commandId,
+        responseMs: latest?.responseMs ?? latest?.result?.responseMs ?? null,
         result: latest?.result || null,
-        message: latest?.result?.message || (latest?.status === 'PENDING' ? 'Comando enfileirado (aguardando próximo heartbeat do Windows Agent)' : latest?.result?.error || null)
+        message: latest?.result?.message
+          || (st === 'DELIVERED' ? 'Entregue ao Windows Agent — aguardando confirmação do efeito...'
+            : st === 'PENDING' ? 'Enfileirado — aguardando próximo heartbeat do Windows Agent'
+              : latest?.result?.error || `Estado: ${st}`)
+      });
+    }
+
+    // NEXUS Self-Health & Sanitized Diagnostics Report (Zero secrets, zero private IPs)
+    if (pathname === '/api/v1/diagnostics/self-health' && method === 'GET') {
+      if (!requireAuth(ROLES.VIEWER)) return;
+      const dev = getPrimaryWorkstation();
+      const wsOnline = dev ? db.devices.getEffectiveStatus(dev) === 'ONLINE' : false;
+      const m = dev?.lastMetrics || {};
+      const killSwitch = Boolean(db.settings.get('control.killSwitch', false));
+      const cmdDiag = db.controlCommands.getDiagnostics(dev?.id || 'pc-gamer-win11');
+      const availableSensors = [];
+      const unavailableSensors = [];
+      const checkSensor = (label, val) => (val !== null && val !== undefined ? availableSensors.push(label) : unavailableSensors.push(label));
+      checkSensor('CPU Usage %', m.cpuUsagePct);
+      checkSensor('RAM Usage %', m.ramUsagePct);
+      checkSensor('GPU Usage %', m.gpuUsagePct);
+      checkSensor('GPU Temp °C', m.gpuTempC);
+      checkSensor('GPU Hotspot °C', m.gpuHotspotTempC);
+      checkSensor('GPU Clock MHz', m.gpuClockMhz);
+      checkSensor('GPU Power W', m.gpuPowerW);
+      checkSensor('GPU Fan %', m.gpuFanPct);
+      checkSensor('VRAM Dedicated MB', m.vramUsedMb);
+      checkSensor('PresentMon FPS', m.gamingTelemetry?.fpsCurrent ?? null);
+      checkSensor('Windows Core Audio', m.audio?.available ? m.audio.volumePct : null);
+      checkSensor('Windows GSMTC Media', m.media?.available ? (m.media.sessions?.length ?? 0) : null);
+
+      const pveIntegrations = db.integrations.list({ includeSecrets: false }).filter(i => i.type === 'PROXMOX');
+      const aiIntegrations = db.integrations.list({ includeSecrets: false }).filter(i => i.type === 'AI_PROVIDER');
+
+      return sendJson(res, 200, {
+        sanitized: true,
+        generatedAt: new Date().toISOString(),
+        backend: {
+          version: '2.4.0',
+          mode: isProduction ? 'PRODUCTION' : 'DEMO',
+          uptimeSec: Math.round(process.uptime()),
+          nodeVersion: process.version,
+          dbEngine: db.engine || (db.isPg ? 'POSTGRESQL' : 'JSON'),
+          sseClients: sseClients.size,
+          deployedCommit: process.env.NEXUS_DEPLOYED_SHA || null
+        },
+        workstation: {
+          deviceId: dev?.id || 'pc-gamer-win11',
+          connected: wsOnline,
+          agentVersion: m.agentVersion || m.controlCapabilities?.agentVersion || null,
+          lastHeartbeatAt: dev?.lastHeartbeatAt || null,
+          controlChannelReady: Boolean(wsOnline && m.controlCapabilities?.controlEnabled && !killSwitch),
+          agentControlEnabled: Boolean(m.controlCapabilities?.controlEnabled),
+          killSwitch,
+          allowLockAction: Boolean(db.settings.get('control.allowLockAction', false)),
+          pendingCommands: cmdDiag.pendingCount,
+          avgResponseMs: cmdDiag.avgResponseMs,
+          lastCommand: cmdDiag.lastCommand ? {
+            commandId: cmdDiag.lastCommand.commandId,
+            actionKey: cmdDiag.lastCommand.actionKey,
+            status: cmdDiag.lastCommand.status,
+            createdAt: cmdDiag.lastCommand.createdAt,
+            executedAt: cmdDiag.lastCommand.executedAt,
+            responseMs: cmdDiag.lastCommand.responseMs ?? null
+          } : null,
+          presentMon: m.presentMon || { installed: null, running: false, state: m.telemetryState || 'UNAVAILABLE', lastError: null },
+          lastFpsSampleAt: m.presentMon?.lastSampleAt || m.gamingTelemetry?.timestamp || null,
+          availableSensors,
+          unavailableSensors
+        },
+        connectors: {
+          proxmoxConfigured: pveIntegrations.length,
+          unifiConfigured: Boolean(db.integrations.list({ includeSecrets: false }).some(i => i.type === 'UNIFI') || envUnifiConfig.controllerUrl),
+          githubConfigured: Boolean(db.integrations.list({ includeSecrets: false }).some(i => i.type === 'GITHUB') || envGithubConfig.token),
+          aiProvidersConfigured: aiIntegrations.length
+        },
+        recentErrors: recentRuntimeErrors.slice(0, 15)
       });
     }
 
@@ -3507,13 +3661,18 @@ export const server = http.createServer(async (req, res) => {
         const vramPct = (metrics.vramUsedMb != null && metrics.vramTotalMb)
           ? Math.round((metrics.vramUsedMb / metrics.vramTotalMb) * 100)
           : null;
-        pushHistorySample(telemetryHistory.workstation, {
+        const sample = {
           ts: new Date().toISOString(),
           gpuUsagePct: metrics.gpuUsagePct ?? null,
           gpuTempC: metrics.gpuTempC ?? null,
           cpuUsagePct: metrics.cpuUsagePct ?? null,
           vramPct
-        });
+        };
+        pushHistorySample(telemetryHistory.workstation, sample);
+        if (!telemetryHistory.workstationByDevice.has(deviceId)) {
+          telemetryHistory.workstationByDevice.set(deviceId, []);
+        }
+        pushHistorySample(telemetryHistory.workstationByDevice.get(deviceId), sample);
 
         // Track authentic gaming session completion in PostgreSQL
         const curGame = metrics.activeGame || null;
@@ -3562,11 +3721,21 @@ export const server = http.createServer(async (req, res) => {
       }
       const body = await getBody();
       const acked = await db.controlCommands.ackAsync(commandId, {
-        status: body.status || 'EXECUTED',
+        status: body.status || 'CONFIRMED',
         result: body.result || null,
         executedAt: body.executedAt || new Date().toISOString()
       });
       if (!acked) return sendJson(res, 404, { error: 'Command not found' });
+      // Immediately merge confirmed fresh audio/media/capture state into workstation metrics for instant iPad feedback
+      if (body.freshState && typeof body.freshState === 'object') {
+        const devId = body.deviceId || acked.deviceId;
+        const dev = devId ? db.devices.findById(devId) : null;
+        if (dev && dev.lastMetrics) {
+          if (body.freshState.audio) dev.lastMetrics.audio = body.freshState.audio;
+          if (body.freshState.media) dev.lastMetrics.media = body.freshState.media;
+          if (body.freshState.capture) dev.lastMetrics.capture = body.freshState.capture;
+        }
+      }
       broadcastUpdate('control_command_update', acked);
       return sendJson(res, 200, { success: true, command: acked });
     }

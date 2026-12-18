@@ -27,7 +27,9 @@ class NexusAuraApp {
     this._activeViewDisposers = [];
     this._inPlaceBusy = false;
     this.viewState = {}; // Persistent per-view filter/range/mode state across updates
-    this.perfProfile = this._loadPref('nexus_aura_perf', 'balanced');
+    this.isIpadWebKit = this._detectIpadWebKit();
+    this.perfProfile = this._loadPref('nexus_aura_perf', this.isIpadWebKit ? 'balanced' : 'balanced');
+    this.ipadTurbo = this._loadPref('nexus_aura_ipad_turbo', this.isIpadWebKit ? 'true' : 'false') === 'true';
     this.density = this._loadPref('nexus_aura_density', 'comfortable');
 
     // Clear any legacy localStorage auth tokens (strictly HttpOnly cookie sessions)
@@ -150,14 +152,33 @@ class NexusAuraApp {
     });
   }
 
+  _detectIpadWebKit() {
+    try {
+      const ua = navigator.userAgent || '';
+      const isIpad = /iPad/i.test(ua) || (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+      const isWebKit = /AppleWebKit/i.test(ua) && !/Chrome|CriOS|Edg/i.test(ua);
+      return Boolean(isIpad || (isWebKit && (navigator.maxTouchPoints || 0) > 1));
+    } catch {
+      return false;
+    }
+  }
+
   _loadPref(k, fallback) {
     try { return localStorage.getItem(k) || fallback; } catch { return fallback; }
+  }
+
+  setIpadTurbo(enabled) {
+    this.ipadTurbo = Boolean(enabled);
+    document.body.dataset.ipadTurbo = this.ipadTurbo ? 'true' : 'false';
+    try { localStorage.setItem('nexus_aura_ipad_turbo', this.ipadTurbo ? 'true' : 'false'); } catch {}
+    this.living?.applyMotionAttributes();
   }
 
   setPerfProfile(profile) {
     if (!['high', 'balanced', 'eco'].includes(profile)) return;
     this.perfProfile = profile;
     document.body.dataset.perf = profile;
+    document.body.dataset.ipadTurbo = this.ipadTurbo ? 'true' : 'false';
     try { localStorage.setItem('nexus_aura_perf', profile); } catch {}
     this.living?.applyMotionAttributes();
   }
@@ -201,6 +222,20 @@ class NexusAuraApp {
     };
 
     this.stream.onAuthRequired = () => this.handleSessionExpired();
+
+    // 24/7 iPadOS PWA stability: recover SSE immediately when network returns or PWA resumes from background
+    window.addEventListener('online', () => {
+      if (this.currentUser && !this.kiosk.isLocked && !this.stream.isConnected) {
+        this.stream.connect();
+        this.refreshCurrentViewInPlace();
+      }
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && this.currentUser && !this.kiosk.isLocked) {
+        if (!this.stream.isConnected) this.stream.connect();
+        this.refreshCurrentViewInPlace();
+      }
+    });
 
     // Strictly separate SSE telemetry arrival from full navigation — updates active view IN PLACE
     // preserving scroll, filters, ECharts instances, tooltips, and open Detail Sheets!

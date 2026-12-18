@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { WindowsAgent } from '../../agents/windows/src/index.js';
 import { LinuxAgent } from '../../agents/linux/src/index.js';
 import { MacOSAgent } from '../../agents/macos/src/index.js';
@@ -137,11 +139,11 @@ test('Windows Agent — PresentMon STDOUT Incremental Streaming & Ring Buffer', 
   assert.equal(agent.recentFrametimes[1], 7.1);
   assert.equal(agent.recentFrametimes[2], 6.8);
 
-  // Ensure ring buffer caps at 120 samples
+  // Ensure 150+ samples are retained for statistical 1% Low (>=100) while 0.1% Low remains null (<1000)
   for (let i = 0; i < 150; i++) {
     agent._handlePresentMonStdout(`cs2.exe,18116,0x1234,DXGI,0,0,0,${i}.0,6.95\r\n`);
   }
-  assert.equal(agent.recentFrametimes.length, 120);
+  assert.equal(agent.recentFrametimes.length, 153);
 
   // Validate stats calculation (cross-platform parser & metrics calculation decoupled from win32 spawn)
   agent.currentGame = 'Counter-Strike 2';
@@ -150,13 +152,25 @@ test('Windows Agent — PresentMon STDOUT Incremental Streaming & Ring Buffer', 
   assert.equal(calcMetrics.activeGame, 'Counter-Strike 2');
   assert.equal(calcMetrics.source, 'presentmon_live_stdout');
   assert.ok(calcMetrics.fpsAvg > 0);
-  assert.equal(calcMetrics.sampleCount, 120);
+  assert.ok(calcMetrics.fps1PctLow > 0, '1% Low must be computed once >= 100 samples are collected');
+  assert.equal(calcMetrics.fps01PctLow, null, '0.1% Low must remain null when < 1000 samples');
+  assert.equal(calcMetrics.sampleCount, 153);
 
-  // Validate capturePresentMonMetrics succeeds cross-platform with active buffer
-  const metrics = agent.capturePresentMonMetrics();
-  assert.ok(metrics);
-  assert.equal(metrics.activeGame, 'Counter-Strike 2');
-  assert.equal(metrics.sampleCount, 120);
+  // Push > 2000 samples to prove bounded ring buffer caps strictly at 2000 and enables 0.1% Low
+  for (let i = 0; i < 2000; i++) {
+    agent._handlePresentMonStdout(`cs2.exe,18116,0x1234,DXGI,0,0,0,${i}.5,6.90\r\n`);
+  }
+  assert.equal(agent.recentFrametimes.length, 2000);
+  const fullMetrics = agent.capturePresentMonMetrics();
+  assert.ok(fullMetrics);
+  assert.equal(fullMetrics.activeGame, 'Counter-Strike 2');
+  assert.equal(fullMetrics.sampleCount, 2000);
+  assert.ok(fullMetrics.fps01PctLow > 0, '0.1% Low must be computed once >= 1000 samples are collected');
+
+  // Regression guard: win-native.js must use PowerShell [float] casts (never C# float suffix like ${scalar}f)
+  const winNativeSrc = fs.readFileSync(path.resolve(process.cwd(), 'agents/windows/src/win-native.js'), 'utf8');
+  assert.equal(winNativeSrc.includes('${scalar}f'), false, 'PowerShell SetMasterVolume must NEVER use C# f-suffix float literal');
+  assert.ok(winNativeSrc.includes('SetMasterVolume([float]${scalar})'), 'PowerShell SetMasterVolume must cast via [float]');
 });
 
 test('Windows Agent — Stale PresentMon Samples Invalidation on Inactivity or Process Stop', () => {

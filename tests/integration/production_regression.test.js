@@ -1857,7 +1857,22 @@ test('Integration Studio — ADMIN RBAC, Write-Only Secrets, SSRF Guard, Live Ho
   const dispatchRes = await dispatchPromise;
   const dispatchJson = await dispatchRes.json();
   assert.equal(dispatchRes.status, 200);
-  assert.equal(dispatchJson.status, 'EXECUTED');
+  assert.equal(dispatchJson.status, 'CONFIRMED');
+  assert.equal(dispatchJson.confirmed, true);
+
+  // Verify /api/v1/gaming never fabricates 0 FPS when gamingTelemetry is null
+  const gamRes = await fetch(`${baseUrl}/api/v1/gaming`, { headers: { Cookie: adminCookie } });
+  const gamJson = await gamRes.json();
+  assert.equal(gamRes.status, 200);
+  assert.equal(gamJson.fpsCurrent, null, 'Missing PresentMon telemetry must return null FPS, never 0');
+  assert.equal(gamJson.telemetryState, 'NO_GAME');
+
+  // Verify sanitized NEXUS Self-Health diagnostics endpoint (zero secret leaks)
+  const shRes = await fetch(`${baseUrl}/api/v1/diagnostics/self-health`, { headers: { Cookie: adminCookie } });
+  const shJson = await shRes.json();
+  assert.equal(shRes.status, 200);
+  assert.equal(shJson.sanitized, true);
+  assert.ok(shJson.backend?.version && shJson.workstation && shJson.connectors);
 
   // Emergency Kill-Switch immediately blocks dispatch with HTTP 423
   const ksOn = await fetch(`${baseUrl}/api/v1/control/kill-switch`, {

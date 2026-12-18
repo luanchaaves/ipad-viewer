@@ -1946,32 +1946,43 @@ export class ControlCommandRepository {
   getPendingForDevice(deviceId) {
     this._ensure();
     const now = Date.now();
+    const nowIso = new Date(now).toISOString();
     const valid = [];
     for (const c of this.storage.data.controlCommands) {
-      if (c.deviceId !== deviceId || c.status !== 'PENDING') continue;
+      if (c.deviceId !== deviceId) continue;
+      if (c.status !== 'PENDING' && c.status !== 'DELIVERED') continue;
       if (new Date(c.expiresAt).getTime() <= now) {
         c.status = 'EXPIRED';
         this.storage.executeSql('UPDATE nexus_control_commands SET status=$2 WHERE id=$1;', [c.commandId, 'EXPIRED']);
-      } else {
+      } else if (c.status === 'PENDING') {
+        c.status = 'DELIVERED';
+        c.deliveredAt = nowIso;
+        this.storage.executeSql('UPDATE nexus_control_commands SET status=$2 WHERE id=$1;', [c.commandId, 'DELIVERED']);
         valid.push(c);
       }
     }
     return valid.reverse(); // FIFO execution order
   }
 
-  async ackAsync(commandId, { status = 'EXECUTED', result = null, executedAt = new Date().toISOString() } = {}) {
+  async ackAsync(commandId, { status = 'CONFIRMED', result = null, executedAt = new Date().toISOString() } = {}) {
     this._ensure();
     const cmd = this.storage.data.controlCommands.find(c => c.commandId === commandId);
     if (!cmd) return null;
-    if (cmd.status !== 'PENDING') return cmd; // Idempotent ACK
-    const finalStatus = ['EXECUTED', 'REJECTED', 'EXPIRED', 'CANCELLED'].includes(status) ? status : 'EXECUTED';
+    if (!['PENDING', 'DELIVERED', 'EXECUTING'].includes(cmd.status)) return cmd; // Idempotent ACK
+    const validStatuses = ['PENDING', 'DELIVERED', 'EXECUTING', 'CONFIRMED', 'EXECUTED', 'FAILED', 'REJECTED', 'EXPIRED', 'DENIED', 'UNSUPPORTED', 'CANCELLED'];
+    let finalStatus = validStatuses.includes(status) ? status : 'CONFIRMED';
+    if (finalStatus === 'EXECUTED') finalStatus = 'CONFIRMED';
+    if (finalStatus === 'REJECTED') finalStatus = 'FAILED';
+    const responseMs = cmd.createdAt ? Math.max(0, new Date(executedAt).getTime() - new Date(cmd.createdAt).getTime()) : null;
+    const enrichedResult = result && typeof result === 'object' ? { ...result, responseMs } : { message: result, responseMs };
     return this.storage.commitMutation({
       sql: 'UPDATE nexus_control_commands SET status=$2, result=$3, executed_at=$4 WHERE id=$1;',
-      params: [commandId, finalStatus, JSON.stringify(result), executedAt],
+      params: [commandId, finalStatus, JSON.stringify(enrichedResult), executedAt],
       applyMemory: () => {
         cmd.status = finalStatus;
-        cmd.result = result;
+        cmd.result = enrichedResult;
         cmd.executedAt = executedAt;
+        cmd.responseMs = responseMs;
         return cmd;
       }
     });
@@ -1980,16 +1991,33 @@ export class ControlCommandRepository {
   async cancelAllPendingAsync() {
     this._ensure();
     return this.storage.commitMutation({
-      sql: "UPDATE nexus_control_commands SET status='CANCELLED' WHERE status='PENDING';",
+      sql: "UPDATE nexus_control_commands SET status='CANCELLED' WHERE status IN ('PENDING','DELIVERED','EXECUTING');",
       params: [],
       applyMemory: () => {
         let count = 0;
         for (const c of this.storage.data.controlCommands) {
-          if (c.status === 'PENDING') { c.status = 'CANCELLED'; count++; }
+          if (['PENDING', 'DELIVERED', 'EXECUTING'].includes(c.status)) { c.status = 'CANCELLED'; count++; }
         }
         return count;
       }
     });
+  }
+
+  getDiagnostics(deviceId = null) {
+    this._ensure();
+    const list = deviceId ? this.storage.data.controlCommands.filter(c => c.deviceId === deviceId) : this.storage.data.controlCommands;
+    const pendingCount = list.filter(c => c.status === 'PENDING' || c.status === 'DELIVERED' || c.status === 'EXECUTING').length;
+    const completed = list.filter(c => ['CONFIRMED', 'EXECUTED', 'FAILED', 'DENIED', 'UNSUPPORTED'].includes(c.status));
+    const latencies = completed
+      .map(c => c.responseMs ?? c.result?.responseMs ?? (c.executedAt && c.createdAt ? Math.max(0, new Date(c.executedAt).getTime() - new Date(c.createdAt).getTime()) : null))
+      .filter(n => typeof n === 'number' && Number.isFinite(n));
+    const avgResponseMs = latencies.length ? Math.round(latencies.slice(0, 20).reduce((a, b) => a + b, 0) / Math.min(latencies.length, 20)) : null;
+    return {
+      pendingCount,
+      totalTracked: list.length,
+      lastCommand: list[0] || null,
+      avgResponseMs
+    };
   }
 
   getById(commandId) {

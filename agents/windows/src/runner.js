@@ -153,15 +153,19 @@ async function run() {
         } catch {}
       }
 
-      const metrics = agent.getSystemMetrics();
+      // Single metric collection per cycle (avoids duplicate nvidia-smi / PowerShell overhead)
       const sent = await agent.sendHeartbeat();
+      const metrics = agent.lastCollectedMetrics || {};
       const time = new Date().toLocaleTimeString('pt-BR');
       const gameStr = metrics.activeGame ? `Jogo: ${metrics.activeGame}` : 'Jogo: Nenhum';
       const gpuStr = metrics.gpuModel ? `GPU: ${metrics.gpuUsagePct ?? 'N/A'}% (${metrics.gpuTempC ?? 'N/A'}°C)` : 'GPU: N/A';
-      const fpsStr = metrics.gamingTelemetry ? `FPS: ${metrics.gamingTelemetry.fpsCurrent}` : 'PresentMon: Inativo';
+      const pmState = metrics.telemetryState || 'NO_GAME';
+      const fpsStr = metrics.gamingTelemetry?.fpsCurrent != null
+        ? `FPS: ${metrics.gamingTelemetry.fpsCurrent} (${pmState})`
+        : `PresentMon: ${pmState}`;
       const statusStr = sent ? 'TELEMETRIA ENVIADA [OK]' : 'FALHA DE COMUNICAÇÃO [RETRY]';
 
-      console.log(`[${time}] ${statusStr} | CPU: ${metrics.cpuUsagePct}% | RAM: ${metrics.ramUsagePct}% | ${gpuStr} | ${gameStr} | ${fpsStr}`);
+      console.log(`[${time}] ${statusStr} | CPU: ${metrics.cpuUsagePct ?? 'N/A'}% | RAM: ${metrics.ramUsagePct ?? 'N/A'}% | ${gpuStr} | ${gameStr} | ${fpsStr}`);
     } catch (err) {
       console.error(`[Windows Agent] Erro no ciclo de envio:`, err.message);
     }

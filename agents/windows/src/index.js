@@ -16,6 +16,8 @@ import {
   triggerNvidiaCaptureAction
 } from './win-native.js';
 
+export const AGENT_VERSION = '2.4.0';
+
 export const GAME_CATALOG = [
   { name: 'Counter-Strike 2', proc: 'cs2.exe', steamAppId: 730, slug: 'cs2', accent: '#F4A236', secondary: '#2E6DF6' },
   { name: 'Cyberpunk 2077', proc: 'Cyberpunk2077.exe', steamAppId: 1091500, slug: 'cyberpunk2077', accent: '#FCEE0A', secondary: '#00F0FF' },
@@ -58,8 +60,15 @@ export class WindowsAgent {
     this.currentGameMeta = null;
     this.gameSessionStartedAt = null;
     this.recentFrametimes = [];
+    this._maxFrametimeBuffer = 2000; // Sufficient for statistical 1% Low (>=100) and 0.1% Low (>=1000)
+    this._sessionFrames = 0;
+    this._sessionDurationMs = 0;
     this.cachedGpu = null;
+    this._cachedPhysicalCores = null;
+    this.discordRunning = false;
     this.lastCpuTicks = this._getCpuTicks();
+    this.lastPerCoreTicks = this._getPerCoreCpuTicks();
+    this.lastCollectedMetrics = null;
     this.isPaired = Boolean(apiKey);
     this.connectionStatus = apiKey ? 'INITIALIZED' : 'UNAUTHENTICATED';
     this.retryCount = 0;
@@ -70,6 +79,8 @@ export class WindowsAgent {
     this.presentMonTargetExe = null;
     this._pmStdoutBuffer = '';
     this._pmHeaderIndices = null;
+    this._pmLastStartAttemptAt = 0;
+    this._pmAccessDenied = false;
     this.lastPresentMonDataAt = null;
     this.lastPresentMonError = null;
 
@@ -101,6 +112,46 @@ export class WindowsAgent {
       idle += cpu.times.idle;
     }
     return { idle, total };
+  }
+
+  _getPerCoreCpuTicks() {
+    return os.cpus().map(cpu => {
+      let total = 0;
+      for (const type in cpu.times) total += cpu.times[type];
+      return { idle: cpu.times.idle, total };
+    });
+  }
+
+  calculatePerCoreCpuUsage() {
+    const current = this._getPerCoreCpuTicks();
+    const prev = this.lastPerCoreTicks || current;
+    this.lastPerCoreTicks = current;
+    return current.map((c, idx) => {
+      const p = prev[idx] || c;
+      const idleDiff = c.idle - p.idle;
+      const totalDiff = c.total - p.total;
+      if (totalDiff <= 0) return 0;
+      return Math.max(0, Math.min(100, Math.round((1 - idleDiff / totalDiff) * 100)));
+    });
+  }
+
+  discoverPhysicalCpuCores() {
+    if (this._cachedPhysicalCores !== null) return this._cachedPhysicalCores;
+    const logical = os.cpus().length || 1;
+    if (os.platform() === 'win32' && !this.dryRun) {
+      try {
+        const out = execSync('powershell -NoProfile -Command "(Get-CimInstance Win32_Processor | Measure-Object -Property NumberOfCores -Sum).Sum"', {
+          timeout: 2500, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore']
+        }).trim();
+        const parsed = parseInt(out, 10);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          this._cachedPhysicalCores = parsed;
+          return parsed;
+        }
+      } catch {}
+    }
+    this._cachedPhysicalCores = Math.max(1, Math.floor(logical / 2));
+    return this._cachedPhysicalCores;
   }
 
   /**
@@ -147,40 +198,36 @@ export class WindowsAgent {
    * Returns authentic readings or null if no real sensor is accessible.
    */
   _queryRealGpuSensors() {
-    if (os.platform() === 'win32') {
-      // 1. Try nvidia-smi if available
+    if (os.platform() === 'win32' && !this.dryRun) {
+      // 1. Single fast nvidia-smi query for all authentic discrete GPU metrics (never mixes iGPU)
       try {
-        const out = execSync('nvidia-smi --query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total --format=csv,noheader,nounits', {
-          timeout: 2000,
-          encoding: 'utf8',
-          stdio: ['pipe', 'pipe', 'ignore']
-        });
-        const parts = out.trim().split(',').map(s => parseFloat(s.trim()));
-        if (parts.length >= 4 && !isNaN(parts[0]) && !isNaN(parts[1])) {
-          let realHotspot = null;
-          try {
-            const cmd = 'powershell -NoProfile -Command "Get-CimInstance -Namespace root/LibreHardwareMonitor -ClassName Sensor -ErrorAction Stop | Where-Object { $_.SensorType -eq \'Temperature\' -and $_.Name -like \'*Hot Spot*\' } | Select-Object -First 1 -ExpandProperty Value"';
-            const out = execSync(cmd, { timeout: 1500, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
-            const val = parseFloat(out);
-            if (!isNaN(val)) realHotspot = Math.round(val);
-          } catch {}
-
+        const out = execSync(
+          'nvidia-smi --query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total,clocks.gr,clocks.mem,power.draw,fan.speed --format=csv,noheader,nounits',
+          { timeout: 2000, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
+        );
+        const firstLine = out.trim().split(/\r?\n/)[0] || '';
+        const rawParts = firstLine.split(',').map(s => s.trim());
+        const num = (v) => {
+          if (!v || /n\/a|not supported/i.test(v)) return null;
+          const n = parseFloat(v);
+          return Number.isFinite(n) ? n : null;
+        };
+        const gpuUsage = num(rawParts[0]);
+        const gpuTemp = num(rawParts[1]);
+        const vramUsed = num(rawParts[2]);
+        const vramTotal = num(rawParts[3]);
+        if (gpuUsage !== null && gpuTemp !== null) {
           return {
-            gpuUsagePct: Math.round(parts[0]),
-            gpuTempC: Math.round(parts[1]),
-            gpuHotspotTempC: realHotspot,
-            vramUsedMb: Math.round(parts[2]),
-            vramTotalMb: Math.round(parts[3])
+            gpuUsagePct: Math.round(gpuUsage),
+            gpuTempC: Math.round(gpuTemp),
+            gpuHotspotTempC: null, // Reported only if a dedicated sensor (e.g. LibreHardwareMonitor) provides it
+            vramUsedMb: vramUsed !== null ? Math.round(vramUsed) : null,
+            vramTotalMb: vramTotal !== null ? Math.round(vramTotal) : null,
+            gpuClockMhz: num(rawParts[4]) !== null ? Math.round(num(rawParts[4])) : null,
+            gpuMemClockMhz: num(rawParts[5]) !== null ? Math.round(num(rawParts[5])) : null,
+            gpuPowerW: num(rawParts[6]) !== null ? Math.round(num(rawParts[6]) * 10) / 10 : null,
+            gpuFanPct: num(rawParts[7]) !== null ? Math.round(num(rawParts[7])) : null
           };
-        }
-      } catch {}
-
-      // 2. Try LibreHardwareMonitor WMI namespace if running
-      try {
-        const cmd = 'powershell -NoProfile -Command "Get-CimInstance -Namespace root/LibreHardwareMonitor -ClassName Sensor -ErrorAction Stop | Select-Object -First 1 Name"';
-        const out = execSync(cmd, { timeout: 2000, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] });
-        if (out) {
-          // If LibreHardwareMonitor is responsive, we could query further
         }
       } catch {}
     }
@@ -191,7 +238,11 @@ export class WindowsAgent {
       gpuTempC: null,
       gpuHotspotTempC: null,
       vramUsedMb: null,
-      vramTotalMb: null
+      vramTotalMb: null,
+      gpuClockMhz: null,
+      gpuMemClockMhz: null,
+      gpuPowerW: null,
+      gpuFanPct: null
     };
   }
 
@@ -234,6 +285,9 @@ export class WindowsAgent {
    */
   _recordPresentMonError(errMessage) {
     this.lastPresentMonError = errMessage;
+    if (errMessage && /access denied|performance log users|elevated privilege/i.test(errMessage)) {
+      this._pmAccessDenied = true;
+    }
     if (errMessage) {
       console.error(`[WindowsAgent] PresentMon Error: ${errMessage}`);
     }
@@ -250,6 +304,14 @@ export class WindowsAgent {
       return true;
     }
 
+    // Backoff on repeated failures (and avoid looping endlessly when ETW permissions are missing)
+    const now = Date.now();
+    const backoffMs = this._pmAccessDenied ? 60000 : 15000;
+    if (this._pmLastStartAttemptAt && (now - this._pmLastStartAttemptAt) < backoffMs) {
+      return false;
+    }
+    this._pmLastStartAttemptAt = now;
+
     // Stop any existing process before starting a new target
     this.stopPresentMon();
 
@@ -263,8 +325,11 @@ export class WindowsAgent {
       this._pmStdoutBuffer = '';
       this._pmHeaderIndices = null;
       this.recentFrametimes = [];
+      this._sessionFrames = 0;
+      this._sessionDurationMs = 0;
       this.lastPresentMonDataAt = null;
       this.lastPresentMonError = null;
+      this._pmAccessDenied = false;
 
       const args = [
         '--process_name', gameExe,
@@ -289,7 +354,9 @@ export class WindowsAgent {
 
       proc.stderr.on('data', (chunk) => {
         const errStr = chunk.toString('utf8').trim();
-        if (errStr) {
+        if (errStr && !/^warning:/i.test(errStr)) {
+          this._recordPresentMonError(errStr);
+        } else if (errStr && /access denied|failed to start trace session/i.test(errStr)) {
           this._recordPresentMonError(errStr);
         }
       });
@@ -306,7 +373,9 @@ export class WindowsAgent {
 
       proc.on('exit', (code, signal) => {
         if (code !== 0 && code !== null) {
-          this._recordPresentMonError(`PresentMon exited with code ${code}${signal ? ` (${signal})` : ''}`);
+          this._recordPresentMonError(
+            this.lastPresentMonError || `PresentMon exited with code ${code}${signal ? ` (${signal})` : ''}`
+          );
         }
         if (this.presentMonProc === proc) {
           this.presentMonProc = null;
@@ -347,66 +416,87 @@ export class WindowsAgent {
     this._pmStdoutBuffer = '';
     this._pmHeaderIndices = null;
     this.recentFrametimes = [];
+    this._sessionFrames = 0;
+    this._sessionDurationMs = 0;
     this.lastPresentMonDataAt = null;
   }
 
   /**
-   * Handle Incremental PresentMon STDOUT Chunks
+   * Handle Incremental PresentMon STDOUT Chunks (strict header matching — zero fixed-column guessing)
    */
   _handlePresentMonStdout(chunk) {
     this._pmStdoutBuffer += chunk;
     const lines = this._pmStdoutBuffer.split(/\r?\n/);
     this._pmStdoutBuffer = lines.pop() || '';
 
+    const targetNorm = this.presentMonTargetExe ? this.presentMonTargetExe.replace(/\.exe$/i, '').toLowerCase() : null;
+
     for (const line of lines) {
       const trimmed = line.trim();
       if (!trimmed) continue;
 
-      if (trimmed.toLowerCase().includes('application') && (trimmed.toLowerCase().includes('msbetweenpresents') || trimmed.toLowerCase().includes('frametime') || trimmed.toLowerCase().includes('processid'))) {
-        const headers = trimmed.split(',').map(h => h.trim().toLowerCase());
-        this._pmHeaderIndices = {
-          appIdx: headers.findIndex(h => h.includes('application') || h.includes('process')),
-          ftIdx: headers.findIndex(h => h.includes('msbetweenpresents') || h.includes('msbetweendisplaychange') || h.includes('frametime') || h.includes('dt'))
-        };
+      const low = trimmed.toLowerCase();
+      if (low.includes('application') && (low.includes('msbetweenpresents') || low.includes('frametime') || low.includes('msbetweendisplaychange'))) {
+        const headers = low.split(',').map(h => h.trim());
+        const appIdx = headers.findIndex(h => h === 'application' || h.includes('application') || h === 'processname');
+        let ftIdx = headers.findIndex(h => h === 'msbetweenpresents' || h === 'frametime');
+        if (ftIdx === -1) ftIdx = headers.findIndex(h => h.includes('msbetweenpresents') || h.includes('frametime') || h.includes('msbetweendisplaychange'));
+        this._pmHeaderIndices = { appIdx, ftIdx };
         continue;
       }
 
-      if (trimmed.startsWith('//') || trimmed.startsWith('warning:') || trimmed.startsWith('error:')) {
-        if (trimmed.toLowerCase().startsWith('error:')) {
+      if (trimmed.startsWith('//') || low.startsWith('warning:') || low.startsWith('error:')) {
+        if (low.startsWith('error:') || low.includes('access denied')) {
           this._recordPresentMonError(trimmed);
         }
         continue;
       }
 
+      // Strictly require matched CSV header before parsing numeric columns (never guess index 8!)
+      if (!this._pmHeaderIndices || this._pmHeaderIndices.ftIdx === -1) continue;
+
       const cols = trimmed.split(',').map(c => c.trim());
-      const ftIdx = (this._pmHeaderIndices && this._pmHeaderIndices.ftIdx !== -1) ? this._pmHeaderIndices.ftIdx : 8;
-      if (cols.length > ftIdx) {
-        const ft = parseFloat(cols[ftIdx]);
-        if (!isNaN(ft) && ft > 0 && ft < 1000) {
-          this.recentFrametimes.push(ft);
-          if (this.recentFrametimes.length > 120) {
-            this.recentFrametimes.shift();
-          }
-          this.lastPresentMonDataAt = Date.now();
+      const { appIdx, ftIdx } = this._pmHeaderIndices;
+      if (cols.length <= Math.max(appIdx, ftIdx)) continue;
+
+      if (targetNorm && appIdx !== -1 && cols[appIdx]) {
+        const rowApp = cols[appIdx].replace(/\.exe$/i, '').toLowerCase();
+        if (rowApp !== targetNorm) continue;
+      }
+
+      const ft = parseFloat(cols[ftIdx]);
+      if (!isNaN(ft) && ft > 0 && ft < 1000) {
+        this.recentFrametimes.push(ft);
+        if (this.recentFrametimes.length > this._maxFrametimeBuffer) {
+          this.recentFrametimes.shift();
         }
+        this._sessionFrames++;
+        this._sessionDurationMs += ft;
+        this.lastPresentMonDataAt = Date.now();
+        this.lastPresentMonError = null;
+        this._pmAccessDenied = false;
       }
     }
   }
 
   /**
-   * Query Running Processes for Known Game Executables (with Steam App ID & session stopwatch)
+   * Query Running Processes for Known Game Executables + Discord status in a SINGLE fast PowerShell call
    */
   detectActiveGame() {
     if (os.platform() === 'win32' && !this.dryRun) {
       try {
         const cmd = 'powershell -NoProfile -Command "Get-Process | Select-Object -ExpandProperty ProcessName"';
-        const stdout = execSync(cmd, { timeout: 2000, encoding: 'utf8', windowsHide: true }).toLowerCase();
+        const stdout = execSync(cmd, { timeout: 2000, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).toLowerCase();
         const procs = new Set(stdout.split(/\r?\n/).map(s => s.trim()).filter(Boolean));
+        this.discordRunning = procs.has('discord');
         for (const g of GAME_CATALOG) {
           const baseName = g.proc.replace(/\.exe$/i, '').toLowerCase();
           if (procs.has(baseName)) {
             if (this.currentGame !== g.name) {
               this.gameSessionStartedAt = new Date().toISOString();
+              this._sessionFrames = 0;
+              this._sessionDurationMs = 0;
+              this._pmLastStartAttemptAt = 0;
             }
             this.currentGame = g.name;
             this.currentGameExe = g.proc;
@@ -422,6 +512,16 @@ export class WindowsAgent {
     this.currentGameMeta = null;
     this.gameSessionStartedAt = null;
     return null;
+  }
+
+  getGamingTelemetryState() {
+    if (!this.currentGame) return 'NO_GAME';
+    if (this.lastPresentMonError) return 'CAPTURE_ERROR';
+    if (this.lastPresentMonDataAt && (Date.now() - this.lastPresentMonDataAt <= 5000) && this.recentFrametimes.length > 0) {
+      return 'LIVE';
+    }
+    if (this.presentMonProc) return 'STALE';
+    return this.getPresentMonPath() ? 'CAPTURE_ERROR' : 'UNAVAILABLE';
   }
 
   /**
@@ -441,12 +541,15 @@ export class WindowsAgent {
       return null;
     }
 
-    const stats = analyzeFrametimes(this.recentFrametimes);
+    const stats = analyzeFrametimes(this.recentFrametimes, { requireMinSamples: true });
+    const sessionFpsAvg = this._sessionDurationMs > 0 ? Math.round((this._sessionFrames * 1000) / this._sessionDurationMs) : stats.fpsAvg;
     return {
       activeGame: gameName || this.currentGame,
       ...stats,
-      sampleCount: this.recentFrametimes.length,
-      recentFrametimes: [...this.recentFrametimes],
+      sessionFpsAvg,
+      sessionFrames: this._sessionFrames,
+      recentFrametimes: this.recentFrametimes.slice(-160), // Cap network payload while keeping full 2000-sample stats
+      telemetryState: 'LIVE',
       source: 'presentmon_live_stdout',
       timestamp: new Date().toISOString()
     };
@@ -546,20 +649,31 @@ export class WindowsAgent {
     const usedMem = totalMem - freeMem;
     const cpus = os.cpus();
     const cpuUsagePct = this.calculateCpuUsage();
+    const cpuPerCorePct = this.calculatePerCoreCpuUsage();
+    const cpuPhysicalCores = this.discoverPhysicalCpuCores();
     const activeGame = this.detectActiveGame();
     const gpuSensors = this._queryRealGpuSensors();
     const presentMonStats = this.capturePresentMonMetrics();
+    const telemetryState = this.getGamingTelemetryState();
     const native = this._getCachedNativeTelemetry();
 
-    return {
+    const presentMonRemediation = this._pmAccessDenied
+      ? 'Adicionar o usuário local ao grupo "Usuários de log de desempenho" (Performance Log Users) via PowerShell elevado e efetuar novo logon.'
+      : null;
+
+    const snapshot = {
+      agentVersion: AGENT_VERSION,
       hostname: os.hostname(),
       platform: os.platform(),
       arch: os.arch(),
       cpuModel: cpus[0]?.model || 'Standard CPU',
       cpuCores: cpus.length,
+      cpuPhysicalCores,
       cpuUsagePct,
+      cpuPerCorePct,
       ramTotalMb: Math.round(totalMem / (1024 * 1024)),
       ramUsedMb: Math.round(usedMem / (1024 * 1024)),
+      ramFreeMb: Math.round(freeMem / (1024 * 1024)),
       ramUsagePct: Math.round((usedMem / totalMem) * 100),
       gpuModel: this.discoverGpu(),
       gpuUsagePct: gpuSensors.gpuUsagePct,
@@ -567,24 +681,51 @@ export class WindowsAgent {
       gpuHotspotTempC: gpuSensors.gpuHotspotTempC,
       vramUsedMb: gpuSensors.vramUsedMb,
       vramTotalMb: gpuSensors.vramTotalMb,
+      gpuClockMhz: gpuSensors.gpuClockMhz,
+      gpuMemClockMhz: gpuSensors.gpuMemClockMhz,
+      gpuPowerW: gpuSensors.gpuPowerW,
+      gpuFanPct: gpuSensors.gpuFanPct,
       activeGame: activeGame || null,
       activeGameMeta: this.currentGameMeta ? { ...this.currentGameMeta, sessionStartedAt: this.gameSessionStartedAt } : null,
       foregroundApp: this.foregroundApp || (activeGame ? activeGame : 'Desktop'),
+      discordRunning: this.discordRunning,
       gamingTelemetry: presentMonStats,
+      telemetryState,
+      presentMon: {
+        installed: Boolean(this.getPresentMonPath()),
+        running: Boolean(this.presentMonProc),
+        state: telemetryState,
+        accessDenied: this._pmAccessDenied,
+        lastError: this.lastPresentMonError || null,
+        remediation: presentMonRemediation,
+        lastSampleAt: this.lastPresentMonDataAt ? new Date(this.lastPresentMonDataAt).toISOString() : null,
+        bufferSize: this.recentFrametimes.length
+      },
       audio: native.audio,
       media: native.media,
       capture: native.capture,
       installedApps: native.installedApps,
       controlCapabilities: {
+        agentVersion: AGENT_VERSION,
         controlEnabled: this.controlEnabled,
         killSwitch: this.controlKillSwitch,
         allowLockAction: this.allowLockAction,
-        outboundChannel: true
+        outboundChannel: true,
+        interactiveSession: os.platform() === 'win32' ? (process.env.SESSIONNAME || 'Console') !== 'Services' : true,
+        supportedActions: [
+          'action.control.ping',
+          'action.audio.set_volume', 'action.audio.step_volume', 'action.audio.mute', 'action.audio.mic_mute',
+          'action.media.play_pause', 'action.media.play', 'action.media.pause', 'action.media.next', 'action.media.previous', 'action.media.shuffle', 'action.media.repeat',
+          'action.app.launch', 'action.url.open', 'action.focus.toggle',
+          'action.capture.record_toggle', 'action.capture.instant_replay', 'action.capture.screenshot', 'action.capture.open_gallery'
+        ]
       },
       uptimeSeconds: Math.round(os.uptime()),
       source: 'windows_agent_counters',
       updatedAt: new Date().toISOString()
     };
+    this.lastCollectedMetrics = snapshot;
+    return snapshot;
   }
 
   /**
@@ -729,6 +870,22 @@ export class WindowsAgent {
   async ackCommand(commandId, result) {
     if (!this.nexusUrl || !this.apiKey || !commandId) return false;
     try {
+      let status = 'FAILED';
+      if (result?.success) {
+        status = 'CONFIRMED';
+      } else if (result?.code === 'COMMAND_EXPIRED') {
+        status = 'EXPIRED';
+      } else if (['CONTROL_KILL_SWITCH_ACTIVE', 'LOCK_ACTION_SUSPENDED_P0', 'LOCK_FORBIDDEN_IN_TEST_MODE', 'EXPLICIT_CONFIRMATION_REQUIRED'].includes(result?.code)) {
+        status = 'DENIED';
+      } else if (result?.state === 'UNAVAILABLE' || result?.code === 'UNSUPPORTED') {
+        status = 'UNSUPPORTED';
+      }
+
+      const freshState = {};
+      if (result?.audio) freshState.audio = result.audio;
+      if (result?.media) freshState.media = result.media;
+      if (result?.capture) freshState.capture = result.capture;
+
       const res = await fetch(`${this.nexusUrl}/api/v1/devices/commands/${encodeURIComponent(commandId)}/ack`, {
         method: 'POST',
         headers: {
@@ -739,8 +896,9 @@ export class WindowsAgent {
         body: JSON.stringify({
           deviceId: this.deviceId,
           commandId,
-          status: result?.success ? 'EXECUTED' : (result?.code === 'COMMAND_EXPIRED' ? 'EXPIRED' : 'REJECTED'),
+          status,
           result,
+          freshState: Object.keys(freshState).length ? freshState : undefined,
           executedAt: new Date().toISOString()
         })
       });
@@ -829,6 +987,20 @@ export class WindowsAgent {
     const isWinLive = os.platform() === 'win32' && !this.dryRun;
 
     switch (actionKey) {
+      case 'action.control.ping': {
+        return {
+          success: true,
+          verifiedEffect: true,
+          agentVersion: AGENT_VERSION,
+          hostname: os.hostname(),
+          pid: process.pid,
+          controlEnabled: this.controlEnabled,
+          interactiveSession: os.platform() === 'win32' ? (process.env.SESSIONNAME || 'Console') !== 'Services' : true,
+          presentMonState: this.getGamingTelemetryState(),
+          message: `Canal de controle confirmado em ${os.hostname()} (Agent v${AGENT_VERSION}, sessão interativa)`
+        };
+      }
+
       case 'action.media.volume':
       case 'action.audio.set_volume': {
         const level = typeof params.level === 'number' ? Math.max(0, Math.min(100, Math.round(params.level))) : 50;
@@ -940,9 +1112,9 @@ export class WindowsAgent {
 
       case 'action.app.launch': {
         const app = String(params.app || '').toLowerCase().trim();
-        const allowedKeys = ['discord', 'spotify', 'steam', 'chrome', 'edge', 'vscode', 'antigravity', 'claude', 'chatgpt', 'terminal', 'nvidia_app', 'obs'];
+        const allowedKeys = ['discord', 'spotify', 'steam', 'chrome', 'edge', 'vscode', 'antigravity', 'claude', 'chatgpt', 'terminal', 'explorer', 'calculator', 'nvidia_app', 'obs'];
         if (!allowedKeys.includes(app)) {
-          return { success: false, error: `App '${params.app}' is not in the execution allowlist` };
+          return { success: false, code: 'UNSUPPORTED', error: `App '${params.app}' is not in the execution allowlist` };
         }
         if (isWinLive) {
           const out = launchAllowlistedApp(app);

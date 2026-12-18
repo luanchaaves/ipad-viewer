@@ -164,4 +164,15 @@ test('NEXUS AURA Stabilization — P0 Root Cause Regression (connected viewRoot 
   const kbJs = fs.readFileSync(path.join(PWA_SRC, 'js/aura/ultimate-apps-kanban.js'), 'utf8');
   assert.equal(/\b(window\.)?(prompt|alert|confirm)\s*\(/.test(kbJs), false, 'Kanban must NEVER call window.prompt(), alert(), or confirm()');
   assert.ok(kbJs.includes('kb-board-modal') && kbJs.includes('kb-card-modal'), 'Kanban must render custom AURA modals for boards and cards');
+
+  // 7. Operational Certification — iPad A9 WebKit Turbo, 8-state control lifecycle, Self-Health & PresentMon accuracy
+  const css = fs.readFileSync(path.join(PWA_SRC, 'css/aura.css'), 'utf8');
+  assert.ok(css.includes('data-ipad-turbo="true"'), 'aura.css must define iPad A9 WebKit Turbo rules eliminating expensive blurs');
+  assert.ok(css.includes('touch-action: manipulation'), 'aura.css must enforce zero-delay touch-action manipulation');
+  assert.ok(appJs.includes('_detectIpadWebKit') && appJs.includes('setIpadTurbo'), 'app.js must auto-detect iPad/WebKit and expose setIpadTurbo()');
+  for (const st of ['PENDING', 'DELIVERED', 'EXECUTING', 'CONFIRMED', 'FAILED', 'EXPIRED', 'DENIED', 'UNSUPPORTED']) {
+    assert.ok(ctrlJs.includes(st), `ultimate-control.js must define authentic command state ${st}`);
+  }
+  assert.ok(ctrlJs.includes('DECK_PROFILES') && ctrlJs.includes('explorer') && ctrlJs.includes('calculator'), 'Control Deck must support Touch-First profiles and Explorer/Calculator apps');
+  assert.ok(viewsJs.includes('/diagnostics/self-health') && viewsJs.includes('action.control.ping'), 'Settings must provide NEXUS Self-Health diagnostics & safe control channel ping');
 });
