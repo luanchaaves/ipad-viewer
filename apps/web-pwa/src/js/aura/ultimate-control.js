@@ -344,33 +344,60 @@ export function renderUltimateControlDeck(stage, { deckData, controlState, disco
       `;
     } else if (activeSection === 'capture') {
       const clips = Array.isArray(capture.clips) ? capture.clips : [];
+      const isRec = capture.recordingState === 'RECORDING';
+      const dvrSec = capture.instantReplayDurationSec;
+      const recTone = isRec ? 'crimson' : (capture.recordingState === 'READY' ? 'jade' : 'amber');
+      const recLabel = isRec ? '● REC · GRAVANDO' : (capture.recordingState === 'READY' ? 'PRONTO' : (capture.recordingState || 'DESCONHECIDO'));
       sectionHtml = `
         <div id="ctrl-panel-capture" class="aura-grid">
-          <div class="aura-card span-6">
+          <div class="aura-card elevated span-6">
             <div class="aura-card-head">
-              <div class="aura-card-title">NVIDIA App & Overlay Capture</div>
-              ${pill(capture.nvidiaInstalled ? (capture.overlayRunning ? 'OVERLAY ATIVO' : 'INSTALADO') : 'INDISPONÍVEL', capture.overlayRunning ? 'jade' : 'amber')}
+              <div>
+                <div class="aura-card-title">NVIDIA Capture Center</div>
+                <div class="aura-sub">Atalhos reais NVSPCAPS · SendInput com scan codes · Estado validado em disco</div>
+              </div>
+              ${pill(recLabel, recTone)}
             </div>
-            <div class="aura-sub" style="margin-bottom:12px;">Atalhos lidos do registro <span class="aura-mono">NVSPCAPS</span> do PC-LUAN. Diferencia envio de hotkey, gravação confirmada e arquivo criado.</div>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:14px;">
-              <button type="button" data-quick-action="action.capture.instant_replay" data-quick-params="{}" data-quick-label="Salvar Replay" class="aura-btn primary" ${(!canExec || !hks.instantReplaySave) ? 'disabled' : ''}>Salvar Replay (${esc(hks.instantReplaySave?.label || 'N/D')})</button>
-              <button type="button" data-quick-action="action.capture.screenshot" data-quick-params="{}" data-quick-label="Screenshot" class="aura-btn" ${(!canExec || !hks.screenshot) ? 'disabled' : ''}>Screenshot (${esc(hks.screenshot?.label || 'N/D')})</button>
-              <button type="button" data-quick-action="action.capture.record_toggle" data-quick-params="{}" data-quick-label="Gravar / Parar" class="aura-btn" ${(!canExec || !hks.recordToggle) ? 'disabled' : ''}>Gravar / Parar (${esc(hks.recordToggle?.label || 'N/D')})</button>
-              <button type="button" data-quick-action="action.capture.open_gallery" data-quick-params="{}" data-quick-label="Abrir Galeria" class="aura-btn" ${!canExec ? 'disabled' : ''}>Abrir Galeria Local</button>
+
+            <!-- PROMINENT INSTANT REPLAY 30s BUTTON -->
+            <button type="button" data-quick-action="action.capture.instant_replay" data-quick-params="{}" data-quick-label="Salvar Replay (${dvrSec ? `${dvrSec}s` : 'NVIDIA'})" class="aura-btn primary" style="width:100%; min-height:54px; font-size:14.5px; font-weight:700; margin-bottom:10px; justify-content:center;" ${(!canExec || !hks.instantReplaySave) ? 'disabled' : ''}>
+              ${dvrSec === 30 ? 'SALVAR ÚLTIMOS 30 SEGUNDOS' : `SALVAR INSTANT REPLAY (${dvrSec ? `${dvrSec}s configurados` : 'NVIDIA'})`} · ${esc(hks.instantReplaySave?.label || 'Alt+F10')}
+            </button>
+            ${(dvrSec && dvrSec !== 30) ? `
+              <div class="aura-sub" style="padding:8px 10px; border-radius:10px; background:rgba(244,184,106,0.09); border:1px solid rgba(244,184,106,0.35); margin-bottom:10px; font-size:11.5px;">
+                Duração atual lida do registro NVIDIA: <strong class="aura-mono">${dvrSec}s</strong>. Para ajustar para 30s: abra o Overlay (<span class="aura-mono">${esc(hks.overlayToggle?.label || 'Alt+Z')}</span>) → <em>Repetição Instantânea → Comprimento → 30s</em>.
+              </div>
+            ` : ''}
+
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:12px;">
+              <button type="button" data-quick-action="action.capture.start_recording" data-quick-params="{}" data-quick-label="Iniciar Gravação" class="aura-btn" style="min-height:46px;" ${(!canExec || !hks.recordToggle || isRec) ? 'disabled' : ''}>Iniciar Gravação (${esc(hks.recordToggle?.label || 'Alt+F9')})</button>
+              <button type="button" data-quick-action="action.capture.stop_recording" data-quick-params='{"forceToggle":true}' data-quick-label="Parar e Salvar Gravação" class="aura-btn ${isRec ? 'danger' : ''}" style="min-height:46px;" ${(!canExec || !hks.recordToggle) ? 'disabled' : ''}>Parar & Salvar</button>
+              <button type="button" data-quick-action="action.capture.screenshot" data-quick-params="{}" data-quick-label="Screenshot" class="aura-btn" style="min-height:44px;" ${(!canExec || !hks.screenshot) ? 'disabled' : ''}>Screenshot (${esc(hks.screenshot?.label || 'Alt+F1')})</button>
+              <button type="button" data-quick-action="action.capture.toggle_replay" data-quick-params="{}" data-quick-label="Alternar Instant Replay" class="aura-btn" style="min-height:44px;" ${(!canExec || !hks.instantReplayToggle) ? 'disabled' : ''}>Ativar/Desativar Replay (${esc(hks.instantReplayToggle?.label || 'Alt+Shift+F10')})</button>
+              <button type="button" data-quick-action="action.capture.overlay" data-quick-params="{}" data-quick-label="Abrir NVIDIA Overlay" class="aura-btn" style="min-height:44px;" ${(!canExec || !hks.overlayToggle) ? 'disabled' : ''}>Abrir Overlay (${esc(hks.overlayToggle?.label || 'Alt+Z')})</button>
+              <button type="button" data-quick-action="action.capture.open_gallery" data-quick-params="{}" data-quick-label="Abrir Pasta de Capturas" class="aura-btn" style="min-height:44px;" ${!canExec ? 'disabled' : ''}>Abrir Pasta no PC</button>
             </div>
+
             <div class="aura-list">
-              <div class="aura-list-row"><span>Provedor Preferencial</span><span class="aura-mono">${esc(capture.preferredProvider || 'NVIDIA_APP')}</span></div>
+              <div class="aura-list-row"><span>NVIDIA Overlay / Provedor</span><span class="aura-mono">${capture.overlayRunning ? 'ATIVO' : 'PARADO'} · ${esc(capture.preferredProvider || 'NVIDIA_APP')}</span></div>
+              <div class="aura-list-row"><span>Espaço Livre em Disco (C:)</span><span class="aura-mono">${capture.diskFreeGb != null ? `${capture.diskFreeGb} GB livres / ${capture.diskTotalGb} GB` : 'N/D'}</span></div>
               <div class="aura-list-row"><span>OBS Studio (Opcional)</span><span>${pill(capture.obsInstalled ? 'INSTALADO' : 'NÃO INSTALADO', capture.obsInstalled ? 'jade' : 'muted')}</span></div>
-              <div class="aura-list-row"><span>Estado de Gravação</span><span class="aura-mono">${esc(capture.recordingState || 'UNVERIFIED_IDLE')}</span></div>
             </div>
           </div>
+
           <div class="aura-card span-6">
-            <div class="aura-card-head"><div class="aura-card-title">Clipes & Capturas Locais (${clips.length})</div><span class="aura-sub">Videos\\NVIDIA (metadados)</span></div>
-            <div class="aura-list" style="max-height:260px; overflow-y:auto;">
+            <div class="aura-card-head">
+              <div class="aura-card-title">Biblioteca de Capturas (${clips.length})</div>
+              <span class="aura-sub">Pasta autorizada Videos\\NVIDIA</span>
+            </div>
+            <div class="aura-list" style="max-height:360px; overflow-y:auto;">
               ${clips.length ? clips.map(c => `
-                <div class="aura-list-row" style="font-size:12px;">
-                  <div><strong>${esc(c.name)}</strong> <span class="aura-sub">(${esc(c.folder)})</span></div>
-                  <div class="aura-mono">${c.sizeMb} MB · ${esc(new Date(c.createdAt).toLocaleDateString('pt-BR'))}</div>
+                <div class="aura-list-row" style="font-size:12px; gap:8px;">
+                  <div style="min-width:0; flex:1;">
+                    <div style="font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${c.isRecordingNow ? '● ' : ''}${esc(c.name)}</div>
+                    <div class="aura-sub" style="font-size:10.5px;">${esc(c.game || c.folder)} · ${esc(c.type)} · ${c.sizeMb} MB · ${esc(new Date(c.createdAt).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}</div>
+                  </div>
+                  ${c.relPath ? `<button type="button" data-quick-action="action.capture.open_clip" data-quick-params='${esc(JSON.stringify({ relPath: c.relPath }))}' data-quick-label="Abrir ${esc(c.name)}" class="aura-btn" style="min-height:34px; padding:0 10px; font-size:11px;" ${!canExec ? 'disabled' : ''}>Abrir</button>` : ''}
                 </div>
               `).join('') : '<div class="aura-sub">Nenhuma captura encontrada em Videos\\NVIDIA.</div>'}
             </div>
@@ -378,29 +405,66 @@ export function renderUltimateControlDeck(stage, { deckData, controlState, disco
         </div>
       `;
     } else if (activeSection === 'discord') {
+      const guilds = Array.isArray(disc.guilds) ? disc.guilds : [];
+      const bot = disc.bot || null;
+      const dAudio = disc.audio || audio;
       sectionHtml = `
         <div id="ctrl-panel-discord" class="aura-grid">
-          <div class="aura-card span-6">
+          <!-- Bot Identity & Integration Status Card -->
+          <div class="aura-card elevated span-6">
             <div class="aura-card-head">
-              <div class="aura-card-title">Discord Command Center</div>
-              ${pill(disc.connected ? 'BOT AUTENTICADO' : (disc.discordInstalledOnPc ? 'MODO LOCAL' : 'NÃO CONFIGURADO'), disc.connected ? 'jade' : 'iris')}
+              <div style="display:flex; align-items:center; gap:12px;">
+                <div style="width:46px; height:46px; border-radius:14px; overflow:hidden; background:#5865F2; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+                  ${bot?.avatarUrl ? `<img src="${esc(bot.avatarUrl)}" alt="Bot" style="width:100%; height:100%; object-fit:cover;">` : appLogoSvg('discord')}
+                </div>
+                <div>
+                  <div style="font-weight:700; font-size:16px;">${esc(bot?.globalName || bot?.username || 'Discord Command Center')}</div>
+                  <div class="aura-sub">Modo: <span class="aura-mono">${esc(disc.mode || 'LOCAL_ONLY')}</span> · Desktop: ${disc.discordRunningOnPc ? 'Em execução' : (disc.discordInstalledOnPc ? 'Instalado' : 'N/D')}</div>
+                </div>
+              </div>
+              ${pill(disc.connected ? 'BOT AUTENTICADO' : 'MODO LOCAL', disc.connected ? 'jade' : 'iris')}
             </div>
-            <div class="aura-list" style="margin-bottom:14px;">
-              <div class="aura-list-row"><span>Discord no PC-LUAN</span><span>${pill(disc.discordInstalledOnPc ? 'INSTALADO' : 'N/D', disc.discordInstalledOnPc ? 'jade' : 'muted')}</span></div>
-              <div class="aura-list-row"><span>Microfone do Windows (Core Audio)</span><span>${disc.micAvailable ? pill(audio.micMuted ? 'MUTADO (WINDOWS)' : 'ATIVO (WINDOWS)', audio.micMuted ? 'crimson' : 'jade') : pill('N/D', 'muted')}</span></div>
-              <div class="aura-list-row"><span>Mute Interno / Deafen Discord</span><span class="aura-sub">Indisponível (requer aprovação RPC/OAuth2)</span></div>
-              <div class="aura-list-row"><span>Canal de Voz / Participantes</span><span class="aura-sub">Indisponível (requer aprovação RPC/OAuth2)</span></div>
+
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:12px 0;">
+              <button type="button" data-quick-action="action.app.launch" data-quick-params='{"app":"discord"}' data-quick-label="Abrir Discord" class="aura-btn primary" style="min-height:48px;" ${(!canExec || !disc.discordInstalledOnPc) ? 'disabled' : ''}>Abrir Discord no PC</button>
+              <button type="button" data-quick-action="action.audio.mic_mute" data-quick-params="{}" data-quick-label="Microfone Windows" class="aura-btn ${dAudio.micMuted ? 'danger' : ''}" style="min-height:48px;" ${(!canExec || !disc.micAvailable) ? 'disabled' : ''}>${dAudio.micMuted ? 'Desmutar Mic (Windows)' : 'Mutar Mic (Windows)'}</button>
             </div>
-            <div style="display:flex; gap:10px; flex-wrap:wrap;">
-              <button type="button" data-quick-action="action.app.launch" data-quick-params='{"app":"discord"}' data-quick-label="Abrir Discord" class="aura-btn primary" ${(!canExec || !disc.discordInstalledOnPc) ? 'disabled' : ''}>Abrir Discord</button>
-              <button type="button" data-quick-action="action.audio.mic_mute" data-quick-params="{}" data-quick-label="Mutar Mic do Windows" class="aura-btn ${audio.micMuted ? 'danger' : ''}" ${(!canExec || !disc.micAvailable) ? 'disabled' : ''}>${audio.micMuted ? 'Desmutar Mic (Windows)' : 'Mutar Mic (Windows)'}</button>
-              <button type="button" id="disc-studio-btn" class="aura-btn">Configurar no Studio</button>
+
+            <div class="aura-list">
+              <div class="aura-list-row"><span>Saída de Áudio Ativa</span><span class="aura-mono" style="font-size:11.5px;">${esc(dAudio.outputDevice || 'N/D')}</span></div>
+              <div class="aura-list-row"><span>Microfone (Core Audio)</span><span>${disc.micAvailable ? pill(dAudio.micMuted ? 'MUTADO (WIN)' : 'ATIVO (WIN)', dAudio.micMuted ? 'crimson' : 'jade') : pill('N/D', 'muted')}</span></div>
+              <div class="aura-list-row"><span>Configuração Assistida</span><button type="button" id="disc-studio-btn" class="aura-btn" style="min-height:34px; font-size:11.5px;">Abrir Studio</button></div>
             </div>
           </div>
+
+          <!-- Authorized Guilds & Voice Monitoring Status -->
           <div class="aura-card span-6">
-            <div class="aura-card-head"><div class="aura-card-title">Separação Clara de Capacidades</div>${pill('COMPLIANCE', 'glacier')}</div>
-            <div class="aura-sub" style="line-height:1.65;">
-              O botão de microfone controla diretamente o <strong>Microfone do Windows (Core Audio)</strong> e não simula confirmação de mute interno ou deafen do cliente Discord. Sem self-bots, extração de tokens ou gravação de chamadas.
+            <div class="aura-card-head">
+              <div class="aura-card-title">Servidores Autorizados (${guilds.length}) & Voz</div>
+              ${pill(guilds.length > 0 ? `${guilds.length} GUILD(S)` : 'SEM SERVIDORES', guilds.length > 0 ? 'glacier' : 'amber')}
+            </div>
+            ${guilds.length > 0 ? `
+              <div class="aura-list" style="margin-bottom:12px; max-height:145px; overflow-y:auto;">
+                ${guilds.map(g => `
+                  <div class="aura-list-row" style="font-size:12.5px;">
+                    <div style="display:flex; align-items:center; gap:8px;">
+                      ${g.iconUrl ? `<img src="${esc(g.iconUrl)}" alt="" style="width:24px; height:24px; border-radius:8px;">` : `<span style="width:24px; height:24px; border-radius:8px; background:rgba(88,101,242,0.28); display:inline-flex; align-items:center; justify-content:center; font-size:10px; font-weight:700;">${esc(g.name.slice(0,2).toUpperCase())}</span>`}
+                      <strong>${esc(g.name)}</strong>
+                    </div>
+                    <span class="aura-pill muted" style="font-size:10px;">${g.owner ? 'OWNER' : 'BOT MEMBER'}</span>
+                  </div>
+                `).join('')}
+              </div>
+            ` : `<div class="aura-sub" style="margin-bottom:12px;">Nenhum servidor autorizado encontrado para o bot — convide o bot <strong>NEXUS AURA</strong> ao seu servidor pelo Developer Portal / Integration Studio.</div>`}
+
+            <div style="padding:10px 12px; border-radius:12px; background:rgba(15,23,42,0.6); border:1px solid rgba(255,255,255,0.08);">
+              <div style="font-size:11.5px; font-weight:700; margin-bottom:6px; color:var(--aura-glacier);">Matriz Honesta de Capacidades (4 Ações Distintas)</div>
+              <div class="aura-list" style="gap:4px; font-size:11.5px;">
+                <div class="aura-list-row" style="padding:4px 0;"><span>1. Microfone do Windows (Core Audio)</span>${pill(disc.micAvailable ? 'CONFIRMADO' : 'N/D', disc.micAvailable ? 'jade' : 'muted')}</div>
+                <div class="aura-list-row" style="padding:4px 0;"><span>2. Mute / Deafen Interno Discord</span>${pill('REQUER RPC/OAUTH2', 'amber')}</div>
+                <div class="aura-list-row" style="padding:4px 0;"><span>3. Mute / Volume Local de Participante</span>${pill('REQUER RPC', 'muted')}</div>
+                <div class="aura-list-row" style="padding:4px 0;"><span>4. Mute Administrativo no Servidor</span>${pill('REQUER PERMISSÃO VOZ', 'muted')}</div>
+              </div>
             </div>
           </div>
         </div>
@@ -487,6 +551,7 @@ export function renderUltimateControlDeck(stage, { deckData, controlState, disco
     const slider = stage.querySelector('#ctrl-vol-slider');
     const volLbl = stage.querySelector('#ctrl-vol-val');
     if (slider) {
+      let sliderDebounce = null;
       const startDrag = () => { stage._sliderDragging = true; };
       const endDrag = () => { stage._sliderDragging = false; };
       slider.addEventListener('pointerdown', startDrag);
@@ -496,10 +561,18 @@ export function renderUltimateControlDeck(stage, { deckData, controlState, disco
       slider.addEventListener('input', () => {
         stage._sliderDragging = true;
         if (volLbl) volLbl.textContent = `${slider.value}%`;
+        // Debounce + coalesce intermediate drags without losing the final selected value!
+        clearTimeout(sliderDebounce);
+        const snapVal = Number(slider.value);
+        sliderDebounce = setTimeout(() => {
+          dispatchControl('action.audio.set_volume', { level: snapVal }, `Volume ${snapVal}%`);
+        }, 160);
       });
       slider.addEventListener('change', () => {
+        clearTimeout(sliderDebounce);
         stage._sliderDragging = false;
-        dispatchControl('action.audio.set_volume', { level: Number(slider.value) }, `Volume ${slider.value}%`);
+        const finalVal = Number(slider.value);
+        dispatchControl('action.audio.set_volume', { level: finalVal }, `Volume ${finalVal}%`);
       });
     }
 

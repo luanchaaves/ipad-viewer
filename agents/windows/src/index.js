@@ -6,30 +6,24 @@ import { execSync, spawn } from 'node:child_process';
 import { analyzeFrametimes, parsePresentMonCsv } from '../../../packages/gaming-engine/src/index.js';
 import {
   getWindowsAudioState,
+  getWindowsAudioStateFast,
   setWindowsAudio,
+  setWindowsAudioFast,
   getWindowsMediaSessions,
   controlWindowsMediaSession,
   discoverAllowlistedApps,
   launchAllowlistedApp,
   openAuthorizedHttpsUrl,
   getNvidiaCaptureTelemetry,
-  triggerNvidiaCaptureAction
+  triggerNvidiaCaptureAction,
+  triggerNvidiaCaptureActionFast
 } from './win-native.js';
+import { getSharedAudioDaemon, stopSharedAudioDaemon } from './win-audio-daemon.js';
+import { BUILTIN_GAME_PROFILES, discoverInstalledGames, matchRunningGameProcess } from './game-discovery.js';
 
-export const AGENT_VERSION = '2.4.0';
+export const AGENT_VERSION = '2.5.0';
 
-export const GAME_CATALOG = [
-  { name: 'Counter-Strike 2', proc: 'cs2.exe', steamAppId: 730, slug: 'cs2', accent: '#F4A236', secondary: '#2E6DF6' },
-  { name: 'Cyberpunk 2077', proc: 'Cyberpunk2077.exe', steamAppId: 1091500, slug: 'cyberpunk2077', accent: '#FCEE0A', secondary: '#00F0FF' },
-  { name: 'Forza Horizon 5', proc: 'ForzaHorizon5.exe', steamAppId: 1551360, slug: 'fh5', accent: '#FF3E9D', secondary: '#FFAE34' },
-  { name: 'Assetto Corsa', proc: 'acs.exe', steamAppId: 244210, slug: 'assetto', accent: '#EF4444', secondary: '#F8FAFC' },
-  { name: 'Elden Ring', proc: 'eldenring.exe', steamAppId: 1245620, slug: 'eldenring', accent: '#D4AF37', secondary: '#7C5D2A' },
-  { name: 'Grand Theft Auto V', proc: 'GTA5.exe', steamAppId: 271590, slug: 'gtav', accent: '#45D4A4', secondary: '#F4B86A' },
-  { name: 'Red Dead Redemption 2', proc: 'RDR2.exe', steamAppId: 1174180, slug: 'rdr2', accent: '#DC2626', secondary: '#F59E0B' },
-  { name: 'Valorant', proc: 'VALORANT-Win64-Shipping.exe', steamAppId: null, slug: 'valorant', accent: '#FF4655', secondary: '#111827' },
-  { name: 'Apex Legends', proc: 'r5apex.exe', steamAppId: 1172470, slug: 'apex', accent: '#DA292A', secondary: '#F8FAFC' },
-  { name: 'League of Legends', proc: 'League of Legends.exe', steamAppId: null, slug: 'lol', accent: '#C89B3C', secondary: '#0AC8B9' }
-];
+export const GAME_CATALOG = BUILTIN_GAME_PROFILES;
 
 /**
  * NEXUS — Real Windows Workstation Telemetry & Authorized Control Agent
@@ -99,6 +93,34 @@ export class WindowsAgent {
     this._mediaCache = { value: null, at: 0 };
     this._captureCache = { value: null, at: 0 };
     this._appsCache = { value: null, at: 0 };
+    this._gamesCache = { value: BUILTIN_GAME_PROFILES, at: 0 };
+    this._customGames = [];
+    this._cmdChannelRunning = false;
+    this._cmdChannelAbort = null;
+  }
+
+  _getUniversalGameCatalog() {
+    if (this.dryRun || os.platform() !== 'win32') {
+      return discoverInstalledGames({ customGames: this._customGames });
+    }
+    const now = Date.now();
+    if (!this._gamesCache.at || (now - this._gamesCache.at) > 300000) {
+      try {
+        const list = discoverInstalledGames({ customGames: this._customGames });
+        this._gamesCache = { value: list, at: now };
+      } catch {}
+    }
+    return this._gamesCache.value || BUILTIN_GAME_PROFILES;
+  }
+
+  updateCustomGames(customGames = []) {
+    if (!Array.isArray(customGames)) return;
+    const prevKey = JSON.stringify(this._customGames);
+    const nextKey = JSON.stringify(customGames);
+    if (prevKey !== nextKey) {
+      this._customGames = customGames;
+      this._gamesCache.at = 0; // Refresh universal catalog cleanly
+    }
   }
 
   _getCpuTicks() {
@@ -489,20 +511,19 @@ export class WindowsAgent {
         const stdout = execSync(cmd, { timeout: 2000, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).toLowerCase();
         const procs = new Set(stdout.split(/\r?\n/).map(s => s.trim()).filter(Boolean));
         this.discordRunning = procs.has('discord');
-        for (const g of GAME_CATALOG) {
-          const baseName = g.proc.replace(/\.exe$/i, '').toLowerCase();
-          if (procs.has(baseName)) {
-            if (this.currentGame !== g.name) {
-              this.gameSessionStartedAt = new Date().toISOString();
-              this._sessionFrames = 0;
-              this._sessionDurationMs = 0;
-              this._pmLastStartAttemptAt = 0;
-            }
-            this.currentGame = g.name;
-            this.currentGameExe = g.proc;
-            this.currentGameMeta = g;
-            return g.name;
+        const hit = matchRunningGameProcess(procs, this._getUniversalGameCatalog());
+        if (hit && hit.game) {
+          const g = hit.game;
+          if (this.currentGame !== g.name) {
+            this.gameSessionStartedAt = new Date().toISOString();
+            this._sessionFrames = 0;
+            this._sessionDurationMs = 0;
+            this._pmLastStartAttemptAt = 0;
           }
+          this.currentGame = g.name;
+          this.currentGameExe = hit.matchedExe || g.proc;
+          this.currentGameMeta = g;
+          return g.name;
         }
       } catch {}
     }
@@ -705,19 +726,35 @@ export class WindowsAgent {
       media: native.media,
       capture: native.capture,
       installedApps: native.installedApps,
+      installedGames: this._getUniversalGameCatalog()
+        .filter(g => g.installed || g.custom)
+        .map(g => ({
+          id: g.id, name: g.name, proc: g.proc, aliases: g.aliases, platform: g.platform,
+          steamAppId: g.steamAppId, slug: g.slug, accent: g.accent, secondary: g.secondary,
+          installed: Boolean(g.installed), discoverySource: g.discoverySource,
+          assets: g.assets ? {
+            icon: g.assets.icon || null,
+            logo: g.assets.logo || null,
+            cover: g.assets.cover || null,
+            source: g.assets.source || 'GENERIC_FALLBACK'
+          } : null
+        })),
       controlCapabilities: {
         agentVersion: AGENT_VERSION,
         controlEnabled: this.controlEnabled,
         killSwitch: this.controlKillSwitch,
         allowLockAction: this.allowLockAction,
         outboundChannel: true,
+        fastLongPollChannel: this._cmdChannelRunning,
         interactiveSession: os.platform() === 'win32' ? (process.env.SESSIONNAME || 'Console') !== 'Services' : true,
         supportedActions: [
           'action.control.ping',
           'action.audio.set_volume', 'action.audio.step_volume', 'action.audio.mute', 'action.audio.mic_mute',
           'action.media.play_pause', 'action.media.play', 'action.media.pause', 'action.media.next', 'action.media.previous', 'action.media.shuffle', 'action.media.repeat',
           'action.app.launch', 'action.url.open', 'action.focus.toggle',
-          'action.capture.record_toggle', 'action.capture.instant_replay', 'action.capture.screenshot', 'action.capture.open_gallery'
+          'action.capture.start_recording', 'action.capture.stop_recording', 'action.capture.record_toggle',
+          'action.capture.instant_replay', 'action.capture.toggle_replay', 'action.capture.screenshot',
+          'action.capture.overlay', 'action.capture.open_gallery', 'action.capture.open_clip'
         ]
       },
       uptimeSeconds: Math.round(os.uptime()),
@@ -844,9 +881,12 @@ export class WindowsAgent {
           if (hbBody?.controlPolicy) {
             this.controlKillSwitch = Boolean(hbBody.controlPolicy.killSwitch);
           }
+          if (Array.isArray(hbBody?.customGames)) {
+            this.updateCustomGames(hbBody.customGames);
+          }
           if (this.controlEnabled && !this.controlKillSwitch && Array.isArray(hbBody?.pendingCommands) && hbBody.pendingCommands.length > 0) {
             for (const cmd of hbBody.pendingCommands) {
-              const execRes = this.executeCommandEnvelope({ ...cmd, serverTime: hbBody.serverTime || null });
+              const execRes = await this.executeCommandEnvelopeAsync({ ...cmd, serverTime: hbBody.serverTime || null });
               await this.ackCommand(cmd.commandId, execRes);
             }
           }
@@ -862,6 +902,200 @@ export class WindowsAgent {
     } finally {
       this._isHeartbeating = false;
     }
+  }
+
+  /**
+   * Decoupled Outbound HTTPS Long-Poll Command Channel (ZERO inbound Windows ports!)
+   * Eliminates heartbeat wait latency: Core API wakes this loop in <3ms when a command arrives,
+   * and PersistentAudioDaemon executes Core Audio commands in ~25ms!
+   */
+  startCommandChannel() {
+    if (this._cmdChannelRunning || !this.controlEnabled || !this.nexusUrl || !this.apiKey) return false;
+    this._cmdChannelRunning = true;
+    if (os.platform() === 'win32' && !this.dryRun) {
+      getSharedAudioDaemon().start().catch(() => {});
+    }
+
+    const loop = async () => {
+      let backoffMs = 500;
+      while (this._cmdChannelRunning) {
+        if (!this.apiKey || this.controlKillSwitch) {
+          await new Promise(r => setTimeout(r, 2000));
+          continue;
+        }
+        const ctrl = new AbortController();
+        this._cmdChannelAbort = ctrl;
+        try {
+          const url = `${this.nexusUrl}/api/v1/devices/commands/poll?deviceId=${encodeURIComponent(this.deviceId)}&waitMs=25000`;
+          const res = await fetch(url, {
+            method: 'GET',
+            headers: {
+              'X-Device-Key': this.apiKey,
+              'Authorization': `Bearer ${this.apiKey}`,
+              'Accept': 'application/json'
+            },
+            signal: ctrl.signal
+          });
+          if (!res.ok) {
+            if (res.status === 404) {
+              // Core API older than 2.5 — sleep quietly and rely on heartbeat fallback
+              await new Promise(r => setTimeout(r, 15000));
+            } else {
+              await new Promise(r => setTimeout(r, Math.min(10000, backoffMs)));
+              backoffMs = Math.min(10000, backoffMs * 1.6);
+            }
+            continue;
+          }
+          backoffMs = 500;
+          const body = await res.json().catch(() => ({}));
+          if (body?.controlPolicy) {
+            this.controlKillSwitch = Boolean(body.controlPolicy.killSwitch);
+          }
+          if (Array.isArray(body?.pendingCommands) && body.pendingCommands.length > 0 && !this.controlKillSwitch) {
+            for (const cmd of body.pendingCommands) {
+              const execRes = await this.executeCommandEnvelopeAsync({ ...cmd, serverTime: body.serverTime || null });
+              await this.ackCommand(cmd.commandId, execRes);
+            }
+          }
+        } catch (err) {
+          if (!this._cmdChannelRunning) break;
+          const jitter = Math.floor(Math.random() * 400);
+          await new Promise(r => setTimeout(r, Math.min(10000, backoffMs) + jitter));
+          backoffMs = Math.min(10000, backoffMs * 1.6);
+        } finally {
+          this._cmdChannelAbort = null;
+        }
+      }
+    };
+    loop().catch(() => {});
+    return true;
+  }
+
+  stopCommandChannel() {
+    this._cmdChannelRunning = false;
+    if (this._cmdChannelAbort) {
+      try { this._cmdChannelAbort.abort(); } catch {}
+      this._cmdChannelAbort = null;
+    }
+    stopSharedAudioDaemon();
+  }
+
+  /**
+   * Async ultra-fast command envelope executor using PersistentAudioDaemon (~25ms for Core Audio)
+   * Preserves all P0 safety guards (idempotency, anti-replay, TTL, kill-switch, audit, lock suspension).
+   */
+  async executeCommandEnvelopeAsync(envelope = {}) {
+    const t0 = Date.now();
+    const {
+      commandId = null,
+      actionKey = '',
+      params = {},
+      issuedBy = 'unknown',
+      expiresAt = null,
+      remainingTtlMs = null,
+      serverTime = null,
+      confirmed = false
+    } = envelope;
+
+    // Fast path for non-Windows or dryRun or non-async-accelerated actions
+    const fastAudioActions = new Set([
+      'action.media.volume', 'action.audio.set_volume', 'action.audio.step_volume',
+      'action.media.mute', 'action.audio.mute', 'action.audio.mic_mute'
+    ]);
+    const fastCaptureActions = new Set([
+      'action.capture.start_recording', 'action.capture.stop_recording', 'action.capture.record_toggle',
+      'action.capture.instant_replay', 'action.capture.toggle_replay', 'action.capture.screenshot',
+      'action.capture.overlay', 'action.capture.open_gallery', 'action.capture.open_clip'
+    ]);
+
+    const isWinLive = os.platform() === 'win32' && !this.dryRun;
+    if (!isWinLive || (!fastAudioActions.has(actionKey) && !fastCaptureActions.has(actionKey))) {
+      const res = this.executeCommandEnvelope(envelope);
+      return { ...res, execMs: Date.now() - t0 };
+    }
+
+    // Run identical P0 envelope guards before async fast execution
+    if (this.controlKillSwitch) {
+      return this.executeCommandEnvelope(envelope);
+    }
+    if (commandId && this._executedCommands.has(commandId)) {
+      return this.executeCommandEnvelope(envelope);
+    }
+    if (typeof remainingTtlMs === 'number' && Number.isFinite(remainingTtlMs) && remainingTtlMs <= 0) {
+      return this.executeCommandEnvelope(envelope);
+    }
+    if (typeof remainingTtlMs !== 'number' && expiresAt) {
+      const expMs = typeof expiresAt === 'number' ? expiresAt : new Date(expiresAt).getTime();
+      const refNowMs = serverTime ? new Date(serverTime).getTime() : Date.now();
+      if (Number.isFinite(expMs) && Number.isFinite(refNowMs) && refNowMs > expMs) {
+        return this.executeCommandEnvelope(envelope);
+      }
+    }
+
+    let res;
+    if (fastAudioActions.has(actionKey)) {
+      if (actionKey === 'action.media.volume' || actionKey === 'action.audio.set_volume') {
+        const level = typeof params.level === 'number' ? Math.max(0, Math.min(100, Math.round(params.level))) : 50;
+        const out = await setWindowsAudioFast({ op: 'set_volume', level });
+        if (out.success) this._audioCache = { value: out.audio, at: Date.now() };
+        res = out.success
+          ? { success: true, verifiedEffect: out.verifiedEffect, fastDaemon: out.fastDaemon, level, audio: out.audio, message: `Volume ajustado para ${out.audio?.volumePct ?? level}% via Core Audio` }
+          : { success: false, error: out.error || 'Falha no Windows Core Audio' };
+      } else if (actionKey === 'action.audio.step_volume') {
+        const delta = typeof params.delta === 'number' ? Math.max(-25, Math.min(25, Math.round(params.delta))) : 5;
+        const out = await setWindowsAudioFast({ op: 'step_volume', level: delta });
+        if (out.success) this._audioCache = { value: out.audio, at: Date.now() };
+        res = out.success
+          ? { success: true, verifiedEffect: out.verifiedEffect, fastDaemon: out.fastDaemon, audio: out.audio, message: `Volume (${delta >= 0 ? '+' : ''}${delta}%) → ${out.audio?.volumePct ?? '?'}%` }
+          : { success: false, error: out.error || 'Falha ao ajustar volume' };
+      } else if (actionKey === 'action.media.mute' || actionKey === 'action.audio.mute') {
+        const op = typeof params.muted === 'boolean' ? 'set_mute' : 'toggle_mute';
+        const out = await setWindowsAudioFast({ op, muted: params.muted });
+        if (out.success) this._audioCache = { value: out.audio, at: Date.now() };
+        res = out.success
+          ? { success: true, verifiedEffect: out.verifiedEffect, fastDaemon: out.fastDaemon, audio: out.audio, message: `Áudio ${out.audio?.muted ? 'mutado' : 'ativo'} via Core Audio` }
+          : { success: false, error: out.error || 'Falha ao alternar mute' };
+      } else if (actionKey === 'action.audio.mic_mute') {
+        const op = typeof params.muted === 'boolean' ? 'set_mic_mute' : 'toggle_mic_mute';
+        const out = await setWindowsAudioFast({ op, muted: params.muted });
+        if (out.success) this._audioCache = { value: out.audio, at: Date.now() };
+        res = out.success
+          ? { success: true, verifiedEffect: out.verifiedEffect, fastDaemon: out.fastDaemon, audio: out.audio, message: `Microfone ${out.audio?.micMuted ? 'mutado' : 'ativo'} via Core Audio` }
+          : { success: false, error: out.error || 'Falha ao alternar microfone' };
+      }
+    } else if (fastCaptureActions.has(actionKey)) {
+      const mapAct = {
+        'action.capture.start_recording': 'start_recording',
+        'action.capture.stop_recording': 'stop_recording',
+        'action.capture.record_toggle': 'recordToggle',
+        'action.capture.instant_replay': 'instantReplaySave',
+        'action.capture.toggle_replay': 'instantReplayToggle',
+        'action.capture.screenshot': 'screenshot',
+        'action.capture.overlay': 'overlayToggle',
+        'action.capture.open_gallery': 'open_gallery',
+        'action.capture.open_clip': 'open_clip'
+      };
+      const out = await triggerNvidiaCaptureActionFast(mapAct[actionKey], params);
+      if (out.capture) this._captureCache = { value: out.capture, at: Date.now() };
+      res = out;
+    }
+
+    const execMs = Date.now() - t0;
+    const finalRes = { ...(res || { success: false, error: 'NO_RESULT' }), execMs };
+    if (commandId) {
+      this._executedCommands.set(commandId, { result: finalRes, executedAt: Date.now() });
+      if (this._executedCommands.size > 500) {
+        const oldestKey = this._executedCommands.keys().next().value;
+        this._executedCommands.delete(oldestKey);
+      }
+    }
+    this.actionAuditLog.unshift({
+      commandId, actionKey, issuedBy, status: finalRes.success ? 'CONFIRMED' : 'FAILED',
+      success: Boolean(finalRes.success), execMs, message: finalRes.message || finalRes.error || null,
+      timestamp: new Date().toISOString()
+    });
+    if (this.actionAuditLog.length > 200) this.actionAuditLog.length = 200;
+    return finalRes;
   }
 
   /**

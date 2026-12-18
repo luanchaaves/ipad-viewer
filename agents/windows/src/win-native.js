@@ -13,6 +13,7 @@ import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
+import { getSharedAudioDaemon } from './win-audio-daemon.js';
 
 const IS_WIN = os.platform() === 'win32';
 
@@ -264,6 +265,53 @@ export function setWindowsAudio({ op, level, muted }) {
   } catch {
     return { success: true, verifiedEffect: false, audio: null };
   }
+}
+
+/**
+ * Ultra-fast (~25ms) Core Audio state query backed by PersistentAudioDaemon (zero PowerShell cold spawn!)
+ */
+export async function getWindowsAudioStateFast({ includeDevices = false } = {}) {
+  if (!IS_WIN) {
+    return { available: false, volumePct: null, muted: null, outputDevice: null, micAvailable: false, micMuted: null, inputDevice: null, outputDevices: [], inputDevices: [], source: 'UNAVAILABLE' };
+  }
+  const daemon = getSharedAudioDaemon();
+  const r = await daemon.request({ op: 'get_state', includeDevices }, 1500);
+  if (r.ok && r.state) {
+    return { ...r.state, source: r.state.available ? 'LIVE_AGENT' : 'UNAVAILABLE', collectedAt: new Date().toISOString() };
+  }
+  return getWindowsAudioState();
+}
+
+/**
+ * Ultra-fast (~25ms) Core Audio command execution backed by PersistentAudioDaemon with real COM readback verification
+ */
+export async function setWindowsAudioFast({ op, level, muted }) {
+  if (!IS_WIN) return { success: false, verifiedEffect: false, error: 'NON_WINDOWS_HOST' };
+  const daemon = getSharedAudioDaemon();
+  const payload = { op };
+  if (op === 'set_volume') payload.level = Math.max(0, Math.min(100, Math.round(Number(level))));
+  else if (op === 'step_volume') payload.delta = Math.max(-25, Math.min(25, Math.round(Number(level || 5))));
+  else if (op === 'set_mute' || op === 'set_mic_mute') payload.muted = Boolean(muted);
+
+  const r = await daemon.request(payload, 1500);
+  if (r.ok && r.state) {
+    const state = r.state;
+    let verifiedEffect = Boolean(state.available);
+    if (op === 'set_volume' && state.volumePct != null) {
+      verifiedEffect = Math.abs(state.volumePct - payload.level) <= 2;
+    } else if (op === 'set_mute' && state.muted != null) {
+      verifiedEffect = state.muted === payload.muted;
+    } else if (op === 'set_mic_mute' && state.micMuted != null) {
+      verifiedEffect = state.micMuted === payload.muted;
+    }
+    return {
+      success: true,
+      verifiedEffect,
+      fastDaemon: true,
+      audio: { ...state, source: 'LIVE_AGENT', collectedAt: new Date().toISOString() }
+    };
+  }
+  return setWindowsAudio({ op, level, muted });
 }
 
 /**
@@ -550,8 +598,12 @@ export function getNvidiaCaptureTelemetry() {
   const overlayInstalled = fs.existsSync(nvidiaOverlayPath);
   const obsInstalled = fs.existsSync(obsPath);
 
-  // Check if NVIDIA Overlay is running & read REAL configured hotkeys from NVSPCAPS registry
+  // Check if NVIDIA Overlay is running & read REAL configured hotkeys, save path & DVRBufferLen from NVSPCAPS registry
   let overlayRunning = false;
+  let configuredClipsDir = null;
+  let instantReplayDurationSec = null;
+  let diskFreeGb = null;
+  let diskTotalGb = null;
   const hotkeys = {};
   const regRes = runPowerShell(`
 $running = @(Get-Process -Name 'NVIDIA Overlay','nvcontainer' -ErrorAction SilentlyContinue).Count -gt 0
@@ -569,13 +621,28 @@ foreach ($prefix in @('ManualHKey','DVRHKey','ScreenshotHKey','GFEOverlayHKeyV2'
     $keys[$prefix] = $arr
   }
 }
-ConvertTo-Json -InputObject @{ overlayRunning = $running; keys = $keys } -Depth 4 -Compress
+$saveDir = $null
+if ($props.DefaultPathW) {
+  try { $saveDir = [System.Text.Encoding]::Unicode.GetString($props.DefaultPathW).TrimEnd([char]0) } catch {}
+}
+$dvrSec = $null
+if ($props.DVRBufferLen -and $props.DVRBufferLen.Length -ge 4) {
+  try { $dvrSec = [BitConverter]::ToUInt32($props.DVRBufferLen, 0) } catch {}
+}
+$drive = Get-PSDrive -Name 'C' -ErrorAction SilentlyContinue
+$freeGb = if ($drive) { [Math]::Round($drive.Free / 1GB, 1) } else { $null }
+$totalGb = if ($drive) { [Math]::Round(($drive.Free + $drive.Used) / 1GB, 1) } else { $null }
+ConvertTo-Json -InputObject @{ overlayRunning = $running; keys = $keys; saveDir = $saveDir; dvrSec = $dvrSec; freeGb = $freeGb; totalGb = $totalGb } -Depth 4 -Compress
 `, 3000);
 
   if (regRes.ok && regRes.stdout) {
     try {
       const parsed = JSON.parse(regRes.stdout);
       overlayRunning = Boolean(parsed.overlayRunning);
+      if (parsed.saveDir && fs.existsSync(parsed.saveDir)) configuredClipsDir = parsed.saveDir;
+      if (typeof parsed.dvrSec === 'number' && parsed.dvrSec > 0) instantReplayDurationSec = parsed.dvrSec;
+      if (typeof parsed.freeGb === 'number') diskFreeGb = parsed.freeGb;
+      if (typeof parsed.totalGb === 'number') diskTotalGb = parsed.totalGb;
       const mapName = {
         ManualHKey: 'recordToggle',
         DVRHKey: 'instantReplaySave',
@@ -596,14 +663,16 @@ ConvertTo-Json -InputObject @{ overlayRunning = $running; keys = $keys } -Depth 
     } catch {}
   }
 
-  // List recent clips metadata strictly inside %USERPROFILE%\Videos\NVIDIA (metadata only, never exposes raw file content)
+  // List recent clips metadata strictly inside authorized NVIDIA capture folder (never exposes raw arbitrary FS)
   const videosDir = path.join(os.homedir(), 'Videos');
-  const clipsDir = fs.existsSync(path.join(videosDir, 'NVIDIA')) ? path.join(videosDir, 'NVIDIA') : (fs.existsSync(videosDir) ? videosDir : null);
+  const clipsDir = configuredClipsDir || (fs.existsSync(path.join(videosDir, 'NVIDIA')) ? path.join(videosDir, 'NVIDIA') : (fs.existsSync(videosDir) ? videosDir : null));
   const clips = [];
+  let activeRecordingFile = null;
+  const nowMs = Date.now();
   if (clipsDir && fs.existsSync(clipsDir)) {
     const allowedExts = new Set(['.mp4', '.mkv', '.png', '.jpg', '.jpeg', '.webp']);
     const scanDir = (dir, depth = 0) => {
-      if (depth > 2 || clips.length >= 25) return;
+      if (depth > 2 || clips.length >= 30) return;
       let entries = [];
       try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
       for (const e of entries) {
@@ -615,13 +684,33 @@ ConvertTo-Json -InputObject @{ overlayRunning = $running; keys = $keys } -Depth 
           if (!allowedExts.has(ext)) continue;
           try {
             const st = fs.statSync(full);
+            const ageMs = nowMs - st.mtimeMs;
+            const isVideo = ['.mp4', '.mkv'].includes(ext);
+            // Detect actively written video file (modified within last 6s & still held open/locked for write by NVIDIA)
+            let isLockedForWrite = false;
+            if (isVideo && ageMs <= 8000) {
+              try {
+                const fd = fs.openSync(full, 'r+');
+                fs.closeSync(fd);
+              } catch (openErr) {
+                if (openErr && (openErr.code === 'EBUSY' || openErr.code === 'EPERM' || openErr.code === 'EACCES')) {
+                  isLockedForWrite = true;
+                }
+              }
+            }
+            if (isLockedForWrite) {
+              activeRecordingFile = { name: e.name, folder: path.basename(dir), sizeMb: Math.round((st.size / (1024 * 1024)) * 10) / 10, startedAt: st.birthtime.toISOString() };
+            }
             clips.push({
               name: e.name,
+              relPath: path.relative(clipsDir, full).replace(/\\/g, '/'),
+              game: path.basename(dir),
               folder: path.basename(dir),
-              type: ['.mp4', '.mkv'].includes(ext) ? 'VIDEO' : 'SCREENSHOT',
+              type: isVideo ? (/DVR|Replay/i.test(e.name) ? 'REPLAY' : 'VIDEO') : 'SCREENSHOT',
               sizeBytes: st.size,
               sizeMb: Math.round((st.size / (1024 * 1024)) * 10) / 10,
-              createdAt: st.mtime.toISOString()
+              createdAt: st.mtime.toISOString(),
+              isRecordingNow: isLockedForWrite
             });
           } catch {}
         }
@@ -631,6 +720,10 @@ ConvertTo-Json -InputObject @{ overlayRunning = $running; keys = $keys } -Depth 
     clips.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
 
+  const recordingState = activeRecordingFile
+    ? 'RECORDING'
+    : (overlayRunning ? 'READY' : (nvidiaInstalled ? 'UNKNOWN' : 'UNAVAILABLE'));
+
   return {
     preferredProvider: nvidiaInstalled ? 'NVIDIA_APP' : (obsInstalled ? 'OBS_STUDIO' : 'UNAVAILABLE'),
     nvidiaInstalled,
@@ -638,11 +731,105 @@ ConvertTo-Json -InputObject @{ overlayRunning = $running; keys = $keys } -Depth 
     overlayRunning,
     obsInstalled,
     hotkeys,
+    instantReplayDurationSec,
+    instantReplayConfigured30s: instantReplayDurationSec === 30,
+    diskFreeGb,
+    diskTotalGb,
+    clipsDir: clipsDir ? path.basename(clipsDir) : null,
     clipsCount: clips.length,
-    clips: clips.slice(0, 15),
-    recordingState: 'UNVERIFIED_IDLE', // Never claim active recording without real OS file/event proof
+    clips: clips.slice(0, 20),
+    recordingState,
+    activeRecording: activeRecordingFile,
     source: (nvidiaInstalled || obsInstalled) ? 'LIVE_AGENT' : 'UNAVAILABLE',
     collectedAt: new Date().toISOString()
+  };
+}
+
+/**
+ * Trigger an authorized NVIDIA App capture action using hardware-scan-code SendInput via PersistentAudioDaemon.
+ * Distinguishes HOTKEY_DISPATCHED vs RECORDING_ACTIVE vs FILE_SAVED vs STATE_MISMATCH vs UNAVAILABLE.
+ */
+export async function triggerNvidiaCaptureActionFast(action, params = {}) {
+  if (!IS_WIN) return { success: false, state: 'UNAVAILABLE', error: 'NON_WINDOWS_HOST' };
+  const snapBefore = getNvidiaCaptureTelemetry();
+  if (!snapBefore.nvidiaInstalled && !snapBefore.overlayInstalled) {
+    return { success: false, state: 'UNAVAILABLE', error: 'NVIDIA App / Overlay não está instalado neste host' };
+  }
+
+  const videosDir = path.join(os.homedir(), 'Videos');
+  const clipsBase = fs.existsSync(path.join(videosDir, 'NVIDIA')) ? path.join(videosDir, 'NVIDIA') : videosDir;
+
+  if (action === 'open_gallery') {
+    if (fs.existsSync(clipsBase)) {
+      const child = spawn('explorer.exe', [clipsBase], { detached: true, stdio: 'ignore' });
+      child.unref();
+      return { success: true, state: 'COMMAND_EXECUTED', message: 'Pasta de capturas NVIDIA aberta no Explorador de Arquivos' };
+    }
+    return { success: false, state: 'UNAVAILABLE', error: 'Pasta de capturas não encontrada' };
+  }
+
+  if (action === 'open_clip' && params?.relPath) {
+    const target = path.resolve(clipsBase, String(params.relPath));
+    if (!target.toLowerCase().startsWith(path.resolve(clipsBase).toLowerCase() + path.sep) || !fs.existsSync(target)) {
+      return { success: false, state: 'FAILED', error: 'Arquivo de captura inválido ou fora da pasta autorizada' };
+    }
+    const child = spawn('explorer.exe', [`/select,${target}`], { detached: true, stdio: 'ignore' });
+    child.unref();
+    return { success: true, state: 'COMMAND_EXECUTED', message: `Clipe selecionado no Explorador: ${path.basename(target)}` };
+  }
+
+  // Prevent blind start/stop toggle conflicts when real state is known
+  if (action === 'start_recording' && snapBefore.recordingState === 'RECORDING') {
+    return { success: false, state: 'STATE_MISMATCH', error: 'Uma gravação já está ativa no momento (arquivo de vídeo em escrita).' };
+  }
+  if (action === 'stop_recording' && snapBefore.recordingState !== 'RECORDING' && !params?.forceToggle) {
+    // Still allow explicit stop if owner confirms toggle, otherwise warn honestly
+    return { success: false, state: 'STATE_MISMATCH', error: 'Nenhuma gravação ativa detectada no disco. Use "Alternar Gravação" se o NVIDIA Overlay estiver gravando em outro diretório.' };
+  }
+
+  const logicalKey = (action === 'start_recording' || action === 'stop_recording') ? 'recordToggle' : action;
+  const hk = snapBefore.hotkeys?.[logicalKey];
+  if (!hk || !Array.isArray(hk.vkCodes) || hk.vkCodes.length === 0) {
+    return { success: false, state: 'UNAVAILABLE', error: `Atalho NVIDIA para '${logicalKey}' não configurado no registro NVSPCAPS` };
+  }
+
+  const vkList = hk.vkCodes.map(n => Number(n)).filter(n => n > 0 && n < 255);
+  const daemon = getSharedAudioDaemon();
+  const sendRes = await daemon.request({ op: 'send_chord', vks: vkList, holdMs: 130 }, 1800);
+  if (!sendRes.ok) {
+    return triggerNvidiaCaptureAction(logicalKey);
+  }
+
+  // Wait briefly (650ms) and re-inspect the capture directory to check for real OS file confirmation!
+  await new Promise(r => setTimeout(r, 650));
+  const snapAfter = getNvidiaCaptureTelemetry();
+  const prevTop = snapBefore.clips[0]?.name || null;
+  const newTop = snapAfter.clips[0]?.name || null;
+  const newClipCreated = Boolean(newTop && newTop !== prevTop);
+
+  let state = 'HOTKEY_DISPATCHED';
+  let message = `Atalho NVIDIA (${hk.label}) enviado via SendInput`;
+  if (action === 'start_recording' && snapAfter.recordingState === 'RECORDING') {
+    state = 'RECORDING';
+    message = `Gravação iniciada e confirmada (${snapAfter.activeRecording?.name || 'MP4 ativo'})`;
+  } else if (action === 'stop_recording' && snapAfter.recordingState !== 'RECORDING') {
+    state = 'SAVED';
+    message = `Gravação finalizada e salva (${newTop || 'verifique Videos\\NVIDIA'})`;
+  } else if (newClipCreated) {
+    state = 'SAVED';
+    message = `Captura salva e confirmada: ${newTop} (${snapAfter.clips[0]?.sizeMb} MB)`;
+  } else if (logicalKey === 'instantReplaySave') {
+    message = `Atalho Instant Replay (${hk.label}) enviado — duração configurada no NVIDIA App: ${snapAfter.instantReplayDurationSec ?? 'N/D'}s`;
+  }
+
+  return {
+    success: true,
+    state,
+    hotkeyUsed: hk.label,
+    overlayRunning: snapAfter.overlayRunning,
+    newClip: newClipCreated ? snapAfter.clips[0] : null,
+    capture: snapAfter,
+    message
   };
 }
 

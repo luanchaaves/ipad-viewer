@@ -1060,6 +1060,27 @@ if (isMock) {
 
 // Connected SSE clients mapped to active session metadata so revoked/expired sessions close immediately
 const sseClients = new Map(); // res -> { sessionId, tokenHash, expiresAtMs, close }
+// Instant zero-polling wakeup maps for decoupled outbound HTTPS command long-polling & instant ACK delivery
+const commandPollWaiters = new Map(); // deviceId -> Set<() => void>
+const commandAckWaiters = new Map();  // commandId -> Set<(cmd) => void>
+
+function wakeCommandPollWaiters(deviceId) {
+  const set = commandPollWaiters.get(deviceId);
+  if (!set) return;
+  commandPollWaiters.delete(deviceId);
+  for (const fn of set) {
+    try { fn(); } catch {}
+  }
+}
+
+function wakeCommandAckWaiters(commandId, cmd) {
+  const set = commandAckWaiters.get(commandId);
+  if (!set) return;
+  commandAckWaiters.delete(commandId);
+  for (const fn of set) {
+    try { fn(cmd); } catch {}
+  }
+}
 
 // Rolling real-telemetry history buffers (populated exclusively from live API/agent measurements; zero synthetic seed)
 const telemetryHistory = {
@@ -1837,26 +1858,92 @@ export const server = http.createServer(async (req, res) => {
         }));
 
       const liveAgents = db.aiEvents.getActiveAgents();
-      const timeline = db.aiEvents.listTimeline({ limit: 60 });
-      const activeCount = liveAgents.filter(a => ['PLANNING', 'WORKING', 'TOOL_RUNNING', 'TESTING', 'AWAITING_APPROVAL'].includes(a.state)).length;
+      const timeline = db.aiEvents.listTimeline({ limit: 80 });
+      const aliases = db.settings.get('ai.agentAliases', {}) || {};
+      const nowMs = Date.now();
+
+      const enriched = liveAgents.map(a => {
+        const lastMs = a.lastActivityAt ? new Date(a.lastActivityAt).getTime() : 0;
+        const ageMs = lastMs ? Math.max(0, nowMs - lastMs) : Infinity;
+        const pType = String(a.providerType || '').toUpperCase();
+        const nameLow = `${a.agentName || ''} ${a.agentId || ''} ${a.activity || ''}`.toLowerCase();
+        const isPresence = pType.includes('CHATGPT') || nameLow.includes('chatgpt') || nameLow.includes('presence') || a.metadata?.kind === 'presence';
+        const isDiagnostic = nameLow.includes('smoke') || nameLow.includes('connectivity') || nameLow.includes('test-event') || a.metadata?.kind === 'diagnostic';
+
+        // Policy-driven staleness (never fabricate COMPLETED from discontinuous hook silence!)
+        let effectiveState = a.state || 'IDLE';
+        let isStale = false;
+        if (isPresence && ageMs > 5 * 60 * 1000 && effectiveState !== 'DISCONNECTED') {
+          effectiveState = 'STALE';
+          isStale = true;
+        } else if (!isPresence && ['PLANNING', 'WORKING', 'TOOL_RUNNING', 'TESTING'].includes(effectiveState) && ageMs > 15 * 60 * 1000) {
+          effectiveState = 'STALE';
+          isStale = true;
+        }
+
+        const category = isDiagnostic
+          ? 'DIAGNOSTIC'
+          : (isPresence
+            ? 'PRESENCE'
+            : (['PLANNING', 'WORKING', 'TOOL_RUNNING', 'TESTING', 'AWAITING_APPROVAL', 'BLOCKED'].includes(effectiveState)
+              ? 'WORKING'
+              : (effectiveState === 'IDLE' ? 'IDLE' : (effectiveState === 'COMPLETED' ? 'COMPLETED' : 'STALE_OR_OFFLINE'))));
+
+        return {
+          ...a,
+          displayName: aliases[a.agentId] || a.agentName,
+          effectiveState,
+          isPresence,
+          isDiagnostic,
+          isStale,
+          ageSec: Number.isFinite(ageMs) ? Math.round(ageMs / 1000) : null,
+          category
+        };
+      });
+
+      const workingNow = enriched.filter(a => a.category === 'WORKING');
+      const idleAvailable = enriched.filter(a => a.category === 'IDLE');
+      const localPresence = enriched.filter(a => a.category === 'PRESENCE');
+      const completed = enriched.filter(a => a.category === 'COMPLETED');
+      const disconnectedOrStale = enriched.filter(a => a.category === 'STALE_OR_OFFLINE');
+      const diagnostics = enriched.filter(a => a.category === 'DIAGNOSTIC');
       const supStats = supervisor.getActiveStats();
 
       return sendJson(res, 200, {
-        status: activeCount > 0 || supStats.activeAgents > 0 ? 'ACTIVE' : 'STANDBY',
+        status: workingNow.length > 0 ? 'ACTIVE' : 'STANDBY',
         source: isMock ? TELEMETRY_SOURCES.DEMO : (liveAgents.length > 0 || providers.length > 0 ? TELEMETRY_SOURCES.LIVE_API : TELEMETRY_SOURCES.UNAVAILABLE),
         providers,
-        officeAgents: liveAgents,
-        agents: liveAgents.length > 0 ? liveAgents : supervisor.getHierarchy(),
+        officeAgents: enriched,
+        groups: { workingNow, idleAvailable, localPresence, completed, disconnectedOrStale, diagnostics },
+        agents: enriched.length > 0 ? enriched : supervisor.getHierarchy(),
         stats: {
-          activeAgents: liveAgents.length > 0 ? activeCount : supStats.activeAgents,
-          totalAgents: liveAgents.length > 0 ? liveAgents.length : supStats.totalAgents,
+          activeAgents: enriched.length > 0 ? workingNow.length : (isMock ? supStats.activeAgents : 0), // Strictly active working stations in PRODUCTION!
+          activeWorkingStations: workingNow.length,
+          subagentsActive: workingNow.filter(a => Boolean(a.parentAgentId)).length,
+          localPresenceCount: localPresence.filter(a => !a.isStale && a.effectiveState !== 'DISCONNECTED').length,
+          idleCount: idleAvailable.length,
+          totalAgents: enriched.length > 0 ? enriched.filter(a => !a.isDiagnostic).length : (isMock ? supStats.totalAgents : 0),
           providersConfigured: providers.length,
           eventsObserved: timeline.length,
-          awaitingApproval: liveAgents.filter(a => a.state === 'AWAITING_APPROVAL').length,
-          completedToday: liveAgents.filter(a => a.state === 'COMPLETED').length
+          awaitingApproval: workingNow.filter(a => a.effectiveState === 'AWAITING_APPROVAL').length,
+          completedToday: completed.length,
+          diagnosticsCount: diagnostics.length
         },
         recentEvents: timeline.length > 0 ? timeline : supervisor.eventLog.slice(0, 15)
       });
+    }
+
+    if (pathname.startsWith('/api/v1/ai/agents/') && pathname.endsWith('/alias') && method === 'PATCH') {
+      if (!requireAuth(ROLES.OPERATOR)) return;
+      const agentId = decodeURIComponent(pathname.split('/')[5] || '').trim();
+      if (!agentId) return sendJson(res, 400, { error: 'Missing agentId' });
+      const body = await getBody();
+      const displayName = String(body.displayName || '').trim().slice(0, 64);
+      const aliases = { ...(db.settings.get('ai.agentAliases', {}) || {}) };
+      if (displayName) aliases[agentId] = displayName;
+      else delete aliases[agentId];
+      await db.settings.setAsync('ai.agentAliases', aliases);
+      return sendJson(res, 200, { success: true, agentId, displayName: displayName || null });
     }
 
     if (pathname === '/api/v1/ai/events' && method === 'POST') {
@@ -2569,6 +2656,101 @@ export const server = http.createServer(async (req, res) => {
       });
     }
 
+    if (pathname === '/api/v1/gaming/library' && method === 'GET') {
+      if (!requireAuth(ROLES.VIEWER)) return;
+      const dev = db.devices.list({ sanitize: false }).find(d => d.id === 'pc-gamer-win11' || d.platform === 'win32') || null;
+      const devMetrics = dev?.lastMetrics || {};
+      const discovered = Array.isArray(devMetrics.installedGames) ? devMetrics.installedGames : [];
+      const customGames = db.settings.get('gaming.customGames', []) || [];
+      const allSessions = db.gamingSessions.listRecent(200);
+
+      const bySlug = new Map();
+      for (const b of GAME_CATALOG) {
+        bySlug.set(b.slug, { ...b, installed: false, discoverySource: 'BUILTIN_PROFILE' });
+      }
+      for (const d of discovered) {
+        const key = d.slug || String(d.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+        bySlug.set(key, { ...(bySlug.get(key) || {}), ...d, installed: true });
+      }
+      for (const c of customGames) {
+        const key = c.slug || String(c.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+        bySlug.set(key, { ...(bySlug.get(key) || {}), ...c, custom: true, discoverySource: 'CUSTOM_REGISTERED' });
+      }
+
+      const library = [...bySlug.values()].map(g => {
+        const sess = allSessions.filter(s => String(s.gameName || '').toLowerCase() === String(g.name || '').toLowerCase());
+        const totalPlaytimeSec = sess.reduce((sum, s) => sum + (Number(s.durationSec) || 0), 0);
+        const fpsVals = sess.map(s => s.fpsAvg).filter(n => typeof n === 'number' && n > 0);
+        const p1Vals = sess.map(s => s.fps1PctLow).filter(n => typeof n === 'number' && n > 0);
+        const p01Vals = sess.map(s => s.fps01PctLow).filter(n => typeof n === 'number' && n > 0);
+        const tempVals = sess.map(s => s.gpuTempMaxC).filter(n => typeof n === 'number' && n > 0);
+        const avg = (a) => a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : null;
+        return {
+          ...g,
+          isActiveNow: Boolean(devMetrics.activeGame && devMetrics.activeGame.toLowerCase() === String(g.name || '').toLowerCase()),
+          sessionCount: sess.length,
+          totalPlaytimeSec,
+          lastPlayedAt: sess[0]?.endedAt || sess[0]?.startedAt || null,
+          stats: {
+            avgFps: avg(fpsVals),
+            avg1PctLow: avg(p1Vals),
+            avg01PctLow: avg(p01Vals),
+            maxGpuTempC: tempVals.length ? Math.max(...tempVals) : null,
+            totalStutters: sess.reduce((sum, s) => sum + (Number(s.stutterCount) || 0), 0)
+          },
+          recentSessions: sess.slice(0, 10)
+        };
+      }).sort((a, b) => (b.isActiveNow ? 1 : 0) - (a.isActiveNow ? 1 : 0) || (b.installed ? 1 : 0) - (a.installed ? 1 : 0) || b.totalPlaytimeSec - a.totalPlaytimeSec);
+
+      return sendJson(res, 200, {
+        deviceId: dev?.id || 'pc-gamer-win11',
+        activeGame: devMetrics.activeGame || null,
+        totalGames: library.length,
+        installedCount: library.filter(g => g.installed).length,
+        customCount: customGames.length,
+        games: library,
+        recentSessions: allSessions.slice(0, 20)
+      });
+    }
+
+    if (pathname === '/api/v1/gaming/catalog' && method === 'POST') {
+      if (!requireAuth(ROLES.OPERATOR)) return;
+      const body = await getBody();
+      const name = String(body.name || '').trim();
+      const proc = String(body.proc || body.executable || '').trim();
+      if (!name || !proc) return sendJson(res, 400, { error: 'Nome do jogo e executável são obrigatórios' });
+      const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `game-${Date.now()}`;
+      const aliases = Array.isArray(body.aliases)
+        ? body.aliases.map(s => String(s).trim().toLowerCase()).filter(Boolean)
+        : String(body.aliases || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+      const entry = {
+        id: `custom-${slug}`,
+        name,
+        proc: proc.endsWith('.exe') ? proc : `${proc}.exe`,
+        aliases: [...new Set([proc.replace(/\.exe$/i, '').toLowerCase(), ...aliases])],
+        platform: String(body.platform || 'Manual').trim(),
+        installDir: body.installDir ? String(body.installDir).trim() : null,
+        slug,
+        accent: /^#[0-9a-fA-F]{6}$/.test(body.accent || '') ? body.accent : '#43C9EF',
+        secondary: /^#[0-9a-fA-F]{6}$/.test(body.secondary || '') ? body.secondary : '#8075F5',
+        custom: true,
+        createdAt: new Date().toISOString()
+      };
+      const existing = (db.settings.get('gaming.customGames', []) || []).filter(g => g.id !== entry.id && g.slug !== entry.slug);
+      existing.push(entry);
+      await db.settings.setAsync('gaming.customGames', existing);
+      return sendJson(res, 201, { success: true, game: entry });
+    }
+
+    if (pathname.startsWith('/api/v1/gaming/catalog/') && method === 'DELETE') {
+      if (!requireAuth(ROLES.OPERATOR)) return;
+      const id = decodeURIComponent(pathname.split('/')[5] || '').trim();
+      const existing = db.settings.get('gaming.customGames', []) || [];
+      const next = existing.filter(g => g.id !== id && g.slug !== id);
+      await db.settings.setAsync('gaming.customGames', next);
+      return sendJson(res, 200, { success: true, removed: existing.length - next.length });
+    }
+
     // ---------------------------------------------------------
     // 13. MODULE 12 — STREAM DECK, AUTHORIZED PC CONTROL, MEDIA, NVIDIA & DISCORD
     // ---------------------------------------------------------
@@ -2622,6 +2804,8 @@ export const server = http.createServer(async (req, res) => {
           supportedActions: Array.isArray(m.controlCapabilities?.supportedActions) ? m.controlCapabilities.supportedActions : [],
           pendingCount: cmdDiag.pendingCount,
           avgResponseMs: cmdDiag.avgResponseMs,
+          latencyStats: cmdDiag.latencyStats,
+          fastChannelActive: Boolean(m.controlCapabilities?.fastLongPollChannel),
           lastCommand: cmdDiag.lastCommand,
           presentMon: m.presentMon || null
         },
@@ -2720,6 +2904,9 @@ export const server = http.createServer(async (req, res) => {
         confirmed
       });
 
+      // Immediately wake any outbound long-poll command channel waiting for this device (<2ms queue wait!)
+      wakeCommandPollWaiters(targetDeviceId);
+
       const audit = createAuditEntry({
         actor: authUser?.username || 'kiosk',
         action: `CONTROL_DISPATCH:${actionKey}`,
@@ -2730,13 +2917,20 @@ export const server = http.createServer(async (req, res) => {
       await db.auditLogs.createAsync(audit);
       auditLogs.unshift(audit);
 
-      // Await real outbound agent ACK briefly (up to 4.8s) so touch UX receives real effect confirmation
-      const waitUntil = Date.now() + 4800;
-      let latest = cmd;
-      while (Date.now() < waitUntil) {
-        latest = db.controlCommands.getById(cmd.commandId);
-        if (latest && !['PENDING', 'DELIVERED', 'EXECUTING'].includes(latest.status)) break;
-        await new Promise(r => setTimeout(r, 150));
+      // Event-driven wait for instant agent ACK (up to 4.8s, zero 150ms sleep polling overhead!)
+      let latest = db.controlCommands.getById(cmd.commandId);
+      if (latest && ['PENDING', 'DELIVERED', 'EXECUTING'].includes(latest.status)) {
+        latest = await new Promise((resolve) => {
+          const done = (updated) => {
+            clearTimeout(timer);
+            const s = commandAckWaiters.get(cmd.commandId);
+            if (s) { s.delete(done); if (!s.size) commandAckWaiters.delete(cmd.commandId); }
+            resolve(updated || db.controlCommands.getById(cmd.commandId));
+          };
+          const timer = setTimeout(() => done(db.controlCommands.getById(cmd.commandId)), 4800);
+          if (!commandAckWaiters.has(cmd.commandId)) commandAckWaiters.set(cmd.commandId, new Set());
+          commandAckWaiters.get(cmd.commandId).add(done);
+        });
       }
 
       broadcastUpdate('control_command_update', latest);
@@ -2843,6 +3037,7 @@ export const server = http.createServer(async (req, res) => {
       const micMuted = m.audio?.micMuted ?? null;
 
       let botInfo = null;
+      let guilds = [];
       let connected = false;
       if (discInt && discInt.secret && discInt.config?.mode !== 'LOCAL_ONLY') {
         try {
@@ -2853,8 +3048,29 @@ export const server = http.createServer(async (req, res) => {
           });
           if (r.ok) {
             const b = await r.json().catch(() => ({}));
-            botInfo = { id: b.id, username: b.username };
+            const avatarUrl = b.avatar ? `https://cdn.discordapp.com/avatars/${b.id}/${b.avatar}.png?size=128` : null;
+            botInfo = { id: b.id, username: b.username, globalName: b.global_name || b.username, avatarUrl };
             connected = true;
+            // Fetch authorized guilds via official REST Bot API (read-only)
+            try {
+              const gRes = await fetch('https://discord.com/api/v10/users/@me/guilds', {
+                headers: { 'Authorization': `Bot ${discInt.secret}`, 'Accept': 'application/json' },
+                redirect: 'error',
+                signal: AbortSignal.timeout(3000)
+              });
+              if (gRes.ok) {
+                const gList = await gRes.json().catch(() => []);
+                if (Array.isArray(gList)) {
+                  guilds = gList.slice(0, 15).map(g => ({
+                    id: g.id,
+                    name: g.name,
+                    owner: Boolean(g.owner),
+                    iconUrl: g.icon ? `https://cdn.discordapp.com/icons/${g.id}/${g.icon}.png?size=64` : null,
+                    permissions: g.permissions || null
+                  }));
+                }
+              }
+            } catch {}
           }
         } catch {}
       }
@@ -2864,12 +3080,32 @@ export const server = http.createServer(async (req, res) => {
         connected,
         mode: discInt?.config?.mode || (discordInstalled ? 'LOCAL_ONLY' : 'UNCONFIGURED'),
         bot: botInfo,
+        guilds,
         discordInstalledOnPc: discordInstalled,
+        discordRunningOnPc: Boolean(m.discordRunning),
+        audio: {
+          outputDevice: m.audio?.outputDevice || null,
+          inputDevice: m.audio?.inputDevice || null,
+          volumePct: m.audio?.volumePct ?? null,
+          muted: m.audio?.muted ?? null,
+          micAvailable: Boolean(m.audio?.micAvailable),
+          micMuted
+        },
         micAvailable: Boolean(m.audio?.micAvailable),
         micMuted,
-        voiceChannel: null, // Official Discord REST Bot API does not expose personal user voice calls without OAuth2 RPC approval
+        capabilities: {
+          windowsMicMute: Boolean(m.audio?.micAvailable),
+          launchDesktopApp: discordInstalled,
+          botRestAuthorized: connected,
+          authorizedGuildsCount: guilds.length,
+          voiceChannelLive: false,
+          discordInternalMuteDeafen: false,
+          perParticipantLocalVolume: false,
+          serverAdminMute: false
+        },
+        voiceChannel: null, // Official Discord REST Bot API does not expose personal user voice calls without Gateway Voice States / OAuth2 RPC approval
         participants: [],
-        limitationsNote: 'Sem self-bots ou extração de tokens. Abertura do Discord e mute de microfone operam nativamente via Windows Core Audio; participantes/chamadas de voz requerem aprovação oficial Discord RPC/OAuth2.',
+        limitationsNote: 'Sem self-bots ou extração de tokens. Microfone Windows (Core Audio) ≠ Mute interno Discord ≠ Mute administrativo no servidor. Monitoramento de participantes em voz requer permissão Gateway/OAuth2 oficial.',
         source: connected || discordInstalled ? TELEMETRY_SOURCES.LIVE_AGENT : TELEMETRY_SOURCES.UNAVAILABLE,
         collectedAt: new Date().toISOString()
       });
@@ -3702,12 +3938,56 @@ export const server = http.createServer(async (req, res) => {
       const allowLockAction = Boolean(db.settings.get('control.allowLockAction', false));
       const pendingCommands = killSwitch ? [] : db.controlCommands.getPendingForDevice(deviceId);
 
+      const customGames = db.settings.get('gaming.customGames', []) || [];
       return sendJson(res, 200, {
         success: true,
         serverTime: new Date().toISOString(),
         device: db.devices.sanitize(updatedDevice),
         pendingCommands,
+        customGames,
         controlPolicy: { killSwitch, allowLockAction }
+      });
+    }
+
+    // Decoupled Outbound HTTPS Long-Poll Command Channel (wakes in <3ms when /control/dispatch enqueues!)
+    if (pathname === '/api/v1/devices/commands/poll' && method === 'GET') {
+      const deviceId = String(searchParams.get('deviceId') || '').trim();
+      if (!deviceId) return sendJson(res, 400, { error: 'Missing deviceId' });
+      const deviceKey = req.headers['x-device-key'] || (rawToken?.startsWith('nxkey_') ? rawToken : null);
+      if (isProduction) {
+        const device = deviceKey ? db.devices.findByApiKey(deviceKey) : null;
+        const isAuthorizedUser = authUser && hasRole(authUser.role, ROLES.OPERATOR);
+        if (!device && !isAuthorizedUser) {
+          return sendJson(res, 401, { error: 'Unauthorized command poll: invalid or missing X-Device-Key' });
+        }
+      }
+      const waitMs = Math.max(1000, Math.min(25000, parseInt(searchParams.get('waitMs') || '25000', 10) || 25000));
+      const killSwitch = Boolean(db.settings.get('control.killSwitch', false));
+      const allowLockAction = Boolean(db.settings.get('control.allowLockAction', false));
+
+      let pendingCommands = killSwitch ? [] : db.controlCommands.getPendingForDevice(deviceId);
+      if (pendingCommands.length === 0 && !killSwitch) {
+        await new Promise((resolve) => {
+          const onWake = () => {
+            clearTimeout(timer);
+            const s = commandPollWaiters.get(deviceId);
+            if (s) { s.delete(onWake); if (!s.size) commandPollWaiters.delete(deviceId); }
+            resolve();
+          };
+          const timer = setTimeout(onWake, waitMs);
+          req.on('close', onWake);
+          if (!commandPollWaiters.has(deviceId)) commandPollWaiters.set(deviceId, new Set());
+          commandPollWaiters.get(deviceId).add(onWake);
+        });
+        const ksNow = Boolean(db.settings.get('control.killSwitch', false));
+        pendingCommands = ksNow ? [] : db.controlCommands.getPendingForDevice(deviceId);
+      }
+
+      return sendJson(res, 200, {
+        success: true,
+        serverTime: new Date().toISOString(),
+        pendingCommands,
+        controlPolicy: { killSwitch: Boolean(db.settings.get('control.killSwitch', false)), allowLockAction }
       });
     }
 
@@ -3738,6 +4018,7 @@ export const server = http.createServer(async (req, res) => {
           if (body.freshState.capture) dev.lastMetrics.capture = body.freshState.capture;
         }
       }
+      wakeCommandAckWaiters(commandId, acked);
       broadcastUpdate('control_command_update', acked);
       return sendJson(res, 200, { success: true, command: acked });
     }

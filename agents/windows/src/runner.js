@@ -112,6 +112,9 @@ async function run() {
     if (timer) clearTimeout(timer);
     console.log('\n[Windows Agent] Interrompendo coleta de telemetria com segurança...');
     try {
+      if (agent && typeof agent.stopCommandChannel === 'function') {
+        agent.stopCommandChannel();
+      }
       if (agent && typeof agent.stopPresentMon === 'function') {
         agent.stopPresentMon();
       }
@@ -121,6 +124,12 @@ async function run() {
 
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+
+  // Start decoupled outbound HTTPS long-poll command channel + persistent local Core Audio helper
+  if (controlEnabled && typeof agent.startCommandChannel === 'function') {
+    agent.startCommandChannel();
+    console.log('[Canal Rápido]   Outbound HTTPS Long-Poll + Core Audio Daemon persistente ATIVO');
+  }
 
   // Ciclo sequencial com proteção estrita contra sobreposição e duplicação
   async function cycle() {

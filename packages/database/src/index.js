@@ -2004,6 +2004,41 @@ export class ControlCommandRepository {
     });
   }
 
+  getLatencyStats(deviceId = null) {
+    this._ensure();
+    const list = deviceId ? this.storage.data.controlCommands.filter(c => c.deviceId === deviceId) : this.storage.data.controlCommands;
+    const confirmed = list.filter(c => ['CONFIRMED', 'EXECUTED'].includes(c.status));
+    const catOf = (key = '') => {
+      if (key.startsWith('action.audio.')) return 'audio';
+      if (key.startsWith('action.media.')) return 'media';
+      if (key.startsWith('action.capture.')) return 'capture';
+      if (key.startsWith('action.app.') || key.startsWith('action.url.')) return 'app';
+      return 'system';
+    };
+    const buckets = { overall: [], audio: [], media: [], capture: [], app: [], system: [] };
+    for (const c of confirmed.slice(0, 200)) {
+      const ms = c.responseMs ?? c.result?.responseMs ?? (c.executedAt && c.createdAt ? Math.max(0, new Date(c.executedAt).getTime() - new Date(c.createdAt).getTime()) : null);
+      if (typeof ms === 'number' && Number.isFinite(ms) && ms >= 0 && ms < 60000) {
+        buckets.overall.push(ms);
+        buckets[catOf(c.actionKey)].push(ms);
+      }
+    }
+    const calc = (arr) => {
+      if (!arr.length) return { count: 0, p50Ms: null, p95Ms: null, p99Ms: null };
+      const s = [...arr].sort((a, b) => a - b);
+      const pct = (p) => s[Math.min(s.length - 1, Math.floor((s.length - 1) * p))];
+      return { count: s.length, p50Ms: pct(0.50), p95Ms: pct(0.95), p99Ms: pct(0.99) };
+    };
+    return {
+      overall: calc(buckets.overall),
+      audio: calc(buckets.audio),
+      media: calc(buckets.media),
+      capture: calc(buckets.capture),
+      app: calc(buckets.app),
+      system: calc(buckets.system)
+    };
+  }
+
   getDiagnostics(deviceId = null) {
     this._ensure();
     const list = deviceId ? this.storage.data.controlCommands.filter(c => c.deviceId === deviceId) : this.storage.data.controlCommands;
@@ -2017,7 +2052,8 @@ export class ControlCommandRepository {
       pendingCount,
       totalTracked: list.length,
       lastCommand: list[0] || null,
-      avgResponseMs
+      avgResponseMs,
+      latencyStats: this.getLatencyStats(deviceId)
     };
   }
 

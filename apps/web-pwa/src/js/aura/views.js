@@ -789,21 +789,39 @@ export const AuraViews = {
             <div id="gam-main-chart" class="aura-chart-lg" style="height:165px; width:100%;"></div>
           </div>
 
-          <!-- Dynamic Theme Catalog & Authentic PostgreSQL Gaming Sessions History -->
+          <!-- Personal Game Library (Discovered + Custom PostgreSQL) & Sessions History -->
           <div class="aura-card span-5">
-            <div class="aura-card-head"><span class="aura-card-title">Catálogo Dynamic Theme</span><span class="aura-pill muted">${catalog.length} títulos</span></div>
-            <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:8px;">
-              ${catalog.map(c => `
-                <div style="display:flex; align-items:center; gap:9px; padding:7px 9px; border-radius:10px; border:1px solid ${esc(c.accent)}40; background:linear-gradient(135deg, ${esc(c.accent)}14, ${esc(c.secondary || c.accent)}08);">
-                  ${gameLogoBadge(c.name, c.accent, c.secondary || '#8075F5', 30)}
+            <div class="aura-card-head">
+              <span class="aura-card-title">Biblioteca de Jogos (Universal)</span>
+              <div style="display:flex; gap:6px; align-items:center;">
+                <span class="aura-pill muted">${(g.installedGames?.length || catalog.length)} títulos</span>
+                <button type="button" id="gam-add-custom-btn" class="aura-btn" style="min-height:30px; padding:0 9px; font-size:11px;">+ Jogo</button>
+              </div>
+            </div>
+            <div id="gam-custom-form" style="display:none; margin-bottom:10px; padding:10px; border-radius:10px; background:rgba(15,23,42,0.72); border:1px solid rgba(67,201,239,0.3);">
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:6px;">
+                <input id="gam-cf-name" class="aura-input" placeholder="Nome (ex.: EA SPORTS FC 27)" style="padding:6px 8px; font-size:12px;">
+                <input id="gam-cf-proc" class="aura-input" placeholder="Executável (ex.: FC27.exe)" style="padding:6px 8px; font-size:12px;">
+                <input id="gam-cf-plat" class="aura-input" placeholder="Plataforma (EA App, Steam...)" style="padding:6px 8px; font-size:12px;">
+                <input id="gam-cf-alias" class="aura-input" placeholder="Aliases (fc27, fc27_trial)" style="padding:6px 8px; font-size:12px;">
+              </div>
+              <div style="display:flex; justify-content:flex-end; gap:6px;">
+                <button type="button" id="gam-cf-cancel" class="aura-btn" style="min-height:30px; font-size:11px;">Cancelar</button>
+                <button type="button" id="gam-cf-save" class="aura-btn primary" style="min-height:30px; font-size:11px;">Salvar no PostgreSQL</button>
+              </div>
+            </div>
+            <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(158px, 1fr)); gap:8px;">
+              ${(Array.isArray(g.installedGames) && g.installedGames.length > 0 ? g.installedGames : catalog).map(c => `
+                <div style="display:flex; align-items:center; gap:9px; padding:7px 9px; border-radius:10px; border:1px solid ${esc(c.accent || '#43C9EF')}40; background:linear-gradient(135deg, ${esc(c.accent || '#43C9EF')}14, ${esc(c.secondary || c.accent || '#8075F5')}08);">
+                  ${c.assets?.icon ? `<img src="${esc(c.assets.icon)}" alt="" style="width:30px; height:30px; border-radius:8px; object-fit:contain; flex-shrink:0;">` : gameLogoBadge(c.name, c.accent || '#43C9EF', c.secondary || '#8075F5', 30)}
                   <div style="min-width:0;">
                     <div style="font-size:11.5px; font-weight:700; color:var(--aura-pearl); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(c.name)}</div>
-                    <div class="aura-sub aura-mono" style="font-size:10px; color:${esc(c.accent)};">${c.steamAppId ? `Steam #${c.steamAppId}` : 'Local SVG Theme'}</div>
+                    <div class="aura-sub aura-mono" style="font-size:10px; color:${esc(c.accent || '#43C9EF')};">${esc(c.platform || (c.steamAppId ? `Steam #${c.steamAppId}` : 'PC Local'))}${c.proc ? ` · ${esc(c.proc)}` : ''}</div>
                   </div>
                 </div>
               `).join('')}
             </div>
-            <div class="aura-sub" style="margin-top:10px;">Paleta, emblema e órbitas adaptam-se automaticamente quando o executável real é detectado pelo Windows Agent + PresentMon 2.6.1.</div>
+            <div class="aura-sub" style="margin-top:10px;">Descoberta universal (Steam, EA App, Epic, Xbox, Registro & manuais). PresentMon ETW puramente observacional.</div>
           </div>
 
           <div class="aura-card span-7">
@@ -828,6 +846,27 @@ export const AuraViews = {
           </div>
         </div>
       `;
+
+      stage.querySelector('#gam-add-custom-btn')?.addEventListener('click', () => {
+        const f = stage.querySelector('#gam-custom-form');
+        if (f) f.style.display = f.style.display === 'none' ? 'block' : 'none';
+      });
+      stage.querySelector('#gam-cf-cancel')?.addEventListener('click', () => {
+        const f = stage.querySelector('#gam-custom-form');
+        if (f) f.style.display = 'none';
+      });
+      stage.querySelector('#gam-cf-save')?.addEventListener('click', async () => {
+        const name = (stage.querySelector('#gam-cf-name')?.value || '').trim();
+        const proc = (stage.querySelector('#gam-cf-proc')?.value || '').trim();
+        const platform = (stage.querySelector('#gam-cf-plat')?.value || 'Manual').trim();
+        const aliases = (stage.querySelector('#gam-cf-alias')?.value || '').trim();
+        if (!name || !proc) return;
+        try {
+          await api.post('/gaming/catalog', { name, proc, platform, aliases });
+          const f = stage.querySelector('#gam-custom-form');
+          if (f) f.style.display = 'none';
+        } catch {}
+      });
 
       charts.mount('gam-temp', stage.querySelector('#gam-ring-temp'), charts.buildRadialGaugeOption({ value: gpu.tempC, max: 100, unit: '°C', color: PALETTE.orchid, label: 'Core', warnAt: 76, critAt: 86 }));
       charts.mount('gam-gpu',  stage.querySelector('#gam-ring-gpu'),  charts.buildRadialGaugeOption({ value: gpu.usagePct, max: 100, unit: '%', color: PALETTE.glacier, label: 'GPU', warnAt: 88, critAt: 97 }));
@@ -906,6 +945,27 @@ export const AuraViews = {
       setTxt('#gam-vram-sub', `VRAM ${gpu.vramUsedGb != null ? `${gpu.vramUsedGb}/${gpu.vramTotalGb} GB` : 'N/D'}`);
       setTxt('#gam-ram-gb-sub', ram.usedGb != null ? `${ram.usedGb} GB` : 'N/D');
       setTxt('#gam-vram-pct-sub', `VRAM: ${vramPct != null ? `${vramPct}%` : 'N/D'}`);
+
+      stage.querySelector('#gam-add-custom-btn')?.addEventListener('click', () => {
+        const f = stage.querySelector('#gam-custom-form');
+        if (f) f.style.display = f.style.display === 'none' ? 'block' : 'none';
+      });
+      stage.querySelector('#gam-cf-cancel')?.addEventListener('click', () => {
+        const f = stage.querySelector('#gam-custom-form');
+        if (f) f.style.display = 'none';
+      });
+      stage.querySelector('#gam-cf-save')?.addEventListener('click', async () => {
+        const name = (stage.querySelector('#gam-cf-name')?.value || '').trim();
+        const proc = (stage.querySelector('#gam-cf-proc')?.value || '').trim();
+        const platform = (stage.querySelector('#gam-cf-plat')?.value || 'Manual').trim();
+        const aliases = (stage.querySelector('#gam-cf-alias')?.value || '').trim();
+        if (!name || !proc) return;
+        try {
+          await api.post('/gaming/catalog', { name, proc, platform, aliases });
+          const f = stage.querySelector('#gam-custom-form');
+          if (f) f.style.display = 'none';
+        } catch {}
+      });
 
       charts.mount('gam-temp', stage.querySelector('#gam-ring-temp'), charts.buildRadialGaugeOption({ value: gpu.tempC, max: 100, unit: '°C', color: PALETTE.orchid, label: 'Core', warnAt: 76, critAt: 86 }));
       charts.mount('gam-gpu',  stage.querySelector('#gam-ring-gpu'),  charts.buildRadialGaugeOption({ value: gpu.usagePct, max: 100, unit: '%', color: PALETTE.glacier, label: 'GPU', warnAt: 88, critAt: 97 }));
@@ -1164,6 +1224,7 @@ export const AuraViews = {
       let data = { providers: [], officeAgents: [], recentEvents: [], stats: {} };
       try { data = await api.get('/ai/office') || data; } catch {}
       renderUltimateAiOffice(stage, data, {
+        api,
         onNavigate: (v) => app.navigate(v),
         onRefresh: () => app.navigate('ai')
       });

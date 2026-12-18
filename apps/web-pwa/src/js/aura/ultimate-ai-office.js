@@ -1,159 +1,282 @@
 /**
- * NEXUS AURA — AI Office (Lightweight Animated SVG/CSS Multi-Agent Virtual Office)
- * Renders ONLY real registered AI Providers & authentic ingested agents/subagents from PostgreSQL.
- * Zero fabricated 5-person teams; lightweight pure SVG/CSS optimized for iPad A9 24/7 operation.
+ * NEXUS AURA — AI Office Signature Experience (2.5D Futuristic Multi-Agent Virtual Office)
+ * Lightweight pure SVG/CSS 2.5D architectural floorplan optimized for iPad 5th Gen (Apple A9, iPadOS 16).
+ *
+ * Strict Operational Integrity:
+ * - Zero fabricated agents — renders ONLY real providers, agents, subagents & presence from PostgreSQL.
+ * - Separates Working Now, Idle/Available, Local Presence (ChatGPT), Completed, Stale/Disconnected,
+ *   and Diagnostics (hidden by default without deleting PostgreSQL records).
+ * - "Estações Ativas" strictly counts active working agents (never completed/disconnected/presence/tests).
+ * - Supports parent orchestrator <-> subagent hierarchy, collapsible teams & custom display aliases.
  */
 import { esc, pill } from './utils.js';
 
 const STATE_STYLE = {
-  PLANNING: { label: 'Planejando', color: '#8075F5', anim: 'ai-bob' },
-  WORKING: { label: 'Trabalhando', color: '#43C9EF', anim: 'ai-type' },
-  TOOL_RUNNING: { label: 'Executando Ferramenta', color: '#38BDF8', anim: 'ai-type' },
-  TESTING: { label: 'Executando Testes', color: '#45D4A4', anim: 'ai-pulse' },
-  AWAITING_APPROVAL: { label: 'Aguardando Aprovação', color: '#F4B86A', anim: 'ai-alert' },
-  BLOCKED: { label: 'Bloqueado', color: '#FB7185', anim: 'ai-alert' },
-  IDLE: { label: 'Ocioso', color: '#94A3B8', anim: '' },
-  COMPLETED: { label: 'Concluído', color: '#45D4A4', anim: '' },
-  DISCONNECTED: { label: 'Desconectado', color: '#64748B', anim: '' }
+  PLANNING:          { label: 'Planejando',            color: '#8075F5', active: true },
+  WORKING:           { label: 'Trabalhando',           color: '#43C9EF', active: true },
+  TOOL_RUNNING:      { label: 'Executando Ferramenta', color: '#38BDF8', active: true },
+  TESTING:           { label: 'Testando',              color: '#45D4A4', active: true },
+  AWAITING_APPROVAL: { label: 'Aguardando Aprovação',  color: '#F4B86A', active: true },
+  BLOCKED:           { label: 'Bloqueado',             color: '#FB7185', active: true },
+  IDLE:              { label: 'Ocioso',                color: '#94A3B8', active: false },
+  COMPLETED:         { label: 'Concluído',             color: '#45D4A4', active: false },
+  DISCONNECTED:      { label: 'Desconectado',          color: '#64748B', active: false },
+  STALE:             { label: 'Telemetria Desatualizada', color: '#F4B86A', active: false }
 };
 
-function agentDeskSvg(agent, selected) {
-  const st = STATE_STYLE[agent.state] || STATE_STYLE.IDLE;
-  const active = ['PLANNING', 'WORKING', 'TOOL_RUNNING', 'TESTING', 'AWAITING_APPROVAL'].includes(agent.state);
+const SECTOR_THEMES = {
+  ANTIGRAVITY: { title: 'Antigravity Engineering', accent: '#8075F5', glow: 'rgba(128,117,245,0.16)', code: 'AGY' },
+  CODEX:       { title: 'OpenAI Codex',            accent: '#45D4A4', glow: 'rgba(69,212,164,0.15)',  code: 'CDX' },
+  CLAUDE:      { title: 'Claude Code',             accent: '#F4B86A', glow: 'rgba(244,184,106,0.15)', code: 'CLD' },
+  CHATGPT:     { title: 'ChatGPT Presence',        accent: '#10B981', glow: 'rgba(16,185,129,0.13)',  code: 'GPT' },
+  CUSTOM:      { title: 'Provedores Customizados', accent: '#43C9EF', glow: 'rgba(67,201,239,0.14)',  code: 'AI' }
+};
+
+function sectorKeyFor(agent) {
+  const s = `${agent.providerType || ''} ${agent.agentName || ''} ${agent.agentId || ''}`.toUpperCase();
+  if (s.includes('ANTIGRAVITY')) return 'ANTIGRAVITY';
+  if (s.includes('CODEX')) return 'CODEX';
+  if (s.includes('CLAUDE')) return 'CLAUDE';
+  if (s.includes('CHATGPT') || agent.isPresence) return 'CHATGPT';
+  return 'CUSTOM';
+}
+
+function fmtAge(sec) {
+  if (sec == null || !Number.isFinite(sec)) return 'N/D';
+  if (sec < 60) return `${sec}s atrás`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}m atrás`;
+  return `${Math.floor(sec / 3600)}h atrás`;
+}
+
+/**
+ * Lightweight 2.5D Isometric Architectural Workstation Pod (pure inline SVG, zero heavy filters)
+ */
+function isoStationPodSvg(agent, sectorAccent, isSelected, isSubagent) {
+  const st = STATE_STYLE[agent.effectiveState || agent.state] || STATE_STYLE.IDLE;
+  const active = Boolean(st.active && !agent.isStale);
+  const w = isSubagent ? 88 : 112;
+  const h = isSubagent ? 70 : 88;
   return `
-    <svg viewBox="0 0 120 96" width="120" height="96" aria-hidden="true" style="display:block; margin:0 auto;">
-      <defs>
-        <linearGradient id="scr-${esc(agent.agentId)}" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="${st.color}" stop-opacity="${active ? '0.45' : '0.12'}"/>
-          <stop offset="100%" stop-color="#0F172A" stop-opacity="0.9"/>
-        </linearGradient>
-      </defs>
-      <!-- Desk surface -->
-      <rect x="14" y="64" width="92" height="10" rx="4" fill="rgba(148,163,184,0.22)" stroke="${selected ? st.color : 'rgba(255,255,255,0.1)'}" stroke-width="1"/>
-      <!-- Monitor -->
-      <rect x="34" y="34" width="52" height="28" rx="5" fill="url(#scr-${esc(agent.agentId)})" stroke="${st.color}" stroke-width="${active ? '1.6' : '0.9'}"/>
-      <rect x="55" y="62" width="10" height="4" fill="rgba(148,163,184,0.35)"/>
-      <!-- Animated code/progress bars on monitor -->
-      <rect x="41" y="42" width="${active ? '26' : '14'}" height="3" rx="1.5" fill="${st.color}" opacity="${active ? '0.9' : '0.35'}">
-        ${active ? '<animate attributeName="width" values="14;36;22;36;14" dur="2.6s" repeatCount="indefinite"/>' : ''}
+    <svg viewBox="0 0 120 94" width="${w}" height="${h}" aria-hidden="true" style="display:block; margin:0 auto;">
+      <!-- 2.5D Isometric Floor Pad -->
+      <polygon points="60,88 112,64 60,40 8,64" fill="${active ? `${st.color}22` : 'rgba(148,163,184,0.08)'}" stroke="${isSelected ? st.color : `${sectorAccent}44`}" stroke-width="${isSelected ? '1.8' : '1'}"/>
+      <!-- 2.5D Desk Slab -->
+      <polygon points="60,68 96,52 60,36 24,52" fill="#172036" stroke="${st.color}88" stroke-width="1"/>
+      <polygon points="24,52 60,68 60,74 24,58" fill="#0E1526"/>
+      <polygon points="96,52 60,68 60,74 96,58" fill="#121B31"/>
+      <!-- Holographic Curved Console Screen -->
+      <polygon points="40,42 80,42 84,22 36,22" fill="${active ? `${st.color}30` : 'rgba(15,23,42,0.85)'}" stroke="${st.color}" stroke-width="${active ? '1.5' : '0.9'}"/>
+      <!-- Live Telemetry Code Lines (only animates when truly active) -->
+      <rect x="43" y="27" width="${active ? '26' : '14'}" height="2.6" rx="1.3" fill="${st.color}" opacity="${active ? '0.95' : '0.35'}">
+        ${active ? '<animate attributeName="width" values="12;32;18;32;12" dur="2.8s" repeatCount="indefinite"/>' : ''}
       </rect>
-      <rect x="41" y="49" width="20" height="3" rx="1.5" fill="#F4F6FF" opacity="${active ? '0.55' : '0.2'}">
-        ${active ? '<animate attributeName="width" values="28;12;32;18;28" dur="3.1s" repeatCount="indefinite"/>' : ''}
-      </rect>
-      <!-- Stylized Agent Avatar -->
-      <g>
-        ${active ? '<animateTransform attributeName="transform" type="translate" values="0,0; 0,-2; 0,0" dur="1.8s" repeatCount="indefinite"/>' : ''}
-        <circle cx="60" cy="18" r="9" fill="#1E293B" stroke="${st.color}" stroke-width="1.8"/>
-        <circle cx="57" cy="17" r="1.4" fill="${st.color}"/>
-        <circle cx="63" cy="17" r="1.4" fill="${st.color}"/>
-        <path d="M47 33 C47 26 73 26 73 33" fill="#1E293B" stroke="${st.color}" stroke-width="1.4"/>
-      </g>
-      <!-- Status Beacon -->
-      <circle cx="96" cy="20" r="5" fill="${st.color}" opacity="${active ? '0.95' : '0.35'}">
-        ${agent.state === 'AWAITING_APPROVAL' || agent.state === 'BLOCKED' ? '<animate attributeName="r" values="4;7;4" dur="1.2s" repeatCount="indefinite"/>' : ''}
-      </circle>
+      <rect x="43" y="33" width="20" height="2.4" rx="1.2" fill="#F4F6FF" opacity="${active ? '0.55' : '0.18'}"/>
+      <!-- Status Beacon Orb -->
+      <circle cx="94" cy="24" r="${active ? '5' : '3.8'}" fill="${st.color}" opacity="${active ? '0.95' : '0.45'}"/>
+      ${isSubagent ? `<circle cx="24" cy="24" r="4" fill="${sectorAccent}" opacity="0.7"/>` : ''}
     </svg>
   `;
 }
 
-export function renderUltimateAiOffice(stage, data, { onNavigate, onRefresh }) {
+export function renderUltimateAiOffice(stage, data, { api, onNavigate, onRefresh }) {
   const providers = Array.isArray(data?.providers) ? data.providers : [];
-  const agents = Array.isArray(data?.officeAgents) ? data.officeAgents : [];
+  const allAgents = Array.isArray(data?.officeAgents) ? data.officeAgents : [];
+  const groups = data?.groups || {
+    workingNow: allAgents.filter(a => a.category === 'WORKING'),
+    idleAvailable: allAgents.filter(a => a.category === 'IDLE'),
+    localPresence: allAgents.filter(a => a.category === 'PRESENCE'),
+    completed: allAgents.filter(a => a.category === 'COMPLETED'),
+    disconnectedOrStale: allAgents.filter(a => a.category === 'STALE_OR_OFFLINE'),
+    diagnostics: allAgents.filter(a => a.category === 'DIAGNOSTIC')
+  };
   const events = Array.isArray(data?.recentEvents) ? data.recentEvents : [];
   const stats = data?.stats || {};
 
-  let selectedAgentId = stage._aiSelAgent || agents[0]?.agentId || null;
-  let filterProvider = stage._aiFilterProv || 'ALL';
+  let activeFilter = stage._aiFilter || 'FLOOR'; // 'FLOOR' | 'WORKING' | 'PRESENCE' | 'COMPLETED' | 'STALE'
+  let showDiagnostics = Boolean(stage._aiShowDiag);
+  let selectedAgentId = stage._aiSelAgent || groups.workingNow[0]?.agentId || allAgents.find(a => !a.isDiagnostic)?.agentId || null;
+  let collapsedSectors = stage._aiCollapsed instanceof Set ? stage._aiCollapsed : new Set();
+  let aliasFeedback = '';
 
   const paint = () => {
+    stage._aiFilter = activeFilter;
+    stage._aiShowDiag = showDiagnostics;
     stage._aiSelAgent = selectedAgentId;
-    stage._aiFilterProv = filterProvider;
+    stage._aiCollapsed = collapsedSectors;
 
-    const visibleAgents = filterProvider === 'ALL' ? agents : agents.filter(a => a.providerId === filterProvider || a.providerType === filterProvider);
-    const selected = visibleAgents.find(a => a.agentId === selectedAgentId) || visibleAgents[0] || null;
+    let pool = [];
+    if (activeFilter === 'FLOOR') {
+      pool = [...groups.workingNow, ...groups.idleAvailable, ...groups.localPresence];
+      if (pool.length === 0) pool = [...groups.completed, ...groups.disconnectedOrStale];
+    } else if (activeFilter === 'WORKING') {
+      pool = [...groups.workingNow];
+    } else if (activeFilter === 'PRESENCE') {
+      pool = [...groups.localPresence];
+    } else if (activeFilter === 'COMPLETED') {
+      pool = [...groups.completed];
+    } else if (activeFilter === 'STALE') {
+      pool = [...groups.disconnectedOrStale];
+    }
+    if (showDiagnostics) pool = [...pool, ...groups.diagnostics];
+
+    const selected = allAgents.find(a => a.agentId === selectedAgentId) || pool[0] || allAgents[0] || null;
+
+    // Group visible floor stations by Sector -> Parent Orchestrator -> Subagents
+    const sectorMap = new Map();
+    for (const a of pool) {
+      const sk = sectorKeyFor(a);
+      if (!sectorMap.has(sk)) sectorMap.set(sk, []);
+      sectorMap.get(sk).push(a);
+    }
+
+    const renderSectorCard = (sectorKey, members) => {
+      const theme = SECTOR_THEMES[sectorKey] || SECTOR_THEMES.CUSTOM;
+      const isCollapsed = collapsedSectors.has(sectorKey);
+      const activeInSector = members.filter(m => m.category === 'WORKING').length;
+      const byId = new Map(members.map(m => [m.agentId, m]));
+      const roots = members.filter(m => !m.parentAgentId || !byId.has(m.parentAgentId));
+      const childrenOf = (pid) => members.filter(m => m.parentAgentId === pid);
+
+      return `
+        <div class="aura-card" style="padding:14px 16px; background:linear-gradient(155deg, ${theme.glow}, rgba(14,19,34,0.92)); border-color:${theme.accent}44; margin-bottom:12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:${isCollapsed ? '0' : '12px'};">
+            <div style="display:flex; align-items:center; gap:10px;">
+              <span style="padding:3px 8px; border-radius:8px; background:${theme.accent}24; color:${theme.accent}; font-weight:800; font-size:11px; letter-spacing:0.06em;">${theme.code}</span>
+              <div>
+                <div style="font-weight:700; font-size:14.5px;">${esc(theme.title)}</div>
+                <div class="aura-sub" style="font-size:11px;">${sectorKey === 'CHATGPT' ? 'Presença local (não contabilizada como agente trabalhando)' : `${activeInSector} trabalhando · ${members.length} estação(ões) neste setor`}</div>
+              </div>
+            </div>
+            <button type="button" data-ai-collapse="${sectorKey}" class="aura-btn" style="min-height:34px; padding:0 10px; font-size:11.5px;">${isCollapsed ? 'Expandir' : 'Recolher'}</button>
+          </div>
+          ${!isCollapsed ? `
+            <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(185px, 1fr)); gap:10px;">
+              ${roots.map(root => {
+                const st = STATE_STYLE[root.effectiveState || root.state] || STATE_STYLE.IDLE;
+                const isSel = selected?.agentId === root.agentId;
+                const subs = childrenOf(root.agentId);
+                return `
+                  <div style="display:flex; flex-direction:column; gap:6px;">
+                    <button type="button" data-ai-agent="${esc(root.agentId)}" style="
+                      background:${isSel ? `${st.color}1C` : 'rgba(9,12,22,0.62)'};
+                      border:1.5px solid ${isSel ? st.color : 'rgba(255,255,255,0.08)'};
+                      border-radius:14px; padding:10px; text-align:center; color:var(--aura-pearl); cursor:pointer; width:100%;
+                    ">
+                      ${isoStationPodSvg(root, theme.accent, isSel, false)}
+                      <div style="font-weight:700; font-size:13px; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(root.displayName || root.agentName)}</div>
+                      <div class="aura-sub" style="font-size:10.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(root.project || root.workspace || root.providerType)} · ${fmtAge(root.ageSec)}</div>
+                      <div style="margin-top:6px; display:flex; justify-content:center; gap:4px; flex-wrap:wrap;">
+                        <span class="aura-pill" style="background:${st.color}22; color:${st.color}; border-color:${st.color}55; font-size:10px;">${root.isPresence ? 'Presença Local' : esc(st.label)}</span>
+                        ${subs.length ? `<span class="aura-pill muted" style="font-size:10px;">${subs.length} sub</span>` : ''}
+                      </div>
+                    </button>
+                    ${subs.length ? `
+                      <div style="margin-left:14px; padding-left:10px; border-left:2px dashed ${theme.accent}55; display:flex; flex-direction:column; gap:6px;">
+                        ${subs.map(sub => {
+                          const sst = STATE_STYLE[sub.effectiveState || sub.state] || STATE_STYLE.IDLE;
+                          const sSel = selected?.agentId === sub.agentId;
+                          return `
+                            <button type="button" data-ai-agent="${esc(sub.agentId)}" style="
+                              background:${sSel ? `${sst.color}1C` : 'rgba(9,12,22,0.52)'};
+                              border:1px solid ${sSel ? sst.color : 'rgba(255,255,255,0.08)'};
+                              border-radius:11px; padding:7px 9px; text-align:left; color:var(--aura-pearl); cursor:pointer; display:flex; align-items:center; justify-content:space-between; gap:8px;
+                            ">
+                              <div style="min-width:0;">
+                                <div style="font-weight:600; font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">↳ ${esc(sub.displayName || sub.agentName)}</div>
+                                <div class="aura-sub" style="font-size:10px;">${esc(sub.activity || sst.label)}</div>
+                              </div>
+                              <span style="width:8px; height:8px; border-radius:50%; background:${sst.color}; flex-shrink:0;"></span>
+                            </button>
+                          `;
+                        }).join('')}
+                      </div>
+                    ` : ''}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          ` : ''}
+        </div>
+      `;
+    };
 
     stage.innerHTML = `
-      <div class="aura-hero" style="padding:18px 22px; margin-bottom:14px;">
+      <div class="aura-card hero-accent" style="padding:16px 20px; margin-bottom:14px;">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
           <div>
-            <div style="font-size:18px; font-weight:700;">AI Office · Escritório Virtual Multiagente</div>
-            <div class="aura-sub">Telemetria baseada exclusivamente em eventos reais assinados (metadados operacionais · zero agentes fictícios)</div>
+            <div style="font-size:18px; font-weight:700;">AI Office · Escritório Virtual 2.5D</div>
+            <div class="aura-sub">Setores arquiteturais com hierarquia real Orquestrador ↔ Subagentes · Presença separada de atividade</div>
           </div>
-          <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            ${pill(`${stats.providersConfigured ?? providers.length} PROVEDORES`, 'iris')}
-            ${pill(`${stats.activeAgents ?? 0} ATIVOS`, (stats.activeAgents ?? 0) > 0 ? 'jade' : 'muted')}
-            ${(stats.awaitingApproval ?? 0) > 0 ? pill(`${stats.awaitingApproval} AGUARDANDO APROVAÇÃO`, 'amber') : ''}
-            <button type="button" id="ai-studio-btn" class="aura-btn primary">Configurar AI Providers</button>
-            <button type="button" id="ai-refresh-btn" class="aura-btn">Atualizar</button>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            ${pill(`${stats.activeWorkingStations ?? groups.workingNow.length} ESTAÇÕES ATIVAS`, (stats.activeWorkingStations ?? groups.workingNow.length) > 0 ? 'jade' : 'muted')}
+            ${pill(`${stats.subagentsActive ?? 0} SUBAGENTES`, 'glacier')}
+            ${pill(`${stats.localPresenceCount ?? groups.localPresence.length} PRESENÇA LOCAL`, 'iris')}
+            ${pill(`${stats.providersConfigured ?? providers.length} PROVEDORES`, 'muted')}
+            <button type="button" id="ai-studio-btn" class="aura-btn primary" style="min-height:36px; font-size:12px;">Provedores</button>
+            <button type="button" id="ai-refresh-btn" class="aura-btn" style="min-height:36px; font-size:12px;">Atualizar</button>
           </div>
         </div>
       </div>
 
-      ${providers.length > 0 ? `
-        <div class="aura-segmented" style="margin-bottom:14px; flex-wrap:wrap;">
-          <button type="button" data-ai-prov="ALL" class="aura-seg-btn ${filterProvider === 'ALL' ? 'active' : ''}">Todos os Provedores (${agents.length})</button>
-          ${providers.map(p => `<button type="button" data-ai-prov="${esc(p.id)}" class="aura-seg-btn ${filterProvider === p.id ? 'active' : ''}">${esc(p.name)} (${esc(p.provider)})</button>`).join('')}
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+        <div class="aura-segmented" style="flex-wrap:wrap;">
+          <button type="button" data-ai-filter="FLOOR" class="aura-seg-btn ${activeFilter === 'FLOOR' ? 'active' : ''}">Escritório (${groups.workingNow.length + groups.idleAvailable.length + groups.localPresence.length})</button>
+          <button type="button" data-ai-filter="WORKING" class="aura-seg-btn ${activeFilter === 'WORKING' ? 'active' : ''}">Trabalhando (${groups.workingNow.length})</button>
+          <button type="button" data-ai-filter="PRESENCE" class="aura-seg-btn ${activeFilter === 'PRESENCE' ? 'active' : ''}">Presença Local (${groups.localPresence.length})</button>
+          <button type="button" data-ai-filter="COMPLETED" class="aura-seg-btn ${activeFilter === 'COMPLETED' ? 'active' : ''}">Concluídos (${groups.completed.length})</button>
+          <button type="button" data-ai-filter="STALE" class="aura-seg-btn ${activeFilter === 'STALE' ? 'active' : ''}">Offline / Stale (${groups.disconnectedOrStale.length})</button>
         </div>
-      ` : ''}
+        ${groups.diagnostics.length > 0 ? `
+          <button type="button" id="ai-toggle-diag" class="aura-btn" style="min-height:34px; font-size:11.5px;">
+            ${showDiagnostics ? 'Ocultar' : 'Mostrar'} Diagnósticos (${groups.diagnostics.length})
+          </button>
+        ` : ''}
+      </div>
 
-      <div class="aura-grid-2" style="grid-template-columns: 1.55fr 1fr; align-items:start;">
-        <div class="aura-card" style="min-height:320px;">
-          <div class="aura-card-head">
-            <div class="aura-card-title">Estações de Trabalho Ativas (${visibleAgents.length})</div>
-            <span class="aura-sub">Toque em um personagem para inspecionar</span>
-          </div>
-          ${visibleAgents.length > 0 ? `
-            <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(168px, 1fr)); gap:12px;">
-              ${visibleAgents.map(a => {
-                const st = STATE_STYLE[a.state] || STATE_STYLE.IDLE;
-                const isSel = selected?.agentId === a.agentId;
-                return `
-                  <button type="button" data-ai-agent="${esc(a.agentId)}" style="
-                    background:${isSel ? 'rgba(67,201,239,0.12)' : 'rgba(255,255,255,0.03)'};
-                    border:1px solid ${isSel ? st.color : 'rgba(255,255,255,0.08)'};
-                    border-radius:14px; padding:10px; text-align:center; color:var(--aura-pearl); cursor:pointer;
-                  ">
-                    ${agentDeskSvg(a, isSel)}
-                    <div style="font-weight:700; font-size:13px; margin-top:4px;">${esc(a.agentName)}</div>
-                    <div class="aura-sub" style="font-size:11px;">${esc(a.providerType)}${a.project ? ` · ${esc(a.project)}` : ''}</div>
-                    <div style="margin-top:6px;">
-                      <span class="aura-pill" style="background:${st.color}22; color:${st.color}; border-color:${st.color}55; font-size:10px;">${esc(st.label)}</span>
-                    </div>
-                  </button>
-                `;
-              }).join('')}
-            </div>
-          ` : `
-            <div style="padding:28px 16px; text-align:center;">
-              <div style="font-size:15px; font-weight:600; margin-bottom:6px;">Escritório em Standby — Nenhum evento de agente recebido</div>
-              <div class="aura-sub" style="max-width:460px; margin:0 auto 12px;">
-                Cadastre <strong>Claude Code</strong>, <strong>Antigravity</strong>, <strong>OpenAI Codex</strong> ou <strong>ChatGPT</strong> na aba <em>AI Providers</em> do Integration Studio e publique hooks/eventos em <span class="aura-mono">POST /api/v1/ai/events</span>.
+      <div style="display:grid; grid-template-columns:minmax(0, 1.55fr) minmax(280px, 1fr); gap:14px; align-items:start;">
+        <div>
+          ${sectorMap.size > 0
+            ? [...sectorMap.entries()].map(([sk, members]) => renderSectorCard(sk, members)).join('')
+            : `
+              <div class="aura-card" style="padding:32px 18px; text-align:center;">
+                <div style="font-size:15px; font-weight:700; margin-bottom:6px;">Nenhuma estação neste filtro</div>
+                <div class="aura-sub">Agentes reais do Antigravity, Codex, Claude Code e presença do ChatGPT aparecem automaticamente ao emitir eventos em <span class="aura-mono">POST /api/v1/ai/events</span>.</div>
               </div>
-              <button type="button" id="ai-empty-studio-btn" class="aura-btn primary">Cadastrar AI Provider no Studio</button>
-            </div>
-          `}
+            `}
         </div>
 
-        <div class="aura-card">
-          <div class="aura-card-head"><div class="aura-card-title">Inspetor do Agente</div>${selected ? pill(selected.providerType, 'iris') : ''}</div>
+        <div class="aura-card elevated" style="position:sticky; top:12px;">
+          <div class="aura-card-head">
+            <div class="aura-card-title">Inspetor da Estação</div>
+            ${selected ? pill(selected.isPresence ? 'PRESENÇA' : (selected.providerType || 'AI'), 'iris') : ''}
+          </div>
           ${selected ? `
-            <div class="aura-list">
-              <div class="aura-list-row"><span>Nome / ID</span><span class="aura-mono">${esc(selected.agentName)} (${esc(selected.agentId)})</span></div>
-              <div class="aura-list-row"><span>Estado</span><span>${pill((STATE_STYLE[selected.state] || STATE_STYLE.IDLE).label, selected.state === 'BLOCKED' ? 'rose' : 'glacier')}</span></div>
-              <div class="aura-list-row"><span>Workspace / Projeto</span><span class="aura-mono">${esc(selected.workspace || 'N/D')} · ${esc(selected.project || 'N/D')}</span></div>
-              <div class="aura-list-row"><span>Atividade Permitida</span><span>${esc(selected.activity || 'N/D')}</span></div>
-              <div class="aura-list-row"><span>Agente Pai / Subagentes</span><span class="aura-mono">${esc(selected.parentAgentId || 'Raiz')} · ${selected.subagents?.length || 0} sub(s)</span></div>
-              <div class="aura-list-row"><span>Início / Última Atividade</span><span class="aura-mono" style="font-size:11px;">${selected.startedAt ? esc(new Date(selected.startedAt).toLocaleTimeString('pt-BR')) : 'N/D'} → ${selected.lastActivityAt ? esc(new Date(selected.lastActivityAt).toLocaleTimeString('pt-BR')) : 'N/D'}</span></div>
-              <div class="aura-list-row"><span>Ferramentas</span><span class="aura-mono" style="font-size:11px;">${selected.toolsUsed?.length ? esc(selected.toolsUsed.join(', ')) : 'N/D'}</span></div>
-              <div class="aura-list-row"><span>Tokens / Custo</span><span class="aura-mono">${selected.tokensUsed != null ? selected.tokensUsed.toLocaleString('pt-BR') : 'N/D'} · ${selected.costUsd != null ? `US$ ${selected.costUsd}` : 'N/D'}</span></div>
+            <div style="display:flex; gap:6px; margin-bottom:10px;">
+              <input id="ai-alias-input" class="aura-input" placeholder="Nome de exibição personalizado" value="${esc(selected.displayName || selected.agentName || '')}" style="flex:1; padding:6px 10px; font-size:12.5px;">
+              <button type="button" id="ai-alias-save" class="aura-btn" style="min-height:36px; padding:0 12px; font-size:12px;">Salvar Nome</button>
             </div>
-          ` : '<div class="aura-sub">Selecione um agente ativo no escritório virtual para inspecionar seus metadados operacionais.</div>'}
+            ${aliasFeedback ? `<div class="aura-sub" style="margin-bottom:8px; color:var(--aura-jade);">${esc(aliasFeedback)}</div>` : ''}
+            <div class="aura-list">
+              <div class="aura-list-row"><span>ID Técnico (Auditoria)</span><span class="aura-mono" style="font-size:11px;">${esc(selected.agentId)}</span></div>
+              <div class="aura-list-row"><span>Estado Real</span><span>${pill((STATE_STYLE[selected.effectiveState || selected.state] || STATE_STYLE.IDLE).label, selected.isStale ? 'amber' : 'glacier')}</span></div>
+              <div class="aura-list-row"><span>Papel / Modelo</span><span class="aura-mono" style="font-size:11px;">${esc(selected.metadata?.role || 'N/D')} · ${esc(selected.metadata?.model || 'N/D')}</span></div>
+              <div class="aura-list-row"><span>Workspace / Projeto</span><span class="aura-mono" style="font-size:11px;">${esc(selected.workspace || 'N/D')} · ${esc(selected.project || 'N/D')}</span></div>
+              <div class="aura-list-row"><span>Atividade</span><span style="font-size:12px; text-align:right;">${esc(selected.activity || 'N/D')}</span></div>
+              <div class="aura-list-row"><span>Pai / Subagentes</span><span class="aura-mono" style="font-size:11px;">${esc(selected.parentAgentId || 'Orquestrador Raiz')} · ${selected.subagents?.length || 0} sub(s)</span></div>
+              <div class="aura-list-row"><span>Última Atividade</span><span class="aura-mono" style="font-size:11px;">${selected.lastActivityAt ? esc(new Date(selected.lastActivityAt).toLocaleTimeString('pt-BR')) : 'N/D'} (${fmtAge(selected.ageSec)})</span></div>
+              <div class="aura-list-row"><span>Ferramentas</span><span class="aura-mono" style="font-size:11px;">${selected.toolsUsed?.length ? esc(selected.toolsUsed.join(', ')) : 'N/D'}</span></div>
+              <div class="aura-list-row"><span>Tokens / Custo</span><span class="aura-mono" style="font-size:11px;">${selected.tokensUsed != null ? selected.tokensUsed.toLocaleString('pt-BR') : 'N/D'} · ${selected.costUsd != null ? `US$ ${selected.costUsd}` : 'N/D'}</span></div>
+            </div>
+          ` : '<div class="aura-sub">Toque em qualquer estação no escritório 2.5D para inspecionar seus metadados reais.</div>'}
         </div>
       </div>
 
       <div class="aura-card" style="margin-top:14px;">
-        <div class="aura-card-head"><div class="aura-card-title">Timeline de Eventos Reais (${events.length})</div><span class="aura-sub">Metadados deduplicados · sem conteúdo de código ou conversas</span></div>
-        <div class="aura-list" style="max-height:220px; overflow-y:auto;">
+        <div class="aura-card-head">
+          <div class="aura-card-title">Timeline de Eventos Reais (${events.length})</div>
+          <span class="aura-sub">Metadados deduplicados · sem captura de código ou conversas</span>
+        </div>
+        <div class="aura-list" style="max-height:210px; overflow-y:auto;">
           ${events.length ? events.map(e => `
             <div class="aura-list-row" style="font-size:12px;">
               <div><strong>${esc(e.agentName || e.agentId)}</strong> (${esc(e.providerType || 'AI')}) · ${esc(e.state)} ${e.activity ? `— ${esc(e.activity)}` : ''} ${e.toolName ? `<span class="aura-pill muted">${esc(e.toolName)}</span>` : ''}</div>
@@ -164,11 +287,29 @@ export function renderUltimateAiOffice(stage, data, { onNavigate, onRefresh }) {
       </div>
     `;
 
-    stage.querySelectorAll('[data-ai-prov]').forEach(b => b.addEventListener('click', () => { filterProvider = b.dataset.aiProv; paint(); }));
-    stage.querySelectorAll('[data-ai-agent]').forEach(b => b.addEventListener('click', () => { selectedAgentId = b.dataset.aiAgent; paint(); }));
+    stage.querySelectorAll('[data-ai-filter]').forEach(b => b.addEventListener('click', () => { activeFilter = b.dataset.aiFilter; paint(); }));
+    stage.querySelectorAll('[data-ai-collapse]').forEach(b => b.addEventListener('click', () => {
+      const k = b.dataset.aiCollapse;
+      if (collapsedSectors.has(k)) collapsedSectors.delete(k); else collapsedSectors.add(k);
+      paint();
+    }));
+    stage.querySelectorAll('[data-ai-agent]').forEach(b => b.addEventListener('click', () => { selectedAgentId = b.dataset.aiAgent; aliasFeedback = ''; paint(); }));
+    stage.querySelector('#ai-toggle-diag')?.addEventListener('click', () => { showDiagnostics = !showDiagnostics; paint(); });
     stage.querySelector('#ai-studio-btn')?.addEventListener('click', () => onNavigate && onNavigate('settings'));
-    stage.querySelector('#ai-empty-studio-btn')?.addEventListener('click', () => onNavigate && onNavigate('settings'));
     stage.querySelector('#ai-refresh-btn')?.addEventListener('click', () => onRefresh && onRefresh());
+    stage.querySelector('#ai-alias-save')?.addEventListener('click', async () => {
+      if (!selected || !api) return;
+      const val = (stage.querySelector('#ai-alias-input')?.value || '').trim();
+      try {
+        await api.patch(`/ai/agents/${encodeURIComponent(selected.agentId)}/alias`, { displayName: val });
+        selected.displayName = val || selected.agentName;
+        aliasFeedback = 'Nome de exibição salvo no PostgreSQL (ID de auditoria preservado).';
+        paint();
+      } catch (err) {
+        aliasFeedback = `Erro ao salvar nome: ${err.message}`;
+        paint();
+      }
+    });
   };
 
   paint();

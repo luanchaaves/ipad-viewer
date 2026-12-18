@@ -6,6 +6,7 @@ import { WindowsAgent } from '../../agents/windows/src/index.js';
 import { LinuxAgent } from '../../agents/linux/src/index.js';
 import { MacOSAgent } from '../../agents/macos/src/index.js';
 import { analyzeFrametimes, parsePresentMonCsv } from '../../packages/gaming-engine/src/index.js';
+import { BUILTIN_GAME_PROFILES, matchRunningGameProcess, cacheLocalImageSafe, detectImageMimeFromBytes } from '../../agents/windows/src/game-discovery.js';
 
 test('Windows Agent — Real Hardware Telemetry & Metrics', () => {
   const agent = new WindowsAgent();
@@ -188,6 +189,22 @@ test('Windows Agent — PresentMon STDOUT Incremental Streaming & Ring Buffer', 
   });
   assert.equal(expSkew.success, false);
   assert.equal(expSkew.code, 'COMMAND_EXPIRED');
+
+  // Regression guard: EA SPORTS FC 27 (FC27 / FC27.exe / empty Path) + custom game matching + safe asset path traversal protection
+  const fc27Hit = matchRunningGameProcess(new Set(['explorer', 'fc27']), BUILTIN_GAME_PROFILES);
+  assert.ok(fc27Hit, 'FC27 process name must be matched even when Process.Path is empty');
+  assert.equal(fc27Hit.game.name, 'EA SPORTS FC 27');
+  assert.equal(fc27Hit.matchedExe, 'fc27.exe');
+
+  const customCatalog = [...BUILTIN_GAME_PROFILES, { id: 'custom-hades2', name: 'Hades II', proc: 'Hades2.exe', aliases: ['hades2'], slug: 'hades2' }];
+  const customHit = matchRunningGameProcess(new Set(['hades2']), customCatalog);
+  assert.equal(customHit?.game?.name, 'Hades II');
+
+  // Path traversal & magic-byte validation on local game assets
+  assert.equal(detectImageMimeFromBytes(Buffer.from('not-an-image-text-file')), null);
+  assert.equal(detectImageMimeFromBytes(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])), 'image/png');
+  const blockedTraversal = cacheLocalImageSafe('C:\\Windows\\System32\\..\\System32\\drivers\\etc\\hosts', ['D:\\EA SPORTS FC 27']);
+  assert.equal(blockedTraversal, null, 'Asset extractor must strictly block files outside allowed game install roots');
 });
 
 test('Windows Agent — Stale PresentMon Samples Invalidation on Inactivity or Process Stop', () => {

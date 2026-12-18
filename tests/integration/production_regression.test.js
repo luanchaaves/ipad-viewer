@@ -1874,6 +1874,58 @@ test('Integration Studio — ADMIN RBAC, Write-Only Secrets, SSRF Guard, Live Ho
   assert.equal(shJson.sanitized, true);
   assert.ok(shJson.backend?.version && shJson.workstation && shJson.connectors);
 
+  // Verify decoupled outbound long-poll command channel (/api/v1/devices/commands/poll) wakes immediately (< 1000ms)
+  const tPoll0 = Date.now();
+  const pollPromise = fetch(`${baseUrl}/api/v1/devices/commands/poll?deviceId=pc-gamer-win11&waitMs=5000`, {
+    headers: { 'X-Device-Key': devKey }
+  });
+  await new Promise(r => setTimeout(r, 80));
+  const fastDispPromise = fetch(`${baseUrl}/api/v1/control/dispatch`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ actionKey: 'action.control.ping', params: {} })
+  });
+  const pollRes = await pollPromise;
+  const pollJson = await pollRes.json();
+  assert.equal(pollRes.status, 200);
+  assert.equal(pollJson.pendingCommands.length, 1, 'Long-poll command channel must wake immediately on dispatch');
+  const fastCmdId = pollJson.pendingCommands[0].commandId;
+  await fetch(`${baseUrl}/api/v1/devices/commands/${encodeURIComponent(fastCmdId)}/ack`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Device-Key': devKey },
+    body: JSON.stringify({ status: 'CONFIRMED', result: { success: true, verifiedEffect: true, message: 'Fast ping confirmed' } })
+  });
+  const fastDispRes = await fastDispPromise;
+  const fastDispJson = await fastDispRes.json();
+  assert.equal(fastDispRes.status, 200);
+  assert.equal(fastDispJson.confirmed, true);
+  assert.ok((Date.now() - tPoll0) < 2000, 'Decoupled long-poll roundtrip must complete well under 2s');
+
+  // Verify Personal Game Library & Custom Game CRUD persistence
+  const addGameRes = await fetch(`${baseUrl}/api/v1/gaming/catalog`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Hollow Knight', proc: 'hollow_knight.exe', platform: 'Steam', aliases: 'hollow_knight' })
+  });
+  assert.equal(addGameRes.status, 201);
+  const libRes = await fetch(`${baseUrl}/api/v1/gaming/library`, { headers: { Cookie: adminCookie } });
+  const libJson = await libRes.json();
+  assert.equal(libRes.status, 200);
+  assert.ok(libJson.games.some(g => g.name === 'EA SPORTS FC 27'), 'Game library must include EA SPORTS FC 27');
+  assert.ok(libJson.games.some(g => g.name === 'Hollow Knight'), 'Game library must include custom registered game');
+
+  // Verify AI Office 2.5D separation: ChatGPT presence is NOT counted as active working station!
+  await fetch(`${baseUrl}/api/v1/ai/events`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ agentId: 'chatgpt-chrome-1', agentName: 'ChatGPT Chrome', providerType: 'CHATGPT', state: 'WORKING', activity: 'Tab open', metadata: { kind: 'presence' } })
+  });
+  const aiOffRes = await fetch(`${baseUrl}/api/v1/ai/office`, { headers: { Cookie: adminCookie } });
+  const aiOffJson = await aiOffRes.json();
+  assert.equal(aiOffRes.status, 200);
+  assert.equal(aiOffJson.groups.localPresence.some(a => a.agentId === 'chatgpt-chrome-1'), true);
+  assert.equal(aiOffJson.groups.workingNow.some(a => a.agentId === 'chatgpt-chrome-1'), false, 'ChatGPT presence must NEVER be counted as an active working agent');
+
   // Emergency Kill-Switch immediately blocks dispatch with HTTP 423
   const ksOn = await fetch(`${baseUrl}/api/v1/control/kill-switch`, {
     method: 'POST',
