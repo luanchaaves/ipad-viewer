@@ -542,7 +542,7 @@ export class WindowsAgent {
   detectActiveGame() {
     if (os.platform() === 'win32' && !this.dryRun) {
       try {
-        const cmd = 'powershell -NoProfile -Command "Get-Process | ForEach-Object { \\"$($_.ProcessName)|$($_.Id)\\" }"';
+        const cmd = "powershell -NoProfile -Command \"Get-Process | ForEach-Object { $_.ProcessName + '|' + $_.Id }\"";
         const stdout = execSync(cmd, { timeout: 2000, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
         const procs = new Set();
         const pidMap = new Map();
