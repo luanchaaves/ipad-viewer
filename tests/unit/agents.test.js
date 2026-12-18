@@ -248,3 +248,25 @@ test('Windows Agent — Concurrent Heartbeat Overlap Prevention', async () => {
   const blocked = await agent.sendHeartbeat();
   assert.equal(blocked, false);
 });
+
+test('Windows Agent — PresentMon PID-Targeted AntiCheat (<unknown>) Frametime Ingestion', () => {
+  const agent = new WindowsAgent({ dryRun: true });
+  agent.currentGame = 'EA SPORTS FC 27';
+  agent.presentMonTargetExe = 'fc27.exe';
+  agent.presentMonTargetPid = 7936;
+
+  // PresentMon emits <unknown> for protected processes when targeted via --process_id
+  agent._handlePresentMonStdout('Application,ProcessID,MsBetweenPresents\r\n');
+  for (let i = 0; i < 12; i++) {
+    agent._handlePresentMonStdout(`<unknown>,7936,8.33\r\n`);
+  }
+  assert.equal(agent.recentFrametimes.length, 12, 'PID-filtered <unknown> rows must be accepted');
+
+  // When NOT PID-targeted, <unknown> rows must still be ignored
+  const agentByName = new WindowsAgent({ dryRun: true });
+  agentByName.currentGame = 'EA SPORTS FC 27';
+  agentByName.presentMonTargetExe = 'fc27.exe';
+  agentByName.presentMonTargetPid = null;
+  agentByName._handlePresentMonStdout('Application,ProcessID,MsBetweenPresents\r\n<unknown>,7936,8.33\r\n');
+  assert.equal(agentByName.recentFrametimes.length, 0, 'Unfiltered <unknown> rows must be rejected');
+});

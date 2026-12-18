@@ -318,11 +318,17 @@ export class WindowsAgent {
   /**
    * Start Live PresentMon Child Process Stream
    */
-  startPresentMon(gameExe) {
+  startPresentMon(gameExe, gamePid = null) {
     if (os.platform() !== 'win32' || !gameExe) return false;
 
-    // If already tracking this game, keep existing process
-    if (this.presentMonProc && this.presentMonTargetExe === gameExe) {
+    const pidNum = Number.isInteger(gamePid) && gamePid > 0 ? gamePid : null;
+
+    // If already tracking this exact game & PID, keep existing process
+    if (
+      this.presentMonProc &&
+      this.presentMonTargetExe === gameExe &&
+      (!pidNum || this.presentMonTargetPid === pidNum)
+    ) {
       return true;
     }
 
@@ -353,8 +359,14 @@ export class WindowsAgent {
       this.lastPresentMonError = null;
       this._pmAccessDenied = false;
 
+      // Prefer --process_id when PID is known: PresentMon itself warns that --process_name
+      // cannot target protected processes (e.g. EA AntiCheat / FC27) without elevation.
+      const targetArgs = pidNum
+        ? ['--process_id', String(pidNum)]
+        : ['--process_name', gameExe];
+
       const args = [
-        '--process_name', gameExe,
+        ...targetArgs,
         '--session_name', 'nexus_pm',
         '--stop_existing_session',
         '--output_stdout',
@@ -369,17 +381,20 @@ export class WindowsAgent {
 
       this.presentMonProc = proc;
       this.presentMonTargetExe = gameExe;
+      this.presentMonTargetPid = pidNum;
 
       proc.stdout.on('data', (chunk) => {
         this._handlePresentMonStdout(chunk.toString('utf8'));
       });
 
       proc.stderr.on('data', (chunk) => {
-        const errStr = chunk.toString('utf8').trim();
-        if (errStr && !/^warning:/i.test(errStr)) {
-          this._recordPresentMonError(errStr);
-        } else if (errStr && /access denied|failed to start trace session/i.test(errStr)) {
-          this._recordPresentMonError(errStr);
+        const raw = chunk.toString('utf8');
+        const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+        for (const line of lines) {
+          // Ignore PresentMon multi-line non-fatal warnings unless an actual error appears
+          if (/^error:/i.test(line) || /failed to start trace session|access denied/i.test(line)) {
+            this._recordPresentMonError(line);
+          }
         }
       });
 
@@ -388,6 +403,7 @@ export class WindowsAgent {
         if (this.presentMonProc === proc) {
           this.presentMonProc = null;
           this.presentMonTargetExe = null;
+          this.presentMonTargetPid = null;
           this.recentFrametimes = [];
           this.lastPresentMonDataAt = null;
         }
@@ -402,6 +418,7 @@ export class WindowsAgent {
         if (this.presentMonProc === proc) {
           this.presentMonProc = null;
           this.presentMonTargetExe = null;
+          this.presentMonTargetPid = null;
           this.recentFrametimes = [];
           this.lastPresentMonDataAt = null;
         }
@@ -412,6 +429,7 @@ export class WindowsAgent {
       this._recordPresentMonError(err?.message || String(err));
       this.presentMonProc = null;
       this.presentMonTargetExe = null;
+      this.presentMonTargetPid = null;
       this.recentFrametimes = [];
       this.lastPresentMonDataAt = null;
       return false;
@@ -419,7 +437,7 @@ export class WindowsAgent {
   }
 
   /**
-   * Stop Live PresentMon Process
+   * Stop Live PresentMon Process & Clean ETW Session
    */
   stopPresentMon() {
     if (this.presentMonProc) {
@@ -434,6 +452,20 @@ export class WindowsAgent {
       } catch {}
       this.presentMonProc = null;
       this.presentMonTargetExe = null;
+      this.presentMonTargetPid = null;
+      // Cleanly terminate our named ETW session so it never stays orphaned
+      if (os.platform() === 'win32' && !this.dryRun) {
+        const pmBin = this.getPresentMonPath();
+        if (pmBin) {
+          try {
+            execSync(`"${pmBin}" --session_name nexus_pm --terminate_existing_session`, {
+              stdio: 'ignore',
+              timeout: 1200,
+              windowsHide: true
+            });
+          } catch {}
+        }
+      }
     }
     this._pmStdoutBuffer = '';
     this._pmHeaderIndices = null;
@@ -483,7 +515,10 @@ export class WindowsAgent {
 
       if (targetNorm && appIdx !== -1 && cols[appIdx]) {
         const rowApp = cols[appIdx].replace(/\.exe$/i, '').toLowerCase();
-        if (rowApp !== targetNorm) continue;
+        // When PresentMon is targeting a protected process via --process_id (e.g. EA AntiCheat / FC27),
+        // PresentMon already filters strictly to that PID and emits '<unknown>' for Application.
+        const isPidFilteredUnknown = this.presentMonTargetPid && (rowApp === '<unknown>' || rowApp === 'unknown');
+        if (!isPidFilteredUnknown && rowApp !== targetNorm) continue;
       }
 
       const ft = parseFloat(cols[ftIdx]);
@@ -502,19 +537,34 @@ export class WindowsAgent {
   }
 
   /**
-   * Query Running Processes for Known Game Executables + Discord status in a SINGLE fast PowerShell call
+   * Query Running Processes (Name + PID) for Known Game Executables + Discord status in a SINGLE fast PowerShell call
    */
   detectActiveGame() {
     if (os.platform() === 'win32' && !this.dryRun) {
       try {
-        const cmd = 'powershell -NoProfile -Command "Get-Process | Select-Object -ExpandProperty ProcessName"';
-        const stdout = execSync(cmd, { timeout: 2000, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).toLowerCase();
-        const procs = new Set(stdout.split(/\r?\n/).map(s => s.trim()).filter(Boolean));
+        const cmd = 'powershell -NoProfile -Command "Get-Process | ForEach-Object { \\"$($_.ProcessName)|$($_.Id)\\" }"';
+        const stdout = execSync(cmd, { timeout: 2000, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+        const procs = new Set();
+        const pidMap = new Map();
+        for (const rawLine of stdout.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          const sep = line.lastIndexOf('|');
+          const name = (sep > 0 ? line.slice(0, sep) : line).trim().toLowerCase();
+          const pid = sep > 0 ? parseInt(line.slice(sep + 1), 10) : NaN;
+          if (!name) continue;
+          procs.add(name);
+          if (Number.isInteger(pid) && pid > 0 && !pidMap.has(name)) {
+            pidMap.set(name, pid);
+          }
+        }
         this.discordRunning = procs.has('discord');
         const hit = matchRunningGameProcess(procs, this._getUniversalGameCatalog());
         if (hit && hit.game) {
           const g = hit.game;
-          if (this.currentGame !== g.name) {
+          const matchedStem = String(hit.matchedExe || g.proc || '').replace(/\.exe$/i, '').toLowerCase();
+          const matchedPid = pidMap.get(matchedStem) || null;
+          if (this.currentGame !== g.name || (matchedPid && this.currentGamePid && this.currentGamePid !== matchedPid)) {
             this.gameSessionStartedAt = new Date().toISOString();
             this._sessionFrames = 0;
             this._sessionDurationMs = 0;
@@ -522,6 +572,7 @@ export class WindowsAgent {
           }
           this.currentGame = g.name;
           this.currentGameExe = hit.matchedExe || g.proc;
+          this.currentGamePid = matchedPid;
           this.currentGameMeta = g;
           return g.name;
         }
@@ -530,6 +581,7 @@ export class WindowsAgent {
 
     this.currentGame = null;
     this.currentGameExe = null;
+    this.currentGamePid = null;
     this.currentGameMeta = null;
     this.gameSessionStartedAt = null;
     return null;
@@ -588,10 +640,14 @@ export class WindowsAgent {
       return this.calculatePresentMonMetrics();
     }
 
-    // Lifecycle: If a game is active, ensure PresentMon is streaming
+    // Lifecycle: If a game is active, ensure PresentMon is streaming (preferring PID for AntiCheat-protected games like FC27)
     if (this.currentGameExe) {
-      if (!this.presentMonProc || this.presentMonTargetExe !== this.currentGameExe) {
-        this.startPresentMon(this.currentGameExe);
+      if (
+        !this.presentMonProc ||
+        this.presentMonTargetExe !== this.currentGameExe ||
+        (this.currentGamePid && this.presentMonTargetPid !== this.currentGamePid)
+      ) {
+        this.startPresentMon(this.currentGameExe, this.currentGamePid);
       }
     } else if (!this.currentGame) {
       if (this.presentMonProc) {
