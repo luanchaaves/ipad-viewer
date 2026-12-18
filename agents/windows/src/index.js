@@ -846,7 +846,7 @@ export class WindowsAgent {
           }
           if (this.controlEnabled && !this.controlKillSwitch && Array.isArray(hbBody?.pendingCommands) && hbBody.pendingCommands.length > 0) {
             for (const cmd of hbBody.pendingCommands) {
-              const execRes = this.executeCommandEnvelope(cmd);
+              const execRes = this.executeCommandEnvelope({ ...cmd, serverTime: hbBody.serverTime || null });
               await this.ackCommand(cmd.commandId, execRes);
             }
           }
@@ -918,6 +918,8 @@ export class WindowsAgent {
       params = {},
       issuedBy = 'unknown',
       expiresAt = null,
+      remainingTtlMs = null,
+      serverTime = null,
       confirmed = false
     } = envelope;
 
@@ -953,9 +955,20 @@ export class WindowsAgent {
       });
     }
 
-    if (expiresAt) {
+    // Clock-skew-resilient TTL check: prefer server-computed remainingTtlMs or serverTime reference
+    // so small NTP drift between VM and Windows workstation never falsely discards fresh commands.
+    if (typeof remainingTtlMs === 'number' && Number.isFinite(remainingTtlMs)) {
+      if (remainingTtlMs <= 0) {
+        return recordAudit('EXPIRED', {
+          success: false,
+          code: 'COMMAND_EXPIRED',
+          error: 'Comando expirado (TTL excedido) — descartado sem execução'
+        });
+      }
+    } else if (expiresAt) {
       const expMs = typeof expiresAt === 'number' ? expiresAt : new Date(expiresAt).getTime();
-      if (Number.isFinite(expMs) && Date.now() > expMs) {
+      const refNowMs = serverTime ? new Date(serverTime).getTime() : Date.now();
+      if (Number.isFinite(expMs) && Number.isFinite(refNowMs) && refNowMs > expMs) {
         return recordAudit('EXPIRED', {
           success: false,
           code: 'COMMAND_EXPIRED',

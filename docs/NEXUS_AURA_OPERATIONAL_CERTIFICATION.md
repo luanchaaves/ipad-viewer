@@ -102,7 +102,7 @@ No synthetic agents are generated. Each provider transitions from `NOT_CONFIGURE
 
 1. Open **Configurações → Integration Studio → AI Providers** (ADMIN session).
 2. Create a provider entry for **Claude Code**, **Antigravity**, **OpenAI Codex**, **ChatGPT**, or **Custom Provider** (write-only token/webhook secret encrypted in PostgreSQL).
-3. Copy the generated webhook/hook target (`https://<nexus-host>/api/v1/ai/events`) and header `X-Nexus-AI-Key: <your-provider-key>`.
+3. Copy the generated webhook/hook target (`https://<nexus-host>/api/v1/ai/events`) and header `X-AI-Provider-Key: <your-provider-key>`.
 4. Configure local agent hooks (e.g. Claude Code `settings.json` `PreToolUse` / `PostToolUse` / `Stop` hooks, or custom CLI wrappers) to POST `{ providerId, agentId, agentName, status: "working" | "waiting" | "online" | "offline", taskSummary, eventId }`.
 5. Verify reception in **AI Office** — deduplication by `eventId` and provider attribution are enforced automatically.
 

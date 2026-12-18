@@ -2784,6 +2784,7 @@ export const server = http.createServer(async (req, res) => {
       checkSensor('Windows Core Audio', m.audio?.available ? m.audio.volumePct : null);
       checkSensor('Windows GSMTC Media', m.media?.available ? (m.media.sessions?.length ?? 0) : null);
 
+      const pgReady = await db.isPostgresReady();
       const pveIntegrations = db.integrations.list({ includeSecrets: false }).filter(i => i.type === 'PROXMOX');
       const aiIntegrations = db.integrations.list({ includeSecrets: false }).filter(i => i.type === 'AI_PROVIDER');
 
@@ -2795,7 +2796,7 @@ export const server = http.createServer(async (req, res) => {
           mode: isProduction ? 'PRODUCTION' : 'DEMO',
           uptimeSec: Math.round(process.uptime()),
           nodeVersion: process.version,
-          dbEngine: db.engine || (db.isPg ? 'POSTGRESQL' : 'JSON'),
+          dbEngine: pgReady ? 'POSTGRESQL' : 'JSON',
           sseClients: sseClients.size,
           deployedCommit: process.env.NEXUS_DEPLOYED_SHA || null
         },
@@ -3703,6 +3704,7 @@ export const server = http.createServer(async (req, res) => {
 
       return sendJson(res, 200, {
         success: true,
+        serverTime: new Date().toISOString(),
         device: db.devices.sanitize(updatedDevice),
         pendingCommands,
         controlPolicy: { killSwitch, allowLockAction }

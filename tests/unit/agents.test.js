@@ -171,6 +171,23 @@ test('Windows Agent — PresentMon STDOUT Incremental Streaming & Ring Buffer', 
   const winNativeSrc = fs.readFileSync(path.resolve(process.cwd(), 'agents/windows/src/win-native.js'), 'utf8');
   assert.equal(winNativeSrc.includes('${scalar}f'), false, 'PowerShell SetMasterVolume must NEVER use C# f-suffix float literal');
   assert.ok(winNativeSrc.includes('SetMasterVolume([float]${scalar})'), 'PowerShell SetMasterVolume must cast via [float]');
+
+  // Regression guard: clock-skew-resilient TTL uses remainingTtlMs / serverTime instead of false-expiring on host drift
+  const skewAgent = new WindowsAgent({ controlEnabled: true, dryRun: true });
+  const okSkew = skewAgent.executeCommandEnvelope({
+    commandId: 'skew-ok-1',
+    actionKey: 'action.control.ping',
+    expiresAt: new Date(Date.now() - 30000).toISOString(), // Looks expired under local clock,
+    remainingTtlMs: 12000 // but authoritative server says 12s remaining!
+  });
+  assert.equal(okSkew.success, true, 'Command with positive server remainingTtlMs must execute despite host clock skew');
+  const expSkew = skewAgent.executeCommandEnvelope({
+    commandId: 'skew-exp-1',
+    actionKey: 'action.control.ping',
+    remainingTtlMs: 0
+  });
+  assert.equal(expSkew.success, false);
+  assert.equal(expSkew.code, 'COMMAND_EXPIRED');
 });
 
 test('Windows Agent — Stale PresentMon Samples Invalidation on Inactivity or Process Stop', () => {

@@ -1958,7 +1958,7 @@ export class ControlCommandRepository {
         c.status = 'DELIVERED';
         c.deliveredAt = nowIso;
         this.storage.executeSql('UPDATE nexus_control_commands SET status=$2 WHERE id=$1;', [c.commandId, 'DELIVERED']);
-        valid.push(c);
+        valid.push({ ...c, remainingTtlMs: Math.max(0, new Date(c.expiresAt).getTime() - now) });
       }
     }
     return valid.reverse(); // FIFO execution order
@@ -1973,15 +1973,16 @@ export class ControlCommandRepository {
     let finalStatus = validStatuses.includes(status) ? status : 'CONFIRMED';
     if (finalStatus === 'EXECUTED') finalStatus = 'CONFIRMED';
     if (finalStatus === 'REJECTED') finalStatus = 'FAILED';
-    const responseMs = cmd.createdAt ? Math.max(0, new Date(executedAt).getTime() - new Date(cmd.createdAt).getTime()) : null;
+    const serverNowIso = new Date().toISOString();
+    const responseMs = cmd.createdAt ? Math.max(0, Date.now() - new Date(cmd.createdAt).getTime()) : null;
     const enrichedResult = result && typeof result === 'object' ? { ...result, responseMs } : { message: result, responseMs };
     return this.storage.commitMutation({
       sql: 'UPDATE nexus_control_commands SET status=$2, result=$3, executed_at=$4 WHERE id=$1;',
-      params: [commandId, finalStatus, JSON.stringify(enrichedResult), executedAt],
+      params: [commandId, finalStatus, JSON.stringify(enrichedResult), serverNowIso],
       applyMemory: () => {
         cmd.status = finalStatus;
         cmd.result = enrichedResult;
-        cmd.executedAt = executedAt;
+        cmd.executedAt = serverNowIso;
         cmd.responseMs = responseMs;
         return cmd;
       }
